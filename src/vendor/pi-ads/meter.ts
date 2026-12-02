@@ -4,8 +4,10 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AdsDeps } from "./api";
 import { fetchMe } from "./api";
-import { usdToCredits } from "@freepi/shared";
+import { formatLowAllowanceWarning, formatTieredFooter, formatVisibleAllowanceStatus, premiumExpiryWarning, SLOW_LANE_METER_LINE, SLOW_LANE_NOTICE, usdToCredits } from "@freepi/shared";
 import { inferErrorFromRemainingBudget, mapErrorCode } from "./errors";
+import { truncateToWidth } from "@earendil-works/pi-tui";
+import type { EarnRewardSurface, MeResponse } from "@freepi/shared";
 import { osc8, renderErrorLine, renderWarningLine, sanitizeText, type ThemeLike } from "./style";
 
 export const METER_WIDGET_ID = "freepi-meter";
@@ -32,9 +34,13 @@ function buyMore(buyUrl: unknown): string {
 // shows a stale confirmation. Exported reset for tests.
 export const CONFIRM_TURNS = 3;
 let lastCreditUsd: number | undefined;
+// Baseline belongs to one identity (token). Sign-in or any token swap resets it
+// silently, so guest(0) -> account(150k) is never read as a purchase.
+let lastToken: string | undefined;
 let confirm: { addedUsd: number; turnsLeft: number } | undefined;
 export function resetMeterState(): void {
   lastCreditUsd = undefined;
+  lastToken = undefined;
   confirm = undefined;
 }
 
@@ -44,43 +50,81 @@ export function creditAddedMessage(addedUsd: number): string {
   return `Payment received — ${usdToCredits(addedUsd).toLocaleString("en-US")} credits added to your balance.`;
 }
 
-export async function renderMeter(deps: AdsDeps, ctx: ExtensionContext): Promise<void> {
-  const me = await fetchMe(deps);
+const GOLD = "\x1b[1;38;5;220m"; // bold 256-colour gold
+const GOLD_OFF = "\x1b[22;39m";
+
+/** Footer line for an active earn reward, or undefined when there is nothing to show. Minutes are computed from ends_at at render time. */
+export function formatRewardStatus(r: EarnRewardSurface | null | undefined, now: number, columns: number): string | undefined {
+  if (!r || typeof r.model_name !== "string") return undefined;
+  const model = sanitizeText(r.model_name);
+  let tail: string;
+  if (typeof r.tokens_about === "number") {
+    tail = `about ${r.tokens_about.toLocaleString("en-US")} tokens left`;
+  } else if (r.ends_at) {
+    const ms = Date.parse(r.ends_at) - now;
+    if (!(ms > 0)) return undefined;
+    tail = `${Math.ceil(ms / 60_000).toLocaleString("en-US")} min left`;
+  } else {
+    tail = `starts with your next ${model} message`;
+  }
+  const text = truncateToWidth(`★ REWARD MODE · ${model} · ${tail}`, Math.max(1, columns), "…");
+  return process.env.NO_COLOR ? text : `${GOLD}${text}${GOLD_OFF}`;
+}
+
+export async function renderMeter(
+  deps: AdsDeps,
+  ctx: ExtensionContext,
+  opts: { now?: number; columns?: number; /** An already-fetched /me body; skips the request. */ me?: MeResponse } = {},
+): Promise<void> {
+  const me = opts.me ?? (await fetchMe(deps));
+  if (!me) {
+    // A failed /me (timeout, 5xx) keeps the last footer and widget, but only for the
+    // same account: after a login switch they would show the old balance and buy link.
+    if ((await deps.getToken()) !== lastToken) {
+      ctx.ui.setStatus(METER_STATUS_KEY, undefined);
+      ctx.ui.setWidget(METER_WIDGET_ID, undefined);
+    }
+    return;
+  }
   // Any widget state below (notice, confirmation, error, hidden) clears the
   // footer balance so the two never disagree; the credits branches set it.
   ctx.ui.setStatus(METER_STATUS_KEY, undefined);
-  if (!me) {
-    ctx.ui.setWidget(METER_WIDGET_ID, undefined);
-    return;
-  }
-
   const theme = ctx.ui.theme as ThemeLike;
+  // An active earn reward owns the footer status; every branch below keeps it.
+  const reward = formatRewardStatus(me.earn_reward, opts.now ?? Date.now(), opts.columns ?? (process.stdout.columns || 80));
+  if (reward) ctx.ui.setStatus(METER_STATUS_KEY, reward);
   const credit = typeof me.credit_usd === "number" ? me.credit_usd : undefined;
+  const token = await deps.getToken();
+  if (token !== lastToken) {
+    lastToken = token;
+    lastCreditUsd = undefined;
+    confirm = undefined;
+  }
   const added = credit !== undefined && lastCreditUsd !== undefined ? credit - lastCreditUsd : 0;
   lastCreditUsd = credit;
   if (added > 0) confirm = { addedUsd: added, turnsLeft: CONFIRM_TURNS };
   if (confirm && confirm.turnsLeft > 0) {
     confirm.turnsLeft--;
-    ctx.ui.setWidget(METER_WIDGET_ID, [renderErrorLine(creditAddedMessage(confirm.addedUsd), theme)]);
+    ctx.ui.setWidget(METER_WIDGET_ID, [theme.fg("accent", creditAddedMessage(confirm.addedUsd))]);
     return;
   }
   confirm = undefined;
-  // #225 (epic #221): a server-supplied `notice` wins over the client-baked
+  // A server-supplied `notice` wins over the client-baked
   // string, so the offer/price/URL are server-owned after this one release.
   // Display-only — rendered as sanitized plain text through the same widget,
-  // never interpreted, never a message or tool surface (sandbox.test.ts).
+  // never interpreted, never a message or tool surface.
   // Absent (old server) → the exact pre-#225 behavior below.
   const notice = typeof me.notice === "string" ? sanitizeText(me.notice).trim() : "";
   if (notice !== "") {
-    ctx.ui.setWidget(METER_WIDGET_ID, [renderErrorLine(notice, theme)]);
+    ctx.ui.setWidget(METER_WIDGET_ID, [theme.fg("accent", notice)]);
     return;
   }
   // Phase 0: credits, never dollars, for free usage. Server-owned fields
   // (optional so an older /me still falls through to the pre-Phase-0 hide).
   if (me.lane === "fallback") {
-    ctx.ui.setStatus(METER_STATUS_KEY, theme.fg("muted", "0 credits · slow lane"));
+    ctx.ui.setStatus(METER_STATUS_KEY, reward ?? theme.fg("muted", `0 credits · ${SLOW_LANE_METER_LINE}`));
     ctx.ui.setWidget(METER_WIDGET_ID, [
-      renderWarningLine(`Out of free credits — slow lane until refill${buyMore(me.buy_url)}`, theme),
+      renderWarningLine(`${SLOW_LANE_NOTICE}${buyMore(me.buy_url)}`, theme),
     ]);
     return;
   }
@@ -94,11 +138,45 @@ export async function renderMeter(deps: AdsDeps, ctx: ExtensionContext): Promise
       const left = me.remaining_credits_today;
       // Purchased credits ride along in the footer; the low warning below stays on free credits.
       const bought = typeof me.bonus_credits === "number" && me.bonus_credits > 0 ? ` + ${me.bonus_credits.toLocaleString("en-US")}` : "";
-      ctx.ui.setStatus(METER_STATUS_KEY, theme.fg("muted", `${left.toLocaleString("en-US")}${bought} credits`));
+      const refill = new Date(me.refill_at);
+      const treatment = me.visible_allowance === true;
+      // Credit tiers (server flag; absent = unchanged): "N credits · resets T   M premium credits (K expire D)".
+      const tiered = me.credit_tiers === true && typeof me.premium_credits === "number";
+      const status = tiered
+        ? formatTieredFooter({
+            remaining: left,
+            regularWallet: me.regular_wallet_credits,
+            premium: me.premium_credits as number,
+            expiring: me.premium_expiring_credits,
+            expiresAt: me.premium_expires_at,
+            refillAt: refill,
+          })
+        : treatment
+        ? formatVisibleAllowanceStatus({
+            remaining: left,
+            bonusCredits: typeof me.bonus_credits === "number" ? me.bonus_credits : undefined,
+            refillAt: refill,
+            guest: me.guest === true,
+          })
+        : `${left.toLocaleString("en-US")}${bought} credits`;
+      ctx.ui.setStatus(METER_STATUS_KEY, reward ?? theme.fg("muted", status));
       const low = left > 0 && left <= me.allowance_credits * LOW_CREDIT_FRACTION;
+      const warning = treatment
+        ? formatLowAllowanceWarning({
+            remaining: left,
+            refillAt: refill,
+            guest: me.guest === true,
+            suffix: buyMore(me.buy_url),
+          })
+        : `Low on credits: ${left.toLocaleString("en-US")} left today${buyMore(me.buy_url)}`;
+      // Final day of expiring premium credits: the warning names the amount and the time and wins over the low-credit line.
+      const expiryWarning =
+        tiered && typeof me.premium_expiring_credits === "number" && typeof me.premium_expires_at === "string"
+          ? premiumExpiryWarning({ expiring: me.premium_expiring_credits, expiresAt: me.premium_expires_at, now: new Date(opts.now ?? Date.now()) })
+          : undefined;
       ctx.ui.setWidget(
         METER_WIDGET_ID,
-        low ? [renderWarningLine(`Low on credits: ${left.toLocaleString("en-US")} left today${buyMore(me.buy_url)}`, theme)] : undefined,
+        expiryWarning ? [renderWarningLine(expiryWarning, theme)] : low ? [renderWarningLine(warning, theme)] : undefined,
       );
       return;
     }

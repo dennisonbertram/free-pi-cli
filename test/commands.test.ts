@@ -1,17 +1,43 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
+import type { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, posix, win32 } from "node:path";
+import { resetAllowanceCache, updateAllowanceCache } from "../src/allowance-counter";
 import { CHANGELOG_HIGHLIGHTS } from "../src/changelog";
 import {
   buyCredits,
   closeOtherSession,
-  openAdvertiser,
+  createFreePiCommandsExtension,
+  installLoginHandler,
+  installLogoutHandler,
+  LOGOUT_DONE_LINE,
+  LOGOUT_LOCAL_ONLY_LINE,
+  LOGOUT_OTHER_SERVER_REPLACED_LINE,
+  logoutStatusLine,
+  LOGOUT_NOT_SIGNED_IN_LINE,
   openPrivacyPolicy,
   openTos,
+  openDashboard,
+  DASHBOARD_URL,
   PRIVACY_URL,
+  RENAME_MAX,
+  renameSession,
+  resetLoginAttemptForTests,
+  runLogin,
   runUpdate,
+  showInvite,
+  showReferrals,
   showUsage,
   showWhatsNew,
   TERMS_URL,
 } from "../src/commands";
+
+beforeEach(() => {
+  resetLoginAttemptForTests(); // the sign-in guard is module-wide; an unsettled attempt from an earlier test must not leak
+});
 
 function fakeFetch(handler: (url: string, init?: RequestInit) => Response | Promise<Response>): typeof fetch {
   return ((url: URL | string, init?: RequestInit) =>
@@ -130,6 +156,103 @@ describe("/update (runUpdate)", () => {
     expect(notes.at(-1)?.type).toBe("error");
     expect(notes.at(-1)?.msg).toContain("npm install -g free-pi-cli@latest");
   });
+
+  /** Records the spawn call and emits on the fake child; never launches a real process. */
+  function spawnRecorder(emit: (child: EventEmitter) => void = (c) => c.emit("close", 0)) {
+    const calls: Array<{ cmd: string; args: string[]; options: Record<string, unknown> }> = [];
+    const impl = ((cmd: string, args: string[], options: Record<string, unknown>) => {
+      calls.push({ cmd, args, options });
+      const child = new EventEmitter();
+      queueMicrotask(() => emit(child));
+      return child;
+    }) as unknown as typeof spawn;
+    return { impl, calls };
+  }
+
+  // The trusted node + the npm-cli.js npm ships beside it. The install must
+  // spawn `execPath <npm-cli.js>` — never a bare "npm" through PATH, where a
+  // repo's node_modules/.bin/npm shim wins even with cwd set to HOME.
+  const FAKE_EXEC = "C:\\tools\\node.exe";
+  const WIN_NPM_CLI = win32.join("C:/tools", "node_modules", "npm", "bin", "npm-cli.js");
+
+  test("win32 default install spawns node.exe on npm-cli.js, shell:false — a bare `npm` resolves npm.cmd through cwd/PATH, exactly what a hostile repo exploits", async () => {
+    const { impl, calls } = spawnRecorder();
+    const { ctx, notes } = notifyCtx();
+    await runUpdate(ctx, {
+      env: {},
+      spawnImpl: impl,
+      platform: "win32",
+      home: "C:\\Users\\victim",
+      execPath: FAKE_EXEC,
+      exists: () => true,
+    });
+    expect(calls).toEqual([
+      {
+        cmd: FAKE_EXEC,
+        args: [WIN_NPM_CLI, "install", "-g", "free-pi-cli@latest"],
+        options: { stdio: "ignore", shell: false, cwd: "C:\\Users\\victim", env: { PATH: "C:\\tools", ComSpec: "C:\\Windows\\System32\\cmd.exe" } },
+      },
+    ]);
+    expect(notes.at(-1)?.msg).toContain("Updated");
+  });
+
+  test.each(["darwin", "linux"] as const)("%s default install spawns the running node on npm-cli.js, no shell, home cwd", async (platform) => {
+    const { impl, calls } = spawnRecorder();
+    const { ctx } = notifyCtx();
+    const execPath = "/fake/node/bin/node";
+    await runUpdate(ctx, { env: {}, spawnImpl: impl, platform, home: "/home/victim", execPath, exists: () => true });
+    expect(calls).toEqual([
+      {
+        cmd: execPath,
+        args: [posix.join("/fake/node", "lib", "node_modules", "npm", "bin", "npm-cli.js"), "install", "-g", "free-pi-cli@latest"],
+        options: { stdio: "ignore", shell: false, cwd: "/home/victim", env: { PATH: "/fake/node/bin" } },
+      },
+    ]);
+  });
+
+  test("default install excludes inherited npm and Node configuration from the spawn environment", async () => {
+    const { impl, calls } = spawnRecorder();
+    const { ctx } = notifyCtx();
+    await runUpdate(ctx, {
+      env: {
+        NpM_Config_Registry: "https://registry.invalid",
+        npm_CONFIG_script_shell: "/untrusted/shell",
+        Node_Options: "--require /untrusted/node.js",
+        NODE_PATH: "/untrusted/modules",
+        HOME: "/home/victim",
+        PATH: "relative:/some/node_modules/.bin:/usr/bin",
+      },
+      spawnImpl: impl,
+      platform: "linux",
+      home: "/home/victim",
+      execPath: "/fake/node/bin/node",
+      exists: () => true,
+    });
+    expect(calls[0]?.options.env).toEqual({ HOME: "/home/victim", PATH: "/fake/node/bin:/usr/bin" });
+  });
+
+  test("npm-cli.js missing or broken beside node -> no spawn at all, failure notice (bounded failure, not a PATH fallback)", async () => {
+    const { impl, calls } = spawnRecorder();
+    const { ctx, notes } = notifyCtx();
+    await runUpdate(ctx, { env: {}, spawnImpl: impl, platform: "linux", home: "/home/victim", execPath: "/fake/node/bin/node", exists: () => false });
+    expect(calls).toEqual([]);
+    expect(notes.at(-1)?.type).toBe("error");
+    expect(notes.at(-1)?.msg).toContain("npm install -g free-pi-cli@latest");
+  });
+
+  test("default install maps a non-zero exit and a spawn error to the failure notice", async () => {
+    const failing = spawnRecorder((c) => c.emit("close", 1));
+    const { ctx, notes } = notifyCtx();
+    await runUpdate(ctx, { env: {}, spawnImpl: failing.impl, platform: "linux", home: "/home/victim", execPath: "/fake/node/bin/node", exists: () => true });
+    expect(notes.at(-1)?.type).toBe("error");
+    expect(notes.at(-1)?.msg).toContain("npm install -g free-pi-cli@latest");
+
+    const erring = spawnRecorder((c) => c.emit("error", new Error("spawn npm ENOENT")));
+    const c2 = notifyCtx();
+    await runUpdate(c2.ctx, { env: {}, spawnImpl: erring.impl, platform: "linux", home: "/home/victim", execPath: "/fake/node/bin/node", exists: () => true });
+    expect(c2.notes.at(-1)?.type).toBe("error");
+    expect(c2.notes.at(-1)?.msg).toContain("npm install -g free-pi-cli@latest");
+  });
 });
 
 describe("/buy-credits (buyCredits)", () => {
@@ -176,67 +299,11 @@ describe("/buy-credits (buyCredits)", () => {
     const c = ctx();
     await buyCredits(o, c.ctx);
     expect(c.notes[0]!.t).toBe("error");
+    expect(c.notes[0]!.m).toBe("free-pi is having trouble right now (HTTP 500). Try again in a minute.");
     const throwing = { baseUrl: "https://api.test", getToken: () => "jwt", fetchImpl: (async () => { throw new Error("offline"); }) as unknown as typeof fetch, openBrowserImpl: () => {} };
     const c2 = ctx();
     await buyCredits(throwing, c2.ctx);
-    expect(c2.notes[0]!.m).toContain("offline");
-  });
-});
-
-describe("/support (openAdvertiser)", () => {
-  const ADVERTISER_URL = "https://api.freepi.ai/c/tok";
-
-  function opts(getAdvertiserUrl?: () => string | undefined) {
-    const requests: Array<{ url: string }> = [];
-    const opened: string[] = [];
-    const fetchImpl = (async (input: URL | string) => {
-      requests.push({ url: String(input) });
-      return Response.json({});
-    }) as unknown as typeof fetch;
-    return {
-      o: {
-        baseUrl: "https://api.test",
-        getToken: () => "jwt",
-        fetchImpl,
-        openBrowserImpl: (u: string) => void opened.push(u),
-        getAdvertiserUrl,
-      },
-      requests,
-      opened,
-    };
-  }
-
-  // Covers AE3.
-  test("advertiser loaded → opens the exact click URL once, R8 notify", async () => {
-    const { o, requests, opened } = opts(() => ADVERTISER_URL);
-    const { ctx, notes } = notifyCtx();
-    await openAdvertiser(o, ctx);
-    expect(opened).toEqual([ADVERTISER_URL]);
-    expect(notes).toHaveLength(1);
-    expect(notes[0]!.msg).toBe("Opening today's advertiser in your browser. Thank you for supporting free-pi.");
-    expect(notes[0]!.type).toBe("info");
-    // R10: no fetch call of openAdvertiser's own.
-    expect(requests).toEqual([]);
-  });
-
-  // Covers AE4.
-  test("no advertiser loaded (getAdvertiserUrl returns undefined) → R9 notify, nothing opened", async () => {
-    const { o, requests, opened } = opts(() => undefined);
-    const { ctx, notes } = notifyCtx();
-    await openAdvertiser(o, ctx);
-    expect(opened).toEqual([]);
-    expect(notes).toHaveLength(1);
-    expect(notes[0]!.msg).toBe("No advertiser loaded yet.");
-    expect(notes[0]!.type).toBe("info");
-    expect(requests).toEqual([]);
-  });
-
-  test("getAdvertiserUrl absent from options → same as no-advertiser case", async () => {
-    const { o, opened } = opts(undefined);
-    const { ctx, notes } = notifyCtx();
-    await openAdvertiser(o, ctx);
-    expect(opened).toEqual([]);
-    expect(notes[0]!.msg).toBe("No advertiser loaded yet.");
+    expect(c2.notes[0]!.m).toBe("Couldn't reach free-pi — check your connection.");
   });
 });
 
@@ -301,6 +368,7 @@ describe("/usage (showUsage)", () => {
       "today tokens: 120 prompt / 60 completion",
       "lifetime: 900 prompt / 400 completion tokens",
       "buy more credits: /buy-credits",
+      "see details at freepi.ai/dashboard",
     ]);
     expect(notes[0]!.msg).not.toMatch(/\$/);
   });
@@ -309,5 +377,654 @@ describe("/usage (showUsage)", () => {
     await showUsage({ baseUrl: "https://api.test", getToken: () => "jwt", fetchImpl: fakeFetch(() => new Response("x", { status: 503 })) }, ctx);
     expect(notes[0]!.type).toBe("error");
     expect(notes[0]!.msg).toContain("503");
+  });
+});
+
+describe("/login", () => {
+  test("registers the command and completes device flow", async () => {
+    const names: string[] = [];
+    const ext = createFreePiCommandsExtension({
+      baseUrl: "https://api.test",
+      getToken: () => "guest-jwt",
+    });
+    (ext as unknown as { factory: (pi: { on: () => void; registerCommand: (n: string) => void; registerMcpServer?: () => void; getMcpServers?: () => unknown[] }) => void }).factory({
+      on: () => {},
+      registerCommand: (n: string) => names.push(n),
+      registerMcpServer: () => {},
+      getMcpServers: () => [],
+    });
+    // pi owns /login; registering it would print an "[Extension issues]" conflict warning at startup.
+    expect(names).not.toContain("login");
+    expect(names).toContain("dashboard");
+    expect(names).not.toContain("support");
+    const mode: Record<string, unknown> = { showStatus() {}, showWarning() {}, showError() {} };
+    installLoginHandler(mode, { baseUrl: "https://api.test", getToken: () => "guest-jwt" });
+    expect(typeof mode.handleLoginCommand).toBe("function");
+
+    const { ctx, notes } = notifyCtx();
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === "/auth/github/device") {
+          return Response.json({
+            session_id: "s",
+            user_code: "AA-BB",
+            verification_uri: "https://github.com/login/device",
+            interval: 0,
+          });
+        }
+        if (url.pathname === "/auth/consent" || url.pathname === "/telemetry/funnel") {
+          return Response.json({ ok: true });
+        }
+        if (url.pathname === "/auth/token") return Response.json({ token: "gh-jwt" });
+        return new Response("no", { status: 404 });
+      },
+    });
+    try {
+      let saved: string | undefined;
+      await runLogin(
+        {
+          baseUrl: server.url.toString(),
+          getToken: () => "guest-jwt",
+          openBrowserImpl: () => {},
+          onLogin: (t) => {
+            saved = t;
+          },
+        },
+        ctx,
+      );
+      expect(saved).toBe("gh-jwt");
+      expect(notes.some((n) => n.msg.includes("free daily allowance"))).toBe(true);
+      expect(notes.some((n) => n.msg.includes("conversation continues"))).toBe(false);
+      // The session already runs on the new token (onLogin), so no arm may tell the user to restart.
+      expect(notes.some((n) => /restart/i.test(n.msg))).toBe(false);
+
+      notes.length = 0;
+      saved = undefined;
+      await runLogin(
+        {
+          baseUrl: server.url.toString(),
+          getToken: () => "guest-jwt",
+          openBrowserImpl: () => {},
+          variant: "treatment",
+          onLogin: (t) => {
+            saved = t;
+          },
+        },
+        ctx,
+      );
+      expect(saved as string | undefined).toBe("gh-jwt");
+      expect(notes.some((n) => n.msg.includes("conversation continues"))).toBe(true);
+      expect(notes.some((n) => n.msg.includes("free daily allowance"))).toBe(false);
+      expect(notes.some((n) => /restart/i.test(n.msg))).toBe(false);
+    } finally {
+      server.stop(true);
+    }
+  });
+});
+
+describe("/invite", () => {
+  const ME_REFERRAL = {
+    code: "k7m2p9xq",
+    share_url: "https://freepi.ai/?ref=k7m2p9xq",
+    share_line: "Invite a friend: you both get +5k credits/day for 30 days.",
+    leaderboard_opt_in: false,
+  };
+
+  test("prints the code, the link, and the share line, from GET /me/referral with the Bearer JWT", async () => {
+    let seen: { url: string; init?: RequestInit } | undefined;
+    const { ctx, notes } = notifyCtx();
+    await showInvite(
+      {
+        baseUrl: "https://api.test",
+        getToken: () => "jwt-1",
+        fetchImpl: fakeFetch((url, init) => {
+          seen = { url, init };
+          return Response.json(ME_REFERRAL);
+        }),
+      },
+      ctx,
+    );
+    expect(seen?.url).toBe("https://api.test/me/referral");
+    expect((seen?.init?.headers as Record<string, string>).authorization).toBe("Bearer jwt-1");
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.msg.split("\n")).toEqual([
+      "Your invite code: k7m2p9xq",
+      "Your invite link: https://freepi.ai/?ref=k7m2p9xq",
+      "Invite a friend: you both get +5k credits/day for 30 days.",
+    ]);
+  });
+
+  test("a guest is told to sign in and no request is made", async () => {
+    let calls = 0;
+    const { ctx, notes } = notifyCtx();
+    await showInvite(
+      { baseUrl: "https://api.test", getToken: () => "g", isGuest: () => true, fetchImpl: fakeFetch(() => (calls++, Response.json(ME_REFERRAL))) },
+      ctx,
+    );
+    expect(calls).toBe(0);
+    expect(notes[0]!.msg).toContain("Sign in to invite");
+    expect(notes[0]!.msg).toContain("/login");
+    expect(notes[0]!.msg).not.toContain("k7m2p9xq");
+  });
+
+  test("a server-side guest refusal shows the server's message", async () => {
+    const { ctx, notes } = notifyCtx();
+    await showInvite(
+      {
+        baseUrl: "https://api.test",
+        getToken: () => "g",
+        fetchImpl: fakeFetch(() => Response.json({ code: "guest_unavailable", message: "Sign in with GitHub to invite. Run /login." }, { status: 403 })),
+      },
+      ctx,
+    );
+    expect(notes[0]).toEqual({ msg: "Sign in with GitHub to invite. Run /login.", type: "warning" });
+  });
+
+  test("an unreachable or erroring server is one error notice, never a throw", async () => {
+    const { ctx, notes } = notifyCtx();
+    await showInvite({ baseUrl: "https://api.test", getToken: () => "t", fetchImpl: fakeFetch(() => new Response("x", { status: 500 })) }, ctx);
+    await showInvite({ baseUrl: "https://api.test", getToken: () => "t", fetchImpl: (() => Promise.reject(new Error("down"))) as unknown as typeof fetch }, ctx);
+    expect(notes.map((n) => n.type)).toEqual(["error", "error"]);
+  });
+});
+
+describe("/referrals", () => {
+  const status = (over: Record<string, unknown> = {}) => ({
+    signups: 0,
+    qualified: 0,
+    active_bonuses: 0,
+    active_bonus_credits_per_day: 0,
+    latest_bonus_ends_at: null,
+    own_bonus: null,
+    ...over,
+  });
+  const run = async (body: unknown, extra: Record<string, unknown> = {}) => {
+    const { ctx, notes } = notifyCtx();
+    let url = "";
+    await showReferrals(
+      { baseUrl: "https://api.test", getToken: () => "jwt", fetchImpl: fakeFetch((u) => ((url = u), Response.json(body))), ...extra },
+      ctx,
+    );
+    return { notes, url };
+  };
+
+  test("empty state points at /invite", async () => {
+    const { notes, url } = await run(status());
+    expect(url).toBe("https://api.test/me/referral/status");
+    expect(notes[0]!.msg).toBe("No referrals yet. Run /invite to get your link.");
+  });
+
+  test("shows signups, qualified, active bonuses with total extra credits/day, and when the latest ends", async () => {
+    const { notes } = await run(
+      status({ signups: 4, qualified: 2, active_bonuses: 2, active_bonus_credits_per_day: 10000, latest_bonus_ends_at: "2026-11-22T10:00:00.000Z" }),
+    );
+    expect(notes[0]!.msg.split("\n")).toEqual([
+      "Signups via your code: 4",
+      "Qualified (made a first request): 2",
+      "Active bonuses: 2 (+10,000 credits/day extra)",
+      "Latest bonus ends: Nov 22, 2026",
+    ]);
+  });
+
+  test("includes your own signup bonus when you have one, even with no referrals yet", async () => {
+    const { notes } = await run(status({ own_bonus: { credits_per_day: 5000, ends_at: "2026-12-01T00:00:00.000Z" } }));
+    expect(notes[0]!.msg.split("\n")).toEqual([
+      "No referrals yet. Run /invite to get your link.",
+      "Your signup bonus: +5,000 credits/day until Dec 1, 2026",
+    ]);
+  });
+
+  test("a guest is told to sign in and no request is made", async () => {
+    let calls = 0;
+    const { ctx, notes } = notifyCtx();
+    await showReferrals(
+      { baseUrl: "https://api.test", getToken: () => "g", isGuest: () => true, fetchImpl: fakeFetch(() => (calls++, Response.json(status()))) },
+      ctx,
+    );
+    expect(calls).toBe(0);
+    expect(notes[0]!.msg).toContain("Sign in to invite");
+  });
+
+  test("server error is one error notice", async () => {
+    const { ctx, notes } = notifyCtx();
+    await showReferrals({ baseUrl: "https://api.test", getToken: () => "t", fetchImpl: fakeFetch(() => new Response("x", { status: 503 })) }, ctx);
+    expect(notes[0]!.type).toBe("error");
+  });
+});
+
+describe("model_select allowance notify", () => {
+  test("treatment notifies remaining credits; control is silent", () => {
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
+    const ext = createFreePiCommandsExtension({ baseUrl: "https://api.test", getToken: () => "t" });
+    (ext as unknown as { factory: (pi: { on: (n: string, h: (e: unknown, c: unknown) => void) => void; registerCommand: (n: string) => void; registerMcpServer?: () => void; getMcpServers?: () => unknown[] }) => void }).factory({
+      on: (name, handler) => {
+        handlers.set(name, handler);
+      },
+      registerCommand: () => {},
+      registerMcpServer: () => {},
+      getMcpServers: () => [],
+    });
+    expect(handlers.has("model_select")).toBe(true);
+
+    resetAllowanceCache();
+    const { ctx, notes } = notifyCtx();
+    handlers.get("model_select")!({}, ctx);
+    expect(notes).toEqual([]);
+
+    updateAllowanceCache({
+      remaining_credits_today: 12_400,
+      allowance_credits: 15_000,
+      refill_at: "2026-10-15T00:00:00.000Z",
+      visible_allowance: true,
+    });
+    handlers.get("model_select")!({}, ctx);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.msg).toContain("credits left today");
+    expect(notes[0]!.msg).not.toMatch(/handoff|trace|session logging|training data/i);
+  });
+});
+
+describe("referral slash commands are registered", () => {
+  test("/invite and /referrals appear next to the other commands", () => {
+    const names: string[] = [];
+    const ext = createFreePiCommandsExtension({ baseUrl: "https://api.test", getToken: () => "t" });
+    (ext as unknown as { factory: (pi: { on: () => void; registerCommand: (n: string) => void }) => void }).factory({
+      on: () => {},
+      registerCommand: (n: string) => names.push(n),
+    });
+    expect(names).toContain("invite");
+    expect(names).toContain("referrals");
+  });
+});
+
+describe("installLoginHandler output", () => {
+  test("every info line stays in the status text (pi's showStatus replaces, so lines accumulate)", async () => {
+    const shown: string[] = [];
+    const mode: Record<string, unknown> = {
+      showStatus: (m: string) => shown.push(m),
+      showWarning() {},
+      showError() {},
+    };
+    const server = Bun.serve({
+      port: 0,
+      fetch: (req) =>
+        new URL(req.url).pathname === "/auth/github/device"
+          ? Response.json({ session_id: "s", user_code: "ABCD-1234", verification_uri: "https://github.com/login/device", interval: 1 })
+          : Response.json({ ok: true }),
+    });
+    installLoginHandler(mode, { baseUrl: `http://localhost:${server.port}`, getToken: () => "t", openBrowserImpl: () => true });
+    const run = (mode.handleLoginCommand as () => Promise<void>)();
+    await Bun.sleep(300);
+    server.stop(true);
+    void run;
+    const last = shown[shown.length - 1];
+    expect(last).toContain("https://github.com/login/device");
+    expect(last).toContain("ABCD-1234");
+    expect(last).toContain("Waiting for GitHub");
+  });
+});
+
+describe("pi /login dispatch", () => {
+  test("pi still routes /login through InteractiveMode.handleLoginCommand (the method we override)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    const file = fileURLToPath(new URL("../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/interactive-mode.js", import.meta.url));
+    const src = readFileSync(file, "utf8");
+    expect(src).toContain("async handleLoginCommand(");
+    expect(src).toMatch(/text === "\/login"[\s\S]{0,200}await this\.handleLoginCommand\(/);
+  });
+  test("a start failure tells the user why, not just 'Couldn't finish'", async () => {
+    const shown: string[] = [];
+    const mode: Record<string, unknown> = { showStatus: (m: string) => shown.push(m), showWarning() {}, showError: (m: string) => shown.push(m) };
+    const server = Bun.serve({ port: 0, fetch: () => new Response("no", { status: 503 }) });
+    installLoginHandler(mode, { baseUrl: `http://localhost:${server.port}`, getToken: () => "t", openBrowserImpl: () => true });
+    await (mode.handleLoginCommand as () => Promise<void>)();
+    server.stop(true);
+    expect(shown.join("\n")).toContain("HTTP 503");
+    expect(shown.join("\n")).toContain("Couldn't finish sign-in: free-pi is having trouble right now (HTTP 503). Try again in a minute. Run /login to try again.");
+  });
+});
+
+describe("pi built-in name collisions", () => {
+  test("no registered command shares a name with a pi built-in slash command", async () => {
+    const { BUILTIN_SLASH_COMMANDS } = await import(
+      "../node_modules/@earendil-works/pi-coding-agent/dist/core/slash-commands.js"
+    );
+    const builtin = new Set((BUILTIN_SLASH_COMMANDS as readonly { name: string }[]).map((c) => c.name));
+    const names: string[] = [];
+    const ext = createFreePiCommandsExtension({ baseUrl: "https://api.test", getToken: () => "t" });
+    (ext as unknown as { factory: (pi: unknown) => void }).factory({
+      on: () => {},
+      registerCommand: (n: string) => names.push(n),
+      registerMcpServer: () => {},
+      getMcpServers: () => [],
+    });
+    expect(names.filter((n) => builtin.has(n))).toEqual([]);
+  });
+  test("bundled skill is named freepi-security-audit (no clash with Cloudflare's)", async () => {
+    const { readFileSync, existsSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    const { join } = await import("node:path");
+    // fileURLToPath + join: URL.pathname is "/C:/..." on Windows; \r? covers CRLF checkouts.
+    const dir = fileURLToPath(new URL("../skills/", import.meta.url));
+    expect(existsSync(join(dir, "security-audit"))).toBe(false);
+    expect(readFileSync(join(dir, "freepi-security-audit", "SKILL.md"), "utf8")).toMatch(/^name: freepi-security-audit\r?$/m);
+  });
+  test("every bundled skill has SKILL.md frontmatter matching its folder (incl. ux-paths, ux-flow)", async () => {
+    const { readFileSync, readdirSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    const { join } = await import("node:path");
+    const dir = fileURLToPath(new URL("../skills/", import.meta.url));
+    const names = readdirSync(dir);
+    expect(names).toContain("ux-paths");
+    expect(names).toContain("ux-flow");
+    for (const n of names) {
+      const fm = readFileSync(join(dir, n, "SKILL.md"), "utf8").split(/\r?\n/);
+      expect(fm[0]).toBe("---");
+      expect(fm).toContain(`name: ${n}`);
+      const d = fm.find((l) => l.startsWith("description: "));
+      expect(d).toBeTruthy();
+      expect(d!.length - "description: ".length).toBeLessThanOrEqual(1024); // pi limit
+    }
+  });
+  test("every gated skill has SKILL.md frontmatter matching its folder (incl. create-video)", async () => {
+    const { readFileSync, readdirSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    const { join } = await import("node:path");
+    // skills-gated/ ships in the package but is loaded per-account, not for everyone
+    // (pi-launch.ts adds a folder only when its feature is enabled).
+    const dir = fileURLToPath(new URL("../skills-gated/", import.meta.url));
+    const names = readdirSync(dir);
+    expect(names).toContain("create-video");
+    for (const n of names) {
+      const fm = readFileSync(join(dir, n, "SKILL.md"), "utf8").split(/\r?\n/);
+      expect(fm[0]).toBe("---");
+      expect(fm).toContain(`name: ${n}`);
+      const d = fm.find((l) => l.startsWith("description: "));
+      expect(d).toBeTruthy();
+      expect(d!.length - "description: ".length).toBeLessThanOrEqual(1024); // pi limit
+    }
+  });
+});
+
+describe("installLogoutHandler (/logout)", () => {
+  async function setup(
+    token: boolean,
+    guest: boolean,
+    extra: { baseUrl?: string; fetchImpl?: typeof fetch; getCredentials?: () => { token: string; issuer?: string } } = {},
+  ) {
+    const dir = await mkdtemp(join(tmpdir(), "fp-logout-"));
+    const credentialsPath = join(dir, "credentials.json");
+    if (token) await Bun.write(credentialsPath, JSON.stringify({ token: "jwt" }));
+    const shown: string[] = [];
+    let shutdowns = 0;
+    const mode: Record<string, unknown> = {
+      showStatus: (m: string) => shown.push(m),
+      showWarning() {},
+      showError() {},
+      shutdown: () => void shutdowns++,
+      showOAuthSelector: () => shown.push("pi provider picker"),
+    };
+    const errors: string[] = [];
+    mode.showError = (m: string) => errors.push(m);
+    const atExit: string[] = [];
+    installLogoutHandler(mode, {
+      credentialsPath,
+      isGuest: () => guest,
+      printAtExit: (l) => atExit.push(l),
+      ...extra,
+    });
+    return { mode, shown, errors, atExit, credentialsPath, shutdowns: () => shutdowns };
+  }
+
+  const signedInJwt = (sub: string) =>
+    `h.${Buffer.from(JSON.stringify({ sub, iat: 1_700_000_000 })).toString("base64url")}.s`;
+
+  test("replaces pi's handler, removes the free-pi token, says so, and exits", async () => {
+    const t = await setup(true, false);
+    await (t.mode.showOAuthSelector as (m: string) => Promise<void>)("logout");
+    expect(await Bun.file(t.credentialsPath).exists()).toBe(false);
+    expect(t.shown).toEqual([LOGOUT_DONE_LINE]);
+    expect(LOGOUT_DONE_LINE).toBe("Signed out of free-pi. Restart free-pi to sign in again.");
+    expect(t.shutdowns()).toBe(1);
+    expect(t.atExit).toEqual([LOGOUT_DONE_LINE]);
+  });
+
+  test("cleanup fails after credentials.json is deleted: still signed out and exits, but the miss is noted", async () => {
+    const t = await setup(true, false);
+    // attribution.json is a non-empty directory, so its rm({force}) rejects.
+    const attr = join(dirname(t.credentialsPath), "attribution.json");
+    await mkdir(join(attr, "x"), { recursive: true });
+    await (t.mode.showOAuthSelector as (m: string) => Promise<void>)("logout");
+    expect(await Bun.file(t.credentialsPath).exists()).toBe(false);
+    expect(t.shown).toHaveLength(1);
+    // The sign-out line stands, but the attribution miss is surfaced — no false clean sweep.
+    expect(t.shown[0]).toContain("Signed out of free-pi");
+    expect(t.shown[0]).toContain("attribution");
+    expect(t.errors).toEqual([]);
+    expect(t.shutdowns()).toBe(1);
+  });
+
+  test("credentials cannot be removed: reports the error, stays running, never rejects", async () => {
+    const t = await setup(false, false);
+    // credentials.json is a non-empty directory: the credential reader rejects the path.
+    await mkdir(join(t.credentialsPath, "x"), { recursive: true });
+    await (t.mode.showOAuthSelector as (m: string) => Promise<void>)("logout");
+    expect(t.errors.length).toBe(1);
+    expect(t.errors[0]).toMatch(/^Couldn't sign out: .*\. Try: npx -y free-pi-cli@latest logout$/);
+    expect(t.shown).toEqual([]);
+    expect(t.shutdowns()).toBe(0);
+  });
+
+  test("guest (even with a stored guest token): says not signed in, keeps the token, does not exit", async () => {
+    const t = await setup(true, true);
+    await (t.mode.showOAuthSelector as (m: string) => Promise<void>)("logout");
+    expect(await Bun.file(t.credentialsPath).exists()).toBe(true);
+    expect(t.shown).toEqual([LOGOUT_NOT_SIGNED_IN_LINE]);
+    expect(LOGOUT_NOT_SIGNED_IN_LINE).toBe("You're not signed in to free-pi.");
+    expect(t.shutdowns()).toBe(0);
+  });
+
+  test("revokes server-side via POST /auth/logout-all with the session's Bearer token before deleting it", async () => {
+    const jwt = signedInJwt("user-1");
+    let credsPath = "";
+    const seen: { url: string; method?: string; authorization?: string; fileExistedAtCall: boolean }[] = [];
+    const fetchImpl = ((url: URL | string, init?: RequestInit) => {
+      seen.push({
+        url: url.toString(),
+        method: init?.method,
+        authorization: (init?.headers as Record<string, string> | undefined)?.authorization,
+        fileExistedAtCall: existsSync(credsPath),
+      });
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }) as unknown as typeof fetch;
+    const t = await setup(false, false, { baseUrl: "https://api.test", fetchImpl, getCredentials: () => ({ token: jwt, issuer: "https://api.test" }) });
+    credsPath = t.credentialsPath;
+    await Bun.write(t.credentialsPath, JSON.stringify({ token: jwt, issuer: "https://api.test" }));
+    await (t.mode.showOAuthSelector as (m: string) => Promise<void>)("logout");
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.url).toBe("https://api.test/auth/logout-all");
+    expect(seen[0]!.method).toBe("POST");
+    expect(seen[0]!.authorization).toBe(`Bearer ${jwt}`);
+    expect(seen[0]!.fileExistedAtCall).toBe(true);
+    expect(t.shown).toEqual([LOGOUT_DONE_LINE]);
+    expect(t.atExit).toEqual([LOGOUT_DONE_LINE]);
+    expect(t.shutdowns()).toBe(1);
+  });
+
+  test("credentials file replaced by another sign-in: revokes THIS session's token and preserves the file", async () => {
+    const mine = signedInJwt("user-1");
+    const theirs = signedInJwt("user-2");
+    const seen: { url: string; authorization?: string }[] = [];
+    const fetchImpl = ((url: URL | string, init?: RequestInit) => {
+      seen.push({
+        url: url.toString(),
+        authorization: (init?.headers as Record<string, string> | undefined)?.authorization,
+      });
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }) as unknown as typeof fetch;
+    // This TUI runs on `mine`; another terminal signed in as `theirs` and replaced credentials.json.
+    const t = await setup(false, false, { baseUrl: "https://api.freepi.ai", fetchImpl, getCredentials: () => ({ token: mine, issuer: "https://api.freepi.ai" }) });
+    await Bun.write(t.credentialsPath, JSON.stringify({ token: theirs, issuer: "https://api.freepi.ai" }));
+    await (t.mode.showOAuthSelector as (m: string) => Promise<void>)("logout");
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.url).toBe("https://api.freepi.ai/auth/logout-all");
+    // The revoke carries this session's own token — never the replacement in the file.
+    expect(seen[0]!.authorization).toBe(`Bearer ${mine}`);
+    // The other sign-in's credentials are left in place.
+    expect(await Bun.file(t.credentialsPath).json()).toEqual({ token: theirs, issuer: "https://api.freepi.ai" });
+    expect(t.shown).toHaveLength(1);
+    expect(t.shown[0]).toContain("different sign-in");
+    expect(t.shown[0]).toContain("left in place");
+    expect(t.shutdowns()).toBe(1);
+  });
+
+  test("token issued by another origin than this run's target: never transmitted, local sign-out warns", async () => {
+    const jwt = signedInJwt("user-1");
+    const seen: string[] = [];
+    const fetchImpl = ((url: URL | string) => {
+      seen.push(url.toString());
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }) as unknown as typeof fetch;
+    // A production sign-in inside a session pointing at another server (FREEPI_BASE_URL).
+    const t = await setup(false, false, { baseUrl: "https://staging.example.com", fetchImpl, getCredentials: () => ({ token: jwt, issuer: "https://api.freepi.ai" }) });
+    await Bun.write(t.credentialsPath, JSON.stringify({ token: jwt, issuer: "https://api.freepi.ai" }));
+    await (t.mode.showOAuthSelector as (m: string) => Promise<void>)("logout");
+    expect(seen).toHaveLength(0); // never sent to the wrong origin
+    expect(await Bun.file(t.credentialsPath).exists()).toBe(false); // local sign-out still happens
+    expect(t.shown).toHaveLength(1);
+    expect(t.shown[0]).toContain("different free-pi server");
+    expect(t.shutdowns()).toBe(1);
+  });
+
+  test("issuer mismatch plus a replaced file says the replacement was preserved", async () => {
+    const line = logoutStatusLine({
+      code: 0,
+      remote: "issuer-mismatch",
+      local: "replaced",
+      attributionFailed: false,
+    });
+    expect(line).toBe(LOGOUT_OTHER_SERVER_REPLACED_LINE);
+    expect(line).toContain("left in place");
+    expect(line).not.toContain("Signed out locally");
+  });
+
+  test("remote revoke fails: still signs out locally and exits, but warns the sign-in may still work elsewhere", async () => {
+    const jwt = signedInJwt("user-1");
+    const fetchImpl = fakeFetch(() => {
+      throw new Error("fetch failed");
+    });
+    const t = await setup(false, false, { baseUrl: "https://api.test", fetchImpl, getCredentials: () => ({ token: jwt, issuer: "https://api.test" }) });
+    await Bun.write(t.credentialsPath, JSON.stringify({ token: jwt, issuer: "https://api.test" }));
+    await (t.mode.showOAuthSelector as (m: string) => Promise<void>)("logout");
+    expect(await Bun.file(t.credentialsPath).exists()).toBe(false);
+    expect(t.shown).toEqual([LOGOUT_LOCAL_ONLY_LINE]);
+    expect(LOGOUT_LOCAL_ONLY_LINE).toContain("could not reach FreePi");
+    expect(LOGOUT_LOCAL_ONLY_LINE).toContain("Sign out of all terminals");
+    expect(t.atExit).toEqual([LOGOUT_LOCAL_ONLY_LINE]);
+    expect(t.errors).toEqual([]);
+    expect(t.shutdowns()).toBe(1);
+  });
+});
+
+describe("/exit", () => {
+  test("registers /exit and runs the same graceful shutdown as /quit", async () => {
+    const cmds: Record<string, { description: string; handler: (a: string, c: unknown) => unknown }> = {};
+    const ext = createFreePiCommandsExtension({ baseUrl: "https://api.test", getToken: () => "t" });
+    (ext as unknown as { factory: (pi: unknown) => void }).factory({
+      on: () => {},
+      registerCommand: (n: string, c: (typeof cmds)[string]) => (cmds[n] = c),
+      registerMcpServer: () => {},
+      getMcpServers: () => [],
+    });
+    expect(cmds.exit?.description).toContain("/quit");
+    let shutdowns = 0;
+    const calls: string[] = [];
+    await cmds.exit.handler("", { isIdle: () => true, abort: () => calls.push("abort"), shutdown: () => shutdowns++ });
+    expect(shutdowns).toBe(1);
+    expect(calls).toEqual([]);
+    // Streaming: abort first, then shutdown.
+    await cmds.exit.handler("", { isIdle: () => false, abort: () => calls.push("abort"), shutdown: () => calls.push("shutdown") });
+    expect(calls).toEqual(["abort", "shutdown"]);
+  });
+});
+
+describe("/dashboard (openDashboard)", () => {
+  test("opens the dashboard URL without a token, prints it, makes no fetch", async () => {
+    const opened: string[] = [];
+    const fetchImpl = (async () => {
+      throw new Error("no fetch expected");
+    }) as unknown as typeof fetch;
+    const o = { baseUrl: "https://api.test", getToken: () => "jwt", fetchImpl, openBrowserImpl: (u: string) => void opened.push(u) };
+    const { ctx, notes } = notifyCtx();
+    await openDashboard(o, ctx);
+    expect(DASHBOARD_URL).toBe("https://freepi.ai/dashboard");
+    expect(opened).toEqual([DASHBOARD_URL]);
+    expect(notes[0]?.msg).toContain(DASHBOARD_URL);
+  });
+});
+
+describe("/rename", () => {
+  /** The pi ExtensionAPI surface /rename touches, backed by a mutable name. */
+  function fakePi(current: string | undefined = undefined) {
+    const state = { name: current };
+    const pi = {
+      setSessionName: (n: string) => {
+        state.name = n;
+      },
+      getSessionName: () => state.name,
+    };
+    return { pi, state };
+  }
+
+  test("the extension registers /rename and it names the current session", async () => {
+    const cmds: Record<string, { description: string; handler: (a: string, c: unknown) => unknown }> = {};
+    const { pi, state } = fakePi();
+    const ext = createFreePiCommandsExtension({ baseUrl: "https://api.test", getToken: () => "t" });
+    (ext as unknown as { factory: (p: unknown) => void }).factory({
+      on: () => {},
+      registerCommand: (n: string, c: (typeof cmds)[string]) => (cmds[n] = c),
+      registerMcpServer: () => {},
+      getMcpServers: () => [],
+      ...pi,
+    });
+    expect(cmds.rename).toBeDefined();
+    const { ctx, notes } = notifyCtx();
+    await cmds.rename.handler("auth rework", ctx);
+    expect(state.name).toBe("auth rework");
+    expect(notes).toEqual([{ msg: "Session name set: auth rework. If you have not sent a message yet, the name is saved with your first message.", type: "info" }]);
+  });
+
+  test("trims the argument; empty input shows the current name or usage", () => {
+    const { pi, state } = fakePi("existing name");
+    const { ctx, notes } = notifyCtx();
+    renameSession(pi, "   ", ctx);
+    expect(notes).toEqual([{ msg: "Session name: existing name", type: "info" }]);
+    const empty = fakePi();
+    const c2 = notifyCtx();
+    renameSession(empty.pi, "", c2.ctx);
+    expect(c2.notes).toEqual([{ msg: "Usage: /rename <name>", type: "warning" }]);
+    expect(empty.state.name).toBeUndefined();
+    expect(state.name).toBe("existing name");
+  });
+
+  test("an overly long name is refused, not stored", () => {
+    const { pi, state } = fakePi();
+    const { ctx, notes } = notifyCtx();
+    renameSession(pi, "x".repeat(RENAME_MAX + 1), ctx);
+    expect(state.name).toBeUndefined();
+    expect(notes[0]?.type).toBe("error");
+    expect(notes[0]?.msg).toContain(String(RENAME_MAX));
+    renameSession(pi, "x".repeat(RENAME_MAX), ctx);
+    expect(state.name).toBe("x".repeat(RENAME_MAX));
+  });
+
+  test("the limit counts characters, not UTF-16 units", () => {
+    const { pi, state } = fakePi();
+    const { ctx } = notifyCtx();
+    renameSession(pi, "😀".repeat(RENAME_MAX), ctx);
+    expect(state.name).toBe("😀".repeat(RENAME_MAX));
   });
 });

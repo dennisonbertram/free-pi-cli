@@ -1,3 +1,4 @@
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 // Pure rendering for the todo list: the live widget above the input box and
 // the progress line shown in the conversation. Everything here is UI-only
 // text; none of it is ever put in tool result content (the model's context).
@@ -19,11 +20,9 @@ export const PLAIN_STYLE: TodoStyle = { bold: (s) => s, dim: (s) => s, accent: (
 
 const GAP = "  ";
 
-/** Cut `text` to `max` columns, ending in an ellipsis when it was cut. */
+/** Cut `text` to `max` display columns (CJK- and ANSI-aware), ending in an ellipsis when it was cut. */
 export function truncate(text: string, max: number): string {
-  if (max <= 0) return "";
-  if ([...text].length <= max) return text;
-  return [...text].slice(0, Math.max(0, max - 1)).join("") + "…";
+  return max <= 0 ? "" : truncateToWidth(text, max, "…");
 }
 
 function counts(todos: readonly Todo[]) {
@@ -43,7 +42,7 @@ export function widgetLines(todos: readonly Todo[], width: number, st: TodoStyle
   const firstOpen = todos.findIndex((t) => !t.done);
 
   const marks = todos.map((t, i) => (t.done ? `✓ ${t.text}` : i === firstOpen ? `▸ ${t.text}` : `○ ${t.text}`));
-  const compactLength = [...[header, ...marks].join(GAP)].length;
+  const compactLength = visibleWidth([header, ...marks].join(GAP));
   if (compactLength <= width) {
     return [
       [
@@ -78,7 +77,12 @@ export interface TodoDetails {
 }
 
 /** The conversation progress line(s) for a finished todo call. */
-export function resultLines(d: TodoDetails, st: TodoStyle = PLAIN_STYLE): string[] {
+export function resultLines(d: TodoDetails, st: TodoStyle = PLAIN_STYLE, width = Infinity): string[] {
+  // pi crashes the TUI on an over-wide line, so cut each finished line by display width (ANSI- and CJK-aware).
+  return rawResultLines(d, st).map((line) => (Number.isFinite(width) ? truncateToWidth(line, Math.max(0, width), "…") : line));
+}
+
+function rawResultLines(d: TodoDetails, st: TodoStyle): string[] {
   if (d.error) return [st.error(`Error: ${d.error}`)];
   if (d.action === "clear") return [`${st.accent("●")} ${st.bold("todo")} cleared`];
   const { done, total } = counts(d.todos);

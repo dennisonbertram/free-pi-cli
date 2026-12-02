@@ -8,12 +8,12 @@ type Handler = (event: unknown, ctx: unknown) => Promise<void>;
 function setup() {
   const handlers = new Map<string, Handler>();
   const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
-  let tool: { name: string; execute: Exec } | undefined;
+  let tool: { name: string; execute: Exec; description: string; promptSnippet: string } | undefined;
   const entries: Array<{ type: "custom"; customType: string; data: unknown }> = [];
   const pi = {
     appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
     on: (e: string, h: Handler) => handlers.set(e, h),
-    registerTool: (t: { name: string; execute: Exec }) => {
+    registerTool: (t: { name: string; execute: Exec; description: string; promptSnippet: string }) => {
       tool = t;
     },
     registerCommand: (n: string, c: { handler: (args: string, ctx: unknown) => Promise<void> }) => commands.set(n, c),
@@ -44,6 +44,19 @@ describe("todo tool", () => {
     expect(await text(tool, { action: "add" })).toBe("Error: text required for add");
     expect(await text(tool, { action: "clear" })).toBe("Cleared 2 todos");
     expect(await text(tool, { action: "list" })).toBe("No todos");
+  });
+
+  test("finishing the last todo tells the model to clear the list, and the tool guidance says to reconcile", async () => {
+    const { tool } = setup();
+    await text(tool, { action: "add", text: "a" });
+    await text(tool, { action: "add", text: "b" });
+    expect(await text(tool, { action: "toggle", id: 1 })).toBe("Todo #1 completed");
+    expect(await text(tool, { action: "toggle", id: 2 })).toContain("action clear");
+    expect(await text(tool, { action: "list" })).toContain("All todos are done");
+    expect(await text(tool, { action: "toggle", id: 2 })).toBe("Todo #2 uncompleted");
+    const guide = tool as unknown as { description: string; promptSnippet: string };
+    expect(guide.description).toContain("reconcile");
+    expect(guide.promptSnippet).toContain("clear the list");
   });
 
   test("/todos notifies with the list", async () => {

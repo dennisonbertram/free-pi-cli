@@ -3,8 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { MeStatsResponse } from "@freepi/shared";
 import { createUsageToolExtension, formatStats, percentUsed } from "../src/usage-tool";
 
-// Mirrors packages/pi-ads/src/sandbox.test.ts's fake-ExtensionAPI Proxy
-// harness: a Proxy that records every call instead of throwing on the
+// Fake-ExtensionAPI Proxy harness: a Proxy that records every call instead of throwing on the
 // unexpected ones, so a structural assertion ("only registerTool, nothing
 // else") is meaningful rather than trivially true.
 type ToolCall = {
@@ -104,6 +103,47 @@ describe("createUsageToolExtension", () => {
     expect(result.details).toEqual(STATS);
   });
 
+  test("shows a separate bonus line only when the promo wallet has credits", () => {
+    const withBonus = formatStats({ ...STATS, credit_credits: 0, bonus_wallet_credits: 10000 });
+    expect(withBonus).toContain("credit: 0 credits remaining\nbonus: 10,000 credits remaining");
+    expect(formatStats({ ...STATS, bonus_wallet_credits: 0 })).not.toContain("bonus:");
+    expect(formatStats(STATS)).not.toContain("bonus:");
+  });
+
+  test("credit tiers: credits and premium credits lines replace the credit and bonus lines; flag off is unchanged", () => {
+    const tiered = {
+      ...STATS, credit_tiers: true, premium_credits: 58_000, premium_bought_credits: 50_000, premium_gifted_credits: 8_000,
+      credit_credits: 50_000, bonus_wallet_credits: 8_000,
+      premium_get_line: "Earn: finish a short task at freepi.ai/earn (up to 3 a day) · Buy: /buy-credits",
+    } as MeStatsResponse;
+    const lines = formatStats(tiered).split("\n");
+    expect(lines).toContain("credits: 12,400 / 15,000 left today · refills 8:00 PM ET");
+    expect(lines).toContain("premium credits: 58,000 (bought 50,000 · gifted 8,000)");
+    expect(lines).toContain("Premium credits do not reset. Earn: finish a short task at freepi.ai/earn (up to 3 a day) · Buy: /buy-credits");
+    expect(formatStats(tiered)).not.toContain("credit: 50,000 credits remaining");
+    expect(formatStats(tiered)).not.toContain("bonus:");
+    expect(formatStats({ ...tiered, credit_tiers: undefined })).toContain("credit: 50,000 credits remaining");
+  });
+
+  test("credit tiers: referral credit keeps its own line when the daily allowance is spent", () => {
+    const t = { ...STATS, remaining_credits_today: 0, credit_tiers: true, premium_credits: 0, premium_bought_credits: 0, premium_gifted_credits: 0, regular_wallet_credits: 5_000 } as MeStatsResponse;
+    const lines = formatStats(t).split("\n");
+    expect(lines).toContain("credits: 0 / 15,000 left today · refills 8:00 PM ET");
+    expect(lines).toContain("referral credits: 5,000");
+  });
+
+  test("credit tiers: expiring premium credits", () => {
+    const t = { ...STATS, credit_tiers: true, premium_credits: 25_000, premium_bought_credits: 5_000, premium_gifted_credits: 20_000, premium_expiring_credits: 20_000, premium_expires_at: "2026-11-17T04:00:00Z" } as MeStatsResponse;
+    expect(formatStats(t)).toContain("premium credits: 25,000 (20,000 expire Nov 16)");
+  });
+
+  test("prints the server's streak line when present and nothing when it is absent", () => {
+    const streak = { days: 4, next_milestone_day: 7, next_reward_credits: 5000, eligible: true, message: "4-day streak. 3 more days for +5,000 credits." };
+    expect(formatStats({ ...STATS, streak }).split("\n")).toContain("4-day streak. 3 more days for +5,000 credits.");
+    expect(formatStats({ ...STATS, streak: { ...streak, eligible: false, message: undefined } })).not.toContain("streak");
+    expect(formatStats(STATS)).not.toContain("streak");
+  });
+
   test("free usage is shown as credits left + refill — never a dollar figure", () => {
     expect(formatStats({ ...STATS, credit_credits: 50000 }).split("\n")).toEqual([
       "tier: young",
@@ -112,12 +152,13 @@ describe("createUsageToolExtension", () => {
       "today tokens: 120 prompt / 60 completion",
       "lifetime: 900 prompt / 400 completion tokens",
       "buy more credits: /buy-credits",
+      "see details at freepi.ai/dashboard",
     ]);
-    expect(formatStats({ ...STATS, lane: "fallback" })).toContain("Slow lane: cheapest model until refill");
+    expect(formatStats({ ...STATS, lane: "fallback" })).toContain("You're out of free credits for today. You can keep working on our spare capacity while it lasts, or use /buy-credits to keep going at full speed.");
     const { credit_credits: _omit, allowance_credits: _a, remaining_credits_today: _r, refill_at: _f, lane: _l, bonus_credits: _b, ...oldServer } = STATS;
     const without = formatStats(oldServer as MeStatsResponse);
     expect(without).not.toContain("credits remaining");
-    expect(without.split("\n").at(-1)).toBe("buy more credits: /buy-credits");
+    expect(without.split("\n").at(-2)).toBe("buy more credits: /buy-credits");
     expect(without).toContain("17% of your free daily allowance used"); // 0.195 of 1.125
     for (const s of [without, formatStats(STATS)]) {
       expect(s).not.toMatch(/\$/);
@@ -139,7 +180,7 @@ describe("createUsageToolExtension", () => {
     const tool = registerAndGetTool(fetchImpl);
 
     const result = await tool.execute("call-1", {}, undefined, undefined, {});
-    expect(result.content[0]!.text).toContain("401");
+    expect(result.content[0]!.text).toBe("Your free-pi sign-in has expired. Run /login.");
     expect(result.details).toEqual({ ok: false });
   });
 
@@ -158,5 +199,15 @@ describe("createUsageToolExtension", () => {
     }
     expect(threw).toBe(false);
     expect(result?.details).toEqual({ ok: false });
+  });
+});
+
+describe("fetchUsageText friendly errors", () => {
+  const { fetchUsageText } = require("../src/usage-tool");
+  const o = (fetchImpl: unknown) => ({ baseUrl: "https://api.test", getToken: () => "jwt", fetchImpl });
+  test("network error, timeout and 503 HTML become plain sentences", async () => {
+    expect((await fetchUsageText(o(async () => { throw new TypeError("fetch failed"); }))).text).toBe("Couldn't reach free-pi — check your connection.");
+    expect((await fetchUsageText(o(async () => { throw new DOMException("t", "TimeoutError"); }))).text).toBe("free-pi took too long to answer. Try again.");
+    expect((await fetchUsageText(o(async () => new Response("<html>bad gateway</html>", { status: 503 })))).text).toBe("free-pi is having trouble right now (HTTP 503). Try again in a minute.");
   });
 });

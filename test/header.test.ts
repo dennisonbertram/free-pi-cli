@@ -1,231 +1,232 @@
 import { describe, expect, test } from "bun:test";
-import { createHeaderExtension, headerLines, type ThemeLike, type TuiLike } from "../src/header";
+import { COMPACTION_NOTE, createHeaderExtension, fitTail, freeModelBase, gitBranch, headerLines, helpLines, placeLine, type ThemeLike } from "../src/header";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, sep } from "node:path";
 
-/** InlineExtension is a union (bare factory fn | {name, factory}); our
- * factory always returns the object form. */
 function asObjectExtension(ext: unknown): { name: string; factory: (pi: unknown) => void } {
   return ext as { name: string; factory: (pi: unknown) => void };
 }
 
-/** Fake theme: wraps calls in readable markers instead of real ANSI, so
- * assertions can check nesting/placement without decoding escape codes. */
+/** Fake theme: readable markers instead of real ANSI. */
 function fakeTheme(): ThemeLike {
   return {
     fg: (color, text) => `<fg:${color}>${text}</fg>`,
     bold: (text) => `<b>${text}</b>`,
   };
 }
+const plain = (s: string) => s.replace(/<\/?b>|<fg:[a-z]+>|<\/fg>/g, "");
 
-const MODEL = "DeepSeek V4 Flash";
+const FREE = "Particle · 🔥 Free Unlimited: limited time";
 
-describe("headerLines (R1-R3, R6)", () => {
-  test("collapsed: exactly 16 lines in R1 order", () => {
-    const lines = headerLines(fakeTheme(), MODEL, false);
-    expect(lines).toHaveLength(16);
-    expect(lines[0]).toBe(""); // blank
-    expect(lines[1]).toContain("free-pi");
-    expect(lines[1]).toContain(MODEL);
-    expect(lines[1]).toContain("ctrl+o for help");
-    expect(lines[2]).toBe(""); // blank
-    expect(lines[3]).toContain("Welcome to Free Pi, ad-supported inference. Please visit our advertisers to support us.");
-    expect(lines[4]).toBe(""); // blank
-    expect(lines[5]).toContain("Usage is funded by ads and training. By using free-pi you consent.");
-    expect(lines[6]).toContain("See /tos and /privacy-policy.");
-    expect(lines[7]).toBe(""); // blank
-    // seven command lines
-    expect(lines[8]).toContain("/usage");
-    expect(lines[9]).toContain("/support");
-    expect(lines[10]).toContain("/tos");
-    expect(lines[11]).toContain("/privacy-policy");
-    expect(lines[12]).toContain("/buy-credits");
-    expect(lines[13]).toContain("/close-other-session");
-    expect(lines[14]).toContain("/update");
-    expect(lines[15]).toBe(""); // trailing blank
+describe("headerLines: one line", () => {
+  test("free model: mark, version, fire, model, orange label", () => {
+    const lines = headerLines(fakeTheme(), FREE, 120, "0.6.15");
+    expect(lines).toHaveLength(1);
+    expect(plain(lines[0]!)).toBe(" ›π free-pi v0.6.15 · 🔥 Particle · Free Unlimited: limited time");
+    expect(lines[0]).toContain("<fg:accent>›π</fg>");
+    expect(lines[0]).toContain("<fg:warning>Free Unlimited: limited time</fg>");
   });
 
-  test("R2: command lines are in order with descriptions, each starting at the same column", () => {
-    const lines = headerLines(fakeTheme(), MODEL, false);
-    const commandLines = lines.slice(8, 15);
-    const expectedNames = ["/usage", "/support", "/tos", "/privacy-policy", "/buy-credits", "/close-other-session", "/update"];
-    const expectedDescriptions = [
-      "credits left today and refill time",
-      "visit today's advertiser",
-      "terms of service",
-      "privacy policy",
-      "get more usage",
-      "free a stuck session on another machine",
-      "get the latest free-pi",
-    ];
-    for (const [i, line] of commandLines.entries()) {
-      expect(line.startsWith(`   ${expectedNames[i]}`)).toBe(true);
-      expect(line).toContain(expectedDescriptions[i]);
-    }
-    // Same column: the description marker `<fg:dim>` starts at the same index in every line.
-    const columns = commandLines.map((l) => l.indexOf("<fg:dim>"));
-    expect(new Set(columns).size).toBe(1);
+  test("paid model: name only, no fire and no free label", () => {
+    const lines = headerLines(fakeTheme(), "Claude Haiku 5.5", 120, "0.6.15");
+    expect(lines).toHaveLength(1);
+    expect(plain(lines[0]!)).toBe(" ›π free-pi v0.6.15 · Claude Haiku 5.5");
+    expect(lines[0]).not.toContain("🔥");
+    expect(lines[0]).not.toContain("Free Unlimited");
   });
 
-  test("R3: style markers — free-pi is bold+accent, welcome/descriptions dim, command names unstyled", () => {
-    const lines = headerLines(fakeTheme(), MODEL, false);
-    expect(lines[1]).toContain("<b><fg:accent>free-pi</fg></b>");
-    expect(lines[3]).toBe(` <fg:dim>Welcome to Free Pi, ad-supported inference. Please visit our advertisers to support us.</fg>`);
-    for (const line of lines.slice(8, 15)) {
-      expect(line).toContain("<fg:dim>");
-      // the command name itself (before the dim-wrapped description) carries no marker
-      const namePart = line.slice(0, line.indexOf("<fg:dim>"));
-      expect(namePart).not.toContain("<fg:");
-      expect(namePart).not.toContain("<b>");
+  test("the Ultrafast paid picker label is never treated as a free model", () => {
+    const name = "DeepSeek V4.1 Flash Ultrafast 🔥🔥🔥 · ~105x usage";
+    expect(freeModelBase(name)).toBeUndefined();
+    expect(headerLines(fakeTheme(), name, 120, "0.6.15").join("\n")).toContain(name);
+  });
+
+  test("startup noise is gone: no welcome, consent, credits or command list", () => {
+    const text = headerLines(fakeTheme(), FREE, 120).join("\n");
+    for (const gone of ["Welcome", "ads and training", "doesn't use any credits", "/usage", "/tos", "ctrl+o"]) {
+      expect(text).not.toContain(gone);
     }
   });
 
-  test("R6: expanded appends one dim hint line; collapsed omits it", () => {
-    const collapsed = headerLines(fakeTheme(), MODEL, false);
-    const expanded = headerLines(fakeTheme(), MODEL, true);
-    expect(expanded).toHaveLength(collapsed.length + 1);
-    expect(expanded.at(-1)).toBe(
-      " <fg:dim>esc interrupt · ctrl+c clear / exit · / commands · ! bash</fg>",
-    );
-  });
-
-  test("model name appears verbatim", () => {
-    const lines = headerLines(fakeTheme(), "Custom Model Name", false);
-    expect(lines[1]).toContain("Custom Model Name");
-  });
-
-  test("R7: no line contains ad creative markers", () => {
-    const lines = headerLines(fakeTheme(), MODEL, true);
-    for (const line of lines) {
-      expect(line).not.toContain("AD ░▒▓");
-    }
-  });
-});
-
-describe("createHeaderExtension (registration, R1/R6)", () => {
-  function stubPi() {
-    const handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
-    return {
-      on: (name: string, handler: (event: unknown, ctx: unknown) => void) => {
-        handlers.set(name, handler);
-      },
-      handlers,
-    };
-  }
-
-  function stubUi() {
-    let factory: ((tui: TuiLike, theme: ThemeLike) => unknown) | undefined;
-    let calls = 0;
-    return {
-      setHeader: (f: (tui: TuiLike, theme: ThemeLike) => unknown) => {
-        factory = f;
-        calls++;
-      },
-      get factory() {
-        return factory;
-      },
-      get calls() {
-        return calls;
-      },
-    };
-  }
-
-  test("registers only session_start", () => {
-    const pi = stubPi();
-    asObjectExtension(createHeaderExtension({ modelName: MODEL })).factory(pi as never);
-    expect([...pi.handlers.keys()]).toEqual(["session_start"]);
-  });
-
-  test("session_start calls setHeader exactly once; render(100) matches headerLines", () => {
-    const pi = stubPi();
-    asObjectExtension(createHeaderExtension({ modelName: MODEL })).factory(pi as never);
-    const ui = stubUi();
-    let requestRenderCalls = 0;
-    const tui: TuiLike = { requestRender: () => requestRenderCalls++ };
-
-    pi.handlers.get("session_start")!({}, { ui });
-    expect(ui.calls).toBe(1);
-
-    const component = ui.factory!(tui, fakeTheme()) as {
-      render(width: number): string[];
-      invalidate(): void;
-      setExpanded(v: boolean): void;
-    };
-    expect(component.render(100)).toEqual(headerLines(fakeTheme(), MODEL, false));
-
-    component.setExpanded(true);
-    expect(requestRenderCalls).toBe(1);
-    expect(component.render(100)).toEqual(headerLines(fakeTheme(), MODEL, true));
-
-    component.setExpanded(false);
-    expect(requestRenderCalls).toBe(2);
-    expect(component.render(100)).toEqual(headerLines(fakeTheme(), MODEL, false));
-
-    // invalidate is a no-op that doesn't throw
-    expect(() => component.invalidate()).not.toThrow();
-  });
-});
-
-describe("headerLines width", () => {
-  const theme = { fg: (c: string, t: string) => `<${c}>${t}</${c}>`, bold: (t: string) => `<b>${t}</b>` };
-  test("styled lines are never truncated by their escape bytes at 100 columns", () => {
-    const lines = headerLines(theme, "DeepSeek V4 Flash", true, 100);
-    expect(lines[3]).toBe(` <dim>${"Welcome to Free Pi, ad-supported inference. Please visit our advertisers to support us."}</dim>`);
-    expect(lines.some((l) => l.includes("…"))).toBe(false);
-  });
-  test("a line wider than the terminal is shown dim and truncated on plain text", () => {
-    const lines = headerLines(theme, "DeepSeek V4 Flash", false, 40);
-    expect(lines[3]).toBe(` <dim>${"Welcome to Free Pi, ad-supported infer…"}</dim>`);
-    expect(lines[3].replace(/<\/?dim>/g, "").length).toBe(40);
-  });
-});
-
-describe("consent lines at 100 columns", () => {
-  const theme = { fg: (c: string, t: string) => `<${c}>${t}</${c}>`, bold: (t: string) => `<b>${t}</b>` };
-  test("neither consent line is truncated at width 100", () => {
-    const lines = headerLines(theme, "DeepSeek V4 Flash", false, 100);
-    const consent = lines.filter((l) => l.includes("you consent") || l.includes("/privacy-policy."));
-    expect(consent).toHaveLength(2);
-    for (const l of consent) {
-      expect(l.includes("…")).toBe(false);
-      expect(l.replace(/<\/?dim>/g, "").length).toBeLessThan(100);
-    }
-  });
-});
-
-describe("update banner (replaces pi's own suppressed `pi update` banner)", () => {
-  const theme = fakeTheme();
-
-  test("no banner when no newer version was reported", () => {
-    const lines = headerLines(theme, MODEL, false, 100);
-    expect(lines.some((l) => l.includes("Update Available"))).toBe(false);
-  });
-
-  test("banner appears, names the version, and points at /update (never `pi update`)", () => {
-    const lines = headerLines(theme, MODEL, false, 100, "0.2.19");
-    const text = lines.join("\n");
-    expect(text).toContain("Update Available");
-    expect(text).toContain("New version 0.2.19 is available. Run /update");
+  test("the update banner follows the header line", () => {
+    const text = headerLines(fakeTheme(), FREE, 100, "0.6.15", "0.7.0").join("\n");
+    expect(text).toContain("New version 0.7.0 is available. Run /update");
     expect(text).not.toContain("pi update");
-    expect(text).not.toContain("npx free-pi-cli@latest");
   });
 
-  test("banner is bordered above and below in the warning color", () => {
-    const lines = headerLines(theme, MODEL, false, 100, "0.2.19");
-    const borders = lines.filter((l) => l.includes("<fg:warning>─"));
-    expect(borders).toHaveLength(2);
+  test("a line wider than the terminal is shown dim and truncated on plain text", () => {
+    const lines = headerLines(fakeTheme(), FREE, 30, "0.6.15");
+    expect(lines[0]).toStartWith(" <fg:dim>");
+    expect(plain(lines[0]!).length).toBeLessThanOrEqual(30);
   });
+});
 
-  test("banner renders last, after the collapsed header body", () => {
-    const withBanner = headerLines(theme, MODEL, false, 100, "0.2.19");
-    const without = headerLines(theme, MODEL, false, 100);
-    expect(withBanner.slice(0, without.length)).toEqual(without);
-    expect(withBanner.length).toBeGreaterThan(without.length);
+describe("freeModelBase", () => {
+  test("takes the short name from a free picker name", () => {
+    expect(freeModelBase(FREE)).toBe("Particle");
+    expect(freeModelBase("Claude Haiku 5.5")).toBeUndefined();
+    expect(freeModelBase(undefined)).toBeUndefined();
   });
+});
 
-  test("does not overflow a narrow terminal", () => {
-    const lines = headerLines(theme, MODEL, false, 30, "0.2.19");
-    for (const line of lines) {
-      const plain = line.replace(/<\/?b>|<fg:[a-z]+>|<\/fg>/g, "");
-      expect(plain.length).toBeLessThanOrEqual(30);
+describe("/help lists every command", () => {
+  test("includes the commands that left the startup screen, /tos and /privacy-policy among them", () => {
+    const text = helpLines().join("\n");
+    for (const c of ["/model", "/login", "/usage", "/dashboard", "/import", "/tos", "/privacy-policy", "/tools", "/buy-credits", "/close-other-session", "/invite", "/referrals", "/redeem", "/update", "/help"]) {
+      expect(text).toContain(c);
     }
+  });
+
+  test("lists the ! shell-command prefix", () => {
+    expect(helpLines().join("\n")).toContain("!<command>");
+    expect(helpLines().join("\n")).toContain("!!<command>");
+  });
+
+  test("has no /support command", () => {
+    expect(helpLines().join("\n")).not.toContain("/support");
+  });
+
+  test("hive is hidden unless FREEPI_HIVE=1", () => {
+    const prev = process.env.FREEPI_HIVE;
+    delete process.env.FREEPI_HIVE;
+    expect(helpLines().join("\n")).not.toContain("/hive");
+    process.env.FREEPI_HIVE = "1";
+    try {
+      expect(helpLines().join("\n")).toContain("/hive");
+    } finally {
+      if (prev === undefined) delete process.env.FREEPI_HIVE;
+      else process.env.FREEPI_HIVE = prev;
+    }
+  });
+});
+
+describe("createHeaderExtension", () => {
+  function setup() {
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
+    const commands = new Map<string, { handler: (args: string, ctx: unknown) => unknown }>();
+    const pi = {
+      on: (name: string, h: (e: unknown, c: unknown) => void) => handlers.set(name, h),
+      registerCommand: (name: string, o: { handler: (args: string, ctx: unknown) => unknown }) => commands.set(name, o),
+      getCommands: () => [
+        { name: "bug", description: "Report a bug", source: "extension" },
+        { name: "whats-new", description: "recent releases", source: "extension" },
+        { name: "some-skill", description: "x", source: "skill" },
+      ],
+    };
+    return { pi, handlers, commands };
+  }
+
+  test("session_start sets the thinking label and a header that follows the active model", () => {
+    const { pi, handlers } = setup();
+    asObjectExtension(
+      createHeaderExtension({ modelName: FREE, modelNameFor: (id) => (id === "particle" ? FREE : "Claude Haiku 5.5") }),
+    ).factory(pi);
+    let label: string | undefined;
+    let factory: ((t: unknown, th: ThemeLike) => { render(w: number): string[] }) | undefined;
+    const ctx = { model: { id: "particle" } as { id: string }, ui: { setHiddenThinkingLabel: (l: string) => (label = l), setHeader: (f: typeof factory) => (factory = f) } };
+    handlers.get("session_start")!({}, ctx);
+    expect(label).toBe("Thinking…");
+    const comp = factory!({}, fakeTheme());
+    expect(plain(comp.render(120).join(""))).toContain("🔥 Particle");
+    ctx.model = { id: "claude-haiku-5.5" }; // /model switch to a paid model
+    const after = plain(comp.render(120).join(""));
+    expect(after).toContain("Claude Haiku 5.5");
+    expect(after).not.toContain("🔥");
+  });
+
+  test("startup notes are a widget that survives later notifications and clears at the first prompt", () => {
+    const { pi, handlers } = setup();
+    asObjectExtension(createHeaderExtension({ modelName: FREE, startupNotes: ["\nAdded 10 credits.\n", "Tip: x"] })).factory(pi);
+    const widgets = new Map<string, unknown>();
+    const notifies: string[] = [];
+    const ctx = {
+      ui: {
+        setHiddenThinkingLabel() {},
+        setHeader() {},
+        notify: (m: string) => notifies.push(m),
+        setWidget: (k: string, f: unknown) => (f === undefined ? widgets.delete(k) : widgets.set(k, f)),
+      },
+    };
+    handlers.get("session_start")!({}, ctx);
+    handlers.get("session_start")!({}, ctx);
+    expect(notifies).toEqual([]); // never a notification: the next one (/help, a model switch) would replace it
+    const factory = widgets.get("freepi-startup-notes") as (t: unknown, th: ThemeLike) => { render(w: number): string[] };
+    expect(plain(factory({}, fakeTheme()).render(80).join("\n"))).toContain("Added 10 credits.");
+    expect(plain(factory({}, fakeTheme()).render(80).join("\n"))).toContain("Tip: x");
+    handlers.get("agent_start")!({}, ctx); // first prompt
+    expect(widgets.has("freepi-startup-notes")).toBe(false);
+  });
+
+  test("/help prints the command list", () => {
+    const { pi, commands } = setup();
+    asObjectExtension(createHeaderExtension({ modelName: FREE })).factory(pi);
+    const notes: string[] = [];
+    commands.get("help")!.handler("", { ui: { notify: (m: string) => notes.push(m) } });
+    expect(notes[0]).toContain("/privacy-policy");
+    for (const c of ["/bug", "/whats-new", "/new", "/resume", "/compact", "/logout"]) expect(notes[0]).toContain(c);
+    expect(notes[0]).not.toContain("some-skill");
+  });
+
+  test("automatic compaction prints the one-line note; manual /compact does not", async () => {
+    const { pi, handlers } = setup();
+    asObjectExtension(createHeaderExtension({ modelName: FREE })).factory(pi);
+    const notes: string[] = [];
+    const ctx = { ui: { notify: (m: string) => notes.push(m) } };
+    handlers.get("session_compact")!({ reason: "manual" }, ctx);
+    expect(notes).toEqual([]);
+    handlers.get("session_compact")!({ reason: "threshold" }, ctx);
+    handlers.get("session_compact")!({ reason: "overflow" }, ctx);
+    await new Promise((r) => setTimeout(r, 400)); // the note is printed just after pi rebuilds the chat
+    expect(notes).toEqual([COMPACTION_NOTE]); // back-to-back events print one note
+    expect(COMPACTION_NOTE).toBe("◇ Long conversation: earlier steps were summarized to keep replies fast. Some models summarize sooner than others.");
+  });
+});
+
+describe("header place line", () => {
+  test("a dim folder and branch line sits under the title, cut to the width", () => {
+    const lines = headerLines(fakeTheme(), "Claude Haiku 5.5", 120, "0.6.15", undefined, "~/develop/app (main)");
+    expect(lines[1]).toBe(" <fg:dim>~/develop/app (main)</fg>");
+    const narrow = headerLines(fakeTheme(), "M", 13, "0.6.15", undefined, "~/a/very/long/app (main)");
+    expect(plain(narrow[1]!)).toBe(" …/app (main)");
+    expect(headerLines(fakeTheme(), "M", 120, "0.6.15")).toHaveLength(1);
+  });
+
+  test("placeLine shortens home and adds the branch", () => {
+    const home = join(sep, "home", "u"); // the platform's own separator: placeLine matches home + sep
+    expect(placeLine(join(home, "app"), "main", home)).toBe(`~${sep}app (main)`);
+    expect(placeLine(join(sep, "srv", "app"), undefined, home)).toBe(join(sep, "srv", "app"));
+    expect(placeLine(home, "dev", home)).toBe("~ (dev)");
+  });
+
+  test("gitBranch reads HEAD from a repo, a worktree .git file, and gives up on detached or no repo", () => {
+    const root = mkdtempSync(join(tmpdir(), "gb-"));
+    mkdirSync(join(root, "repo/.git"), { recursive: true });
+    mkdirSync(join(root, "repo/src"), { recursive: true });
+    writeFileSync(join(root, "repo/.git/HEAD"), "ref: refs/heads/feat/x\n");
+    expect(gitBranch(join(root, "repo/src"))).toBe("feat/x");
+    mkdirSync(join(root, "wt"));
+    mkdirSync(join(root, "repo/.git/worktrees/wt"), { recursive: true });
+    writeFileSync(join(root, "repo/.git/worktrees/wt/HEAD"), "ref: refs/heads/other\n");
+    writeFileSync(join(root, "wt/.git"), `gitdir: ${join(root, "repo/.git/worktrees/wt")}\n`);
+    expect(gitBranch(join(root, "wt"))).toBe("other");
+    writeFileSync(join(root, "repo/.git/HEAD"), "0123456789abcdef\n");
+    expect(gitBranch(join(root, "repo"))).toBeUndefined();
+    expect(gitBranch(tmpdir())).toBeUndefined();
+    writeFileSync(join(root, "repo/.git/HEAD"), "ref: refs/heads/.invalid\n"); // reftable placeholder
+    expect(gitBranch(join(root, "repo"))).toBeUndefined();
+    mkdirSync(join(root, "bad"));
+    writeFileSync(join(root, "bad/.git"), "not a pointer\n");
+    writeFileSync(join(root, "bad/HEAD"), "ref: refs/heads/spoof\n"); // an ordinary project file must not count
+    expect(gitBranch(join(root, "bad"))).toBeUndefined();
+  });
+});
+
+describe("fitTail", () => {
+  test("cuts by terminal columns from the left, never splitting a character, and neutralises control characters", () => {
+    expect(fitTail("~/東京東京 (main)", 12)).toBe("…東京 (main)");
+    expect(fitTail("~/a/😀😀 (dev)", 9)).toBe("…😀 (dev)");
+    expect(fitTail("~/a\nb", 20)).toBe("~/a?b");
+    expect(fitTail("short", 20)).toBe("short");
   });
 });

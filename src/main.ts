@@ -1,10 +1,15 @@
 import { spawn } from "node:child_process";
 import { realpathSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { openBrowser } from "./browser";
+import { prepareStartupImport, startupImportHint } from "./import-handoff";
+import { listFolderSessions } from "./import-sessions";
+import { readOneKeypress } from "./resume-on-launch";
+import { maybeTip } from "./tips";
 import { HELP_TEXT, parseCliArgs, versionLine } from "./cli-args";
 import { readAutoUpdate } from "./cli-config";
-import { clearJwt, loadJwt } from "./credentials";
+import { clearJwt, loadCredentials } from "./credentials";
 import { resolveBaseUrl } from "./env";
 import { runLogout } from "./logout";
 import { runFreePiMcp } from "./mcp-command";
@@ -13,10 +18,11 @@ import { startGravityPixel } from "./gravity-pixel";
 import { launchPi } from "./pi-launch";
 import { promptConsentInteractive } from "./prompt";
 import { createRealSpawn } from "./real-spawn";
-import { relaunchViaNpx } from "./relaunch";
+import { applyRelaunchCwd, relaunchViaNpx } from "./relaunch";
 import { run } from "./run";
 import { maybeSelfUpdate } from "./self-update";
 import { checkClientVersion } from "./update-check";
+import { detectInstallMethod } from "./update-message";
 
 /** Resolves symlinks (npm's global bin shim) so the path-boundary check in self-update.ts is meaningful. */
 function resolveCliRealpath(): string {
@@ -29,6 +35,14 @@ function resolveCliRealpath(): string {
 }
 
 async function main(): Promise<void> {
+  // After a required-update relaunch we were started in the home folder; go
+  // back to the user's project folder before anything reads cwd (relaunch.ts).
+  const cwdError = applyRelaunchCwd(process.env);
+  if (cwdError) {
+    console.error(cwdError);
+    process.exit(1);
+  }
+
   // Handshake for a parent that relaunched us after a required update: proves
   // the CLI actually started (see relaunch.ts). Best-effort, never fatal.
   if (process.env.FREEPI_RELAUNCH_READY) {
@@ -37,8 +51,7 @@ async function main(): Promise<void> {
     } catch {}
   }
 
-  // Local commands dispatch before run(): none of these contact the server,
-  // so the consent/privacy invariants of the run() flow are never in play.
+  // Commands dispatch before run(), without starting interactive onboarding.
   const command = parseCliArgs(process.argv.slice(2));
   if (command.kind === "version") {
     console.log(versionLine());
@@ -52,10 +65,12 @@ async function main(): Promise<void> {
     console.error(`free-pi-cli: unknown argument "${command.arg}"\n\n${HELP_TEXT}`);
     process.exit(2);
   }
+  const agentDir = getFreePiAgentDir();
   if (command.kind === "logout") {
-    const logoutCode = await runLogout({
-      credentialsPath: getCredentialsPath(),
-      loadJwt,
+    const { code: logoutCode } = await runLogout({
+      credentialsPath: getCredentialsPath(agentDir),
+      baseUrl: resolveBaseUrl(),
+      loadCredentials,
       clearJwt,
       log: (message) => console.log(message),
     });
@@ -65,16 +80,30 @@ async function main(): Promise<void> {
   if (command.kind === "mcp") {
     const mcpCode = await runFreePiMcp(command.args, {
       cwd: process.cwd(),
-      agentDir: getFreePiAgentDir(),
+      agentDir,
       log: (line) => console.log(line),
       error: (line) => console.error(line),
     });
     process.exit(mcpCode);
   }
 
-  const agentDir = getFreePiAgentDir();
+  const baseUrl = resolveBaseUrl();
   const code = await run({
-    baseUrl: resolveBaseUrl(),
+    baseUrl,
+    prepareImport: ({ source, jwt, model }) =>
+      prepareStartupImport({
+        cwd: process.cwd(),
+        home: homedir(),
+        baseUrl,
+        jwt,
+        model,
+        source,
+        log: (message) => console.log(message),
+        askKey: (prompt) => readOneKeypress(prompt),
+      }),
+    startupTip: ({ importAvailable }) => maybeTip({ agentDir, importAvailable }),
+    hasImportableSession: async () => (await listFolderSessions({ cwd: process.cwd(), home: homedir(), limit: 1 })).length > 0,
+    importHint: (latestFreePi) => startupImportHint({ cwd: process.cwd(), home: homedir(), now: new Date(), latestFreePi }),
     agentDir,
     credentialsPath: getCredentialsPath(agentDir),
     promptConsent: promptConsentInteractive,
@@ -82,17 +111,21 @@ async function main(): Promise<void> {
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     launchPi,
     log: (message) => console.log(message),
-    checkClientVersion,
+    checkClientVersion: (baseUrl, cliVersion, jwt) => checkClientVersion(baseUrl, cliVersion, fetch, jwt),
     startGravityPixel: (jwt) => startGravityPixel(jwt, join(dirname(agentDir), "gravity")),
-    relaunchLatest: (latest) =>
+    relaunchLatest: (latest, onSkip) =>
       relaunchViaNpx(latest, {
         env: process.env,
         argv: process.argv.slice(2),
         platform: process.platform,
+        cwd: process.cwd(),
+        homedir: homedir(),
+        execPath: process.execPath,
         autoUpdateEnabled: () => readAutoUpdate(getConfigPath()),
         spawn: (cmd, args, opts) => spawn(cmd, args, opts),
         proc: process,
         log: (message) => console.log(message),
+        onSkip,
       }),
     maybeSelfUpdate: (action, latest) =>
       maybeSelfUpdate(action, latest, {
@@ -101,7 +134,9 @@ async function main(): Promise<void> {
         spawn: createRealSpawn(),
         cliRealpath: resolveCliRealpath(),
         log: (message) => console.log(message),
+        stateDir: agentDir,
       }),
+    installMethod: () => detectInstallMethod(process.env, resolveCliRealpath()),
   });
   process.exit(code);
 }

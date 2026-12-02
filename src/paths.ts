@@ -18,7 +18,17 @@ export function getLastSeenVersionPath(agentDir: string = getFreePiAgentDir()): 
   return join(agentDir, "last-seen-version");
 }
 
-/** #37 U1: the self-update opt-out config file, `~/.free-pi/config.json`. Read-only — never created. */
+/** The index of the last startup tip shown, so it is not repeated back to back. */
+export function getLastTipPath(agentDir: string = getFreePiAgentDir()): string {
+  return join(agentDir, "last-tip");
+}
+
+/** The self-update opt-out config file, `~/.free-pi/config.json`. Read-only — never created. */
 export function getConfigPath(): string {
   return join(homedir(), FREE_PI_DIR_NAME, "config.json");
+}
+
+/** How tool calls are shown (/tools): compact, full or hidden. */
+export function getToolModePath(agentDir: string = getFreePiAgentDir()): string {
+  return join(agentDir, "tools-mode");
 }

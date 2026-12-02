@@ -2,7 +2,7 @@
 // through a Gravity SDK). Started by the CLI process only, after the user has
 // accepted the consent version that discloses it (run.ts) — never from the ad
 // extension's pi hooks. It must never block or crash startup.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { GRAVITY_CONTEXT_MAX_BYTES } from "@freepi/shared";
 
 /** Public identifier of our Gravity pixel (not a secret). */
@@ -44,8 +44,8 @@ function dropPixelSignalHandlers(): () => void {
 
 /**
  * Starts the pixel in the background and returns a getter for the
- * base64url-encoded Gravity context (undefined until the pixel has a session,
- * if it failed, or if the result is over the header size cap). Returns
+ * base64url-encoded Gravity context (undefined until the SDK has loaded,
+ * or if the result is over the header size cap; before the pixel has a session it uses a local session id). Returns
  * undefined when disabled via FREEPI_NO_GRAVITY_PIXEL=1. Never throws.
  */
 export function startGravityPixel(
@@ -80,13 +80,18 @@ export function startGravityPixel(
     }
   })();
 
+  // Until the pixel has a session (or if it fails), the context still goes out with a local session id, so
+  // Gravity gets the SDK's device info from the first ad request instead of an empty device.
+  const fallbackSessionId = randomUUID();
   return () => {
     try {
+      if (!sdk) return undefined;
       const sessionId = pixel?.getSessionId();
-      if (!sdk || !pixel || !sessionId) return undefined;
       const ctx = sdk.gravityContext({
-        sessionId,
-        user: { userId: userHash, gruid: pixel.getVisitorId(), grclid: pixel.getClickId(), graid: pixel.getGraid() },
+        sessionId: sessionId || fallbackSessionId,
+        user: sessionId && pixel
+          ? { userId: userHash, gruid: pixel.getVisitorId(), grclid: pixel.getClickId(), graid: pixel.getGraid() }
+          : { userId: userHash },
       });
       const encoded = Buffer.from(JSON.stringify(ctx)).toString("base64url");
       return encoded.length <= GRAVITY_CONTEXT_MAX_BYTES ? encoded : undefined;

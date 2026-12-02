@@ -2,10 +2,10 @@
 // user as this many "credits". Chosen so the packs land on round numbers
 // ($3.75 -> 50,000 and $7.50 -> 100,000). DISPLAY-ONLY: it never re-enters
 // billing or a cap comparison — the ledger (users.credit_usd) and every burn
-// stay in USD. The 40000/3 form is exact for both packs. Lives here in
+// stay in USD. The 40000/3 form is exact for every pack. Lives here in
 // @freepi/shared so the server (stripe/auth) and the client (meter, CLI) share
 // one definition and can never drift.
-import { usdToMicros } from "./lane";
+import { usdToMicros } from "./money";
 
 export const CREDITS_PER_USD = 40000 / 3;
 
@@ -14,9 +14,92 @@ export function usdToCredits(usd: string | number): number {
   return Math.round(Number(usd) * CREDITS_PER_USD);
 }
 
+/**
+ * Whole credits -> 6-decimal USD string via integer micros.
+ * 1 credit = 3/40000 USD = 75 micros. Never a JS float in the ledger path.
+ */
+export function creditsToUsdString(credits: number): string {
+  if (!Number.isInteger(credits) || credits < 0) {
+    throw new Error(`credits must be a non-negative integer, got ${credits}`);
+  }
+  const micros = BigInt(credits) * 75n;
+  return `${micros / 1_000_000n}.${(micros % 1_000_000n).toString().padStart(6, "0")}`;
+}
+
 /** Next UTC calendar-day boundary — `usage_daily.date` rolls over here. */
 export function nextUtcMidnight(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+}
+
+/**
+ * Formats a refill instant in the user's local zone: "8:00 PM PDT".
+ * `timeZone` is a test seam; omit it so Intl uses the host zone.
+ */
+export function formatRefillLocal(date: Date, timeZone?: string): string {
+  const opts: Intl.DateTimeFormatOptions = {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+    timeZoneName: "short",
+  };
+  if (timeZone) opts.timeZone = timeZone;
+  return new Intl.DateTimeFormat("en-US", opts).format(date);
+}
+
+/**
+ * Visible allowance counter (treatment). Credits, never dollars or request counts.
+ * Signed-in: "12,400 credits left today · resets 8:00 PM PDT"
+ * Guest (lifetime, no daily reset): "400 credits left · sign in for a daily allowance"
+ */
+export function formatVisibleAllowanceLine(input: {
+  remaining: number;
+  refillAt?: Date;
+  guest?: boolean;
+  timeZone?: string;
+}): string {
+  const left = input.remaining.toLocaleString("en-US");
+  if (input.guest) return `${left} credits left · sign in for a daily allowance`;
+  if (input.refillAt && !Number.isNaN(input.refillAt.getTime())) {
+    return `${left} credits left today · resets ${formatRefillLocal(input.refillAt, input.timeZone)}`;
+  }
+  return `${left} credits left today`;
+}
+
+/** Footer status for the treatment counter. Bonus credits ride along when present. */
+export function formatVisibleAllowanceStatus(input: {
+  remaining: number;
+  bonusCredits?: number;
+  refillAt?: Date;
+  guest?: boolean;
+  timeZone?: string;
+}): string {
+  const left = input.remaining.toLocaleString("en-US");
+  const bought =
+    typeof input.bonusCredits === "number" && input.bonusCredits > 0
+      ? ` + ${input.bonusCredits.toLocaleString("en-US")}`
+      : "";
+  if (input.guest) return `${left}${bought} credits left`;
+  if (input.refillAt && !Number.isNaN(input.refillAt.getTime())) {
+    return `${left}${bought} credits left today · resets ${formatRefillLocal(input.refillAt, input.timeZone)}`;
+  }
+  return `${left}${bought} credits left today`;
+}
+
+/** ~10% wall warning. Includes local reset time when known. Guests have no daily reset. */
+export function formatLowAllowanceWarning(input: {
+  remaining: number;
+  refillAt?: Date;
+  guest?: boolean;
+  timeZone?: string;
+  suffix?: string;
+}): string {
+  const left = input.remaining.toLocaleString("en-US");
+  if (input.guest) return `Low on credits: ${left} left${input.suffix ?? ""}`;
+  const reset =
+    input.refillAt && !Number.isNaN(input.refillAt.getTime())
+      ? ` · resets ${formatRefillLocal(input.refillAt, input.timeZone)}`
+      : "";
+  return `Low on credits: ${left} left today${reset}${input.suffix ?? ""}`;
 }
 
 /**
@@ -43,7 +126,11 @@ export function formatCreditsLeftLine(remaining: number, allowance: number, refi
   return `${left} / ${total} credits left today · refills ${formatRefillEt(refillAt)}`;
 }
 
-export const SLOW_LANE_METER_LINE = "Slow lane: cheapest model until refill";
+/** Shown when the free allowance is gone and the user keeps working on spare capacity (footer widget, /usage). Never names a supplier. */
+export const SLOW_LANE_NOTICE =
+  "You're out of free credits for today. You can keep working on our spare capacity while it lasts, or use /buy-credits to keep going at full speed.";
+/** Short footer label for the same state. */
+export const SLOW_LANE_METER_LINE = "spare capacity";
 
 /** Seconds until `until`, floored at 0. Used for queue_wait Retry-After. */
 export function secondsUntil(until: Date, now: Date): number {
@@ -65,7 +152,7 @@ export function remainingAllowanceCredits(capUsd: string | number, spentUsd: str
   return usdToCredits(`${whole}.${frac}`);
 }
 
-/** User-facing labels for quota/rate limit codes. Never mention traces, session logging, or training. */
+/** User-facing labels for quota/rate limit codes. Plain wording only. */
 export const LIMIT_NOTICE_LABELS: Record<string, string> = {
   hourly_ceiling: "hourly limit",
   daily_cap: "daily limit",
@@ -74,6 +161,7 @@ export const LIMIT_NOTICE_LABELS: Record<string, string> = {
   queue_wait: "queue wait",
   concurrent: "one request at a time",
   concurrent_session: "another session is active",
+  guest_allowance: "guest trial",
 };
 
 export interface LimitNoticeFields {
@@ -93,42 +181,63 @@ export const EXTRA_CREDITS_URL = "freepi.ai/extra-credits";
 /** Waits at or above this many seconds are shown as a clock time, not minutes. */
 export const LIMIT_NOTICE_LOCAL_TIME_AFTER_SECONDS = 90 * 60;
 
+/** Limits that clear at a calendar refill (UTC midnight → "resets 8:00 PM ET"). */
+const REFILL_CLOCK_LIMITS = new Set(["daily_cap", "global_cap", "queue_wait"]);
+
 /**
- * Plain limit line for the CLI and the 429 body.
- * Example: "hourly limit, back in 12 min, 4,200 credits left today"
- * When `localTime` is set and the wait is long, "back at 8:00 PM" uses the
- * local (or supplied) timezone. Short waits stay in minutes.
+ * Plain limit line for the CLI and the 429 body. Walls with a next step are full
+ * sentences ("You've used today's free credits. Credits refill in 45 min, or keep
+ * going with /buy-credits."); the other codes keep "label, back in N min, X credits
+ * left today". The treatment copy adds the ET refill clock to the refill-clock limits.
+ * When `localTime` is set and the wait is long, "at 8:00 PM" uses the local (or
+ * supplied) timezone. Short waits stay in minutes.
  */
 export function formatLimitNotice(
   fields: LimitNoticeFields,
-  opts: { now?: Date; timeZone?: string; localTime?: boolean } = {},
+  opts: { now?: Date; timeZone?: string; localTime?: boolean; copyStyle?: "control" | "treatment" } = {},
 ): string {
   const slow = fields.lane === "slow" && fields.limit === "hourly_ceiling" && fields.hourly_ceiling != null;
-  const label = slow
-    ? `You've used today's free allowance, so you're on the slow lane (${fields.hourly_ceiling!.toLocaleString("en-US")} requests an hour).`
-    : (LIMIT_NOTICE_LABELS[fields.limit] ?? fields.limit.replace(/_/g, " "));
-  const parts = [label];
   const retry = fields.retry_after_seconds;
+  // "in 12 min" or "at 8:00 PM"; undefined when no clock is known.
+  let when: string | undefined;
   if (retry != null && retry > 0) {
     const useClock =
       Boolean(opts.localTime) &&
       Boolean(fields.clears_at) &&
       retry >= LIMIT_NOTICE_LOCAL_TIME_AFTER_SECONDS;
-    if (useClock) {
-      const formatted = new Intl.DateTimeFormat("en-US", {
-        timeZone: opts.timeZone,
-        hour: "numeric",
-        minute: "2-digit",
-      }).format(new Date(fields.clears_at!));
-      parts.push(`back at ${formatted}`);
-    } else {
-      parts.push(`back in ${Math.max(1, Math.ceil(retry / 60))} min`);
-    }
+    when = useClock
+      ? `at ${new Intl.DateTimeFormat("en-US", { timeZone: opts.timeZone, hour: "numeric", minute: "2-digit" }).format(new Date(fields.clears_at!))}`
+      : `in ${Math.max(1, Math.ceil(retry / 60))} min`;
   }
+  const resets = () => {
+    if (opts.copyStyle !== "treatment" || !REFILL_CLOCK_LIMITS.has(fields.limit) || !fields.clears_at) return "";
+    const clears = new Date(fields.clears_at);
+    return Number.isNaN(clears.getTime()) ? "" : ` Resets ${formatRefillEt(clears)}.`;
+  };
+  const refillOrBuy = (lead: string) =>
+    `${lead} ${when ? `Credits refill ${when}, or keep going with /buy-credits.` : "Keep going with /buy-credits."}${resets()}`;
+
   if (slow) {
-    const wait = parts.length > 1 ? ` ${parts[1]![0]!.toUpperCase()}${parts[1]!.slice(1)} \u2014 or get` : " Get";
-    return `${label}${wait} credits at ${EXTRA_CREDITS_URL} to keep going at full speed.`;
+    // No wait time on purpose (owner): spare capacity frees up unpredictably, so a clock would be a promise we cannot keep.
+    return "Our spare capacity is busy right now. Try again in a little while, or use /buy-credits to keep going at full speed.";
   }
-  parts.push(`${fields.remaining_credits_today.toLocaleString("en-US")} credits left today`);
-  return parts.join(", ");
+  switch (fields.limit) {
+    case "guest_allowance":
+      // Also sent when the shared or per-IP guest budget runs out while this guest still has trial credits.
+      return fields.remaining_credits_today > 0 ? "Guest access is busy right now." : "Your guest trial is used up.";
+    case "daily_cap":
+      return refillOrBuy("You've used today's free credits.");
+    case "rolling_cap":
+      // Enforced on paid credit too, and the wait is old spend leaving the window: no refill, no /buy-credits.
+      return `You've reached your usage limit for now.${when ? ` Back ${when}.` : ""}`;
+    case "queue_wait":
+      return `free-pi is busy right now. ${when ? `Try again ${when}, or keep going with /buy-credits.` : "Try again soon, or keep going with /buy-credits."}${resets()}`;
+    case "global_cap":
+      return `free-pi has reached its shared daily limit; this isn't your limit.${when ? ` Back ${when}.` : ""}${resets()}`;
+  }
+  const label = LIMIT_NOTICE_LABELS[fields.limit] ?? fields.limit.replace(/_/g, " ");
+  const bits = [label];
+  if (when) bits.push(`back ${when}`);
+  bits.push(`${fields.remaining_credits_today.toLocaleString("en-US")} credits left today`);
+  return bits.join(", ");
 }

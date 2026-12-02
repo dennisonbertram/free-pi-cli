@@ -1,6 +1,6 @@
 // `free-pi-cli mcp add|remove|list|login|logout`: pi's own `pi mcp` command,
 // pointed at free-pi's agent directory (~/.free-pi/agent/mcp.json) and
-// rebranded. Purely local, like logout: it reads and writes mcp.json and talks
+// rebranded. Purely local: it reads and writes mcp.json and talks
 // only to the MCP servers the user names, never to the free-pi server.
 //
 // pi keeps the implementation in dist/extensions/mcp/cli.js. That file is not
@@ -31,14 +31,16 @@ export function piMcpCliPath(): string {
   return join(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "extensions", "mcp", "cli.js");
 }
 
+const MCP_UNAVAILABLE = "free-pi-cli mcp isn't available in this install. Reinstall with npx -y free-pi-cli@latest.";
+
 async function loadPiRunner(): Promise<RunMcpCommand> {
   const path = piMcpCliPath();
   if (!existsSync(path)) {
-    throw new Error(`free-pi-cli mcp is unavailable: the bundled pi package has no ${path}. Reinstall free-pi-cli.`);
+    throw new Error(MCP_UNAVAILABLE);
   }
   const mod = (await import(pathToFileURL(path).href)) as { runMcpCommand?: RunMcpCommand };
   if (typeof mod.runMcpCommand !== "function") {
-    throw new Error(`free-pi-cli mcp is unavailable: ${path} does not export runMcpCommand. Reinstall free-pi-cli.`);
+    throw new Error(MCP_UNAVAILABLE);
   }
   return mod.runMcpCommand;
 }
@@ -69,7 +71,8 @@ export async function runFreePiMcp(args: string[], deps: McpCommandDeps): Promis
       error: (line) => deps.error(brandMcpLine(line)),
     });
   } catch (err) {
-    deps.error(err instanceof Error ? err.message : String(err));
+    const msg = (err instanceof Error ? err.message : String(err)).split("\n    at ")[0];
+    deps.error(msg === MCP_UNAVAILABLE ? msg : `free-pi-cli mcp failed: ${msg}`);
     return 1;
   }
 }

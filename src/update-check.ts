@@ -1,45 +1,65 @@
-// #37: startup version check. Offline-safe by construction (R4) — every
+// Startup version check. Offline-safe by construction (R4) — every
 // failure mode (throw, non-200, malformed JSON, non-semver, timeout) falls
 // through to the single `return { action: "ok" }` at the bottom, never to a
 // block. Uses the one shared `compareVersions` (@freepi/shared) — no second
 // copy of the semver logic here.
 import { ClientVersionResponseSchema, compareVersions } from "@freepi/shared";
+import { COST_EXP_HEADER, type CostArm } from "./cost-experiment";
 
 export interface ClientVersionCheck {
   action: "block" | "notice" | "ok";
   latest?: string;
+  /** The server's minimum version; set on "block" so the update message can name it. */
+  min?: string;
   /** Server-reported active model to display (see /client-version). */
   model?: string;
-  /** #140: the selectable model catalog (id = request model, name = label). */
-  models?: Array<{ id: string; name: string }>;
+  /** The selectable model catalog (id = request model, name = label). */
+  models?: Array<{ id: string; name: string; section?: string; display_name?: string; access?: "free_unlimited" | "free" | "premium_only"; usage_x?: string | null; tier?: "regular" | "premium"; input_credits_per_mtok?: number; output_credits_per_mtok?: number }>;
   /** Optional one-line startup notice (e.g. a trial data-handling disclosure). */
   notice?: string;
   /** Server-chosen Fusion planner/executor catalog ids. */
   fusion?: { planner: string; executor: string };
+  /** Sticky A/B assignments from /client-version (absent on old servers). */
+  experiments?: Record<string, { variant: "control" | "treatment"; recent_hours?: number }>;
+  /** Cost A/B arm for this user (absent on old servers, signed out, or experiment off). */
+  costArm?: CostArm;
 }
 
 export async function checkClientVersion(
   baseUrl: string,
   cliVersion: string,
   fetchImpl: typeof fetch = fetch,
+  jwt?: string | null,
 ): Promise<ClientVersionCheck> {
   try {
     const res = await fetchImpl(new URL("/client-version", baseUrl), {
       signal: AbortSignal.timeout(3_000),
+      headers: jwt ? { authorization: `Bearer ${jwt}`, [COST_EXP_HEADER]: "1" } : undefined,
+      // Carries the stored JWT when one exists — never forward it across a redirect.
+      redirect: "error",
     });
     if (!res.ok) return { action: "ok" };
     const parsed = ClientVersionResponseSchema.safeParse(await res.json());
     if (!parsed.success) return { action: "ok" };
-    const { min, latest, model, models, notice, fusion } = parsed.data;
+    const { min, latest, model, models, notice, fusion, experiments, cost_experiment } = parsed.data;
     // Only attach model/models/notice when present, so a plain {min,latest}
     // response still returns exactly {action,...} (keeps the shape minimal).
-    const extra: { model?: string; models?: Array<{ id: string; name: string }>; notice?: string; fusion?: { planner: string; executor: string } } = {};
+    const extra: {
+      model?: string;
+      models?: Array<{ id: string; name: string; section?: string; display_name?: string; access?: "free_unlimited" | "free" | "premium_only"; usage_x?: string | null; tier?: "regular" | "premium"; input_credits_per_mtok?: number; output_credits_per_mtok?: number }>;
+      notice?: string;
+      fusion?: { planner: string; executor: string };
+      experiments?: Record<string, { variant: "control" | "treatment"; recent_hours?: number }>;
+      costArm?: CostArm;
+    } = {};
     if (model !== undefined) extra.model = model;
     if (models !== undefined) extra.models = models;
     if (notice !== undefined) extra.notice = notice;
     if (fusion !== undefined) extra.fusion = fusion;
+    if (cost_experiment !== undefined) extra.costArm = cost_experiment.arm;
+    if (experiments !== undefined) extra.experiments = experiments as ClientVersionCheck["experiments"];
 
-    if (compareVersions(cliVersion, min) === -1) return { action: "block", latest, ...extra };
+    if (compareVersions(cliVersion, min) === -1) return { action: "block", latest, min, ...extra };
     if (compareVersions(cliVersion, latest) === -1) return { action: "notice", latest, ...extra };
     return { action: "ok", ...extra };
   } catch {

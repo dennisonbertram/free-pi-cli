@@ -1,15 +1,12 @@
-// #226 (6/8 of #221): a pi tool that opens the server's buy-credits page.
+// A pi tool that opens the server's buy-credits page.
 // GET /me with the CLI's own JWT, read the fresh `buy_url` (never cached —
 // the token is short-lived by design), open it with browser.ts's opener AND
 // return the URL as text (SSH sessions/containers have no browser — see
 // browser.ts's own comment that printing is the primary path).
 //
 // Deliberately a new module in packages/cli, never added to packages/pi-ads
-// (KTD5, same reasoning as usage-tool.ts): packages/pi-ads/src/sandbox.test.ts
-// structurally asserts the ads extension never calls registerTool (its
-// "message surface" is off-limits — see that file's own comment on
-// KTD9/R5), and this tool must never be reachable from ad content even in
-// principle. A separate module keeps that invariant intact and needs no new
+// (same reasoning as usage-tool.ts): the ads extension
+// registers no tools, so this tool lives in its own module and needs no new
 // workspace package.
 //
 // R9: read-only (GET only; parameters is an empty schema, so no argument
@@ -21,6 +18,7 @@ import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-ag
 import { Type } from "typebox";
 import type { MeResponse } from "@freepi/shared";
 import { openBrowser } from "./browser";
+import { friendlyStatus, friendlyThrown } from "./friendly-error";
 
 /** One place resolves "where do I buy": shared by the free_pi_buy_credits tool and the /buy-credits slash command. Never throws. */
 export type BuyPage = { kind: "url"; url: string } | { kind: "unavailable" } | { kind: "error"; text: string };
@@ -37,18 +35,18 @@ export async function resolveBuyPage(opts: {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(5_000),
     });
-    if (!res.ok) return { kind: "error", text: `Could not fetch the buy page (HTTP ${res.status}).` };
+    if (!res.ok) return { kind: "error", text: friendlyStatus(res.status) };
     const me = (await res.json()) as MeResponse;
     return me.buy_url ? { kind: "url", url: me.buy_url } : { kind: "unavailable" };
   } catch (err) {
-    return { kind: "error", text: `Could not fetch the buy page: ${String(err)}` };
+    return { kind: "error", text: friendlyThrown(err) };
   }
 }
 
 export const BUY_NOT_AVAILABLE_TEXT = "Buying credits is not available on this server yet.";
 
 export function buyPageText(url: string): string {
-  return `Opening the buy page in your browser. If it did not open (for example over SSH), visit:\n${url}\n\nPacks: $5 → 50,000 credits, $10 → 100,000 credits. Card or USDC.`;
+  return `Opening the buy page in your browser. If it did not open (for example over SSH), visit:\n${url}\n\nPacks: $5 → 50,000 credits, $10 → 100,000 credits, $50 → 525,000 credits (+5% bonus), $250 → 2,750,000 credits (+10% bonus). Card or USDC.`;
 }
 
 export interface CreateBuyToolOptions {
@@ -56,12 +54,12 @@ export interface CreateBuyToolOptions {
   /** Reads the current JWT from the cli's credential store. May be async. */
   getToken: () => string | Promise<string>;
   fetchImpl?: typeof fetch;
-  openBrowserImpl?: typeof openBrowser;
+  openBrowserImpl?: (url: string) => unknown;
 }
 
 type BuyToolDetails = { buy_url: string } | { available: false } | { ok: false };
 
-// #226 R20a: the second legitimate custom tool name outside SAFE_TOOLS —
+// The second legitimate custom tool name outside SAFE_TOOLS —
 // needed by pi-launch.ts's tool-guard allowlist (tool-guard.ts) and the
 // SDK's own strict `tools` allowlist so this tool isn't blocked as if it
 // were rogue.

@@ -5,6 +5,329 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.29] - 2026-12-02
+
+### Added
+- Native [Herdr](https://herdr.dev) support: when running inside a Herdr pane, FreePi automatically reports `idle`, `working`, and `blocked` state to the sidebar and registers `npx --yes free-pi-cli@latest --session <id>` for session restore after a Herdr restart. Off outside Herdr (`FREEPI_HERDR=0` or `{"herdr": false}` disables it).
+- Free-first `/model` picker: free models appear at the top with access labels and a divider above credit-only models.
+- `create_svg` deferred tool (RunPod Unlimited-SVG) and `/gift` owner credit-code minting.
+- `create_video` takes video LINKS as camera references too: `reference_video_links` accepts `{url, start_seconds, end_seconds}` entries (e.g. a YouTube watch link), downloads only that section at up to 720p with yt-dlp + ffmpeg, re-encodes it to mp4 and attaches it exactly like a local `reference_videos` clip — up to 3 references counting files and links, billed per clip second. Both binaries must be on PATH; when they are missing the tool prints the install command for your OS and never installs anything itself.
+
+### Changed
+- In an upcoming trial, FreePi may add a small test file before a coding change if your project has no tests. You can ask it to skip the test.
+- `create_artifact` no longer publishes to a public URL: it saves the page into the project's `artifacts/` folder (in a topic subfolder the model picks) and rebuilds `artifacts/index.html` so every artifact is browsable from disk. Nothing is uploaded. here.now support is removed entirely.
+- `free_pi_sites` is split into two tools: `create_website` publishes or updates a site from a folder, and `manage_websites` lists, checks status, rolls back, reads visitor data (only when asked) and unpublishes (with `confirm: true`). Same server API, checks and result text as before. The `freepi-sites` skill is updated to match, including the rule for choosing between `create_artifact` and `create_website`.
+- Published sites no longer show an ad bar: the bar above a free site is a thin "Made on" link and a Report link, no ads. The publish notice and the `freepi-sites` skill say so.
+- Clickable sponsored links in CLI search results, plus relaunch survival when the temp folder cannot be created.
+
+## [0.6.28] - 2026-11-23
+
+### Added
+- A `freepi_stack` tool lets the agent ask which developer tools and services coding agents actually use: `top_tools` (most-used packages across FreePi sessions), `model_recommendations` (what each model recommends when asked to pick a database, payment provider and so on), and `product_report` for a product you track. Each report costs 10 cents ($0.10) of premium credits and is refused, not charged, when you have none. Tracking a product (`track_product`, `list_tracked`, `untrack_product`) is free.
+- Experimental and hidden for now: a `create_video` tool renders a short clip from a structured spec and saves it under `videos/`. You pick the model and resolution from the server's catalog (`/tools/video/models` — Wan, Seedance, Veo, Kling and 30+ more); the tool prices the render in whole premium credits at provider cost — no markup — and asks you to confirm before anything is charged. On the models that take them (Wan 3.0, Seedance 2.5), `reference_videos` attaches mp4/mov clips as camera and motion references; their seconds are billed too, so they ride the price check as well as the submit. It registers only when the server enables video for the account and the catalog loads. A companion `resume_video` tool picks up an interrupted render by job id at no charge. The bundled `create-video` skill walks the agent through writing the spec.
+
+### Changed
+- Sign-in copy no longer promises a number of credits; it says "a free daily allowance" and `/usage` shows the real figure.
+- After sign-in: "Signed in as @handle. Type /usage to see your allowance and credits."
+- With no browser (SSH, no display), sign-in prints a connect link and code to open on any device; `--device-login` is still available for GitHub only.
+- The connect link says it works for 30 minutes; the timeout and cancel lines tell you to run `npx free-pi-cli` again.
+- Failed remote sign-out now points to "Sign out of all terminals" on freepi.ai/dashboard.
+
+## [0.6.27] - 2026-11-23
+
+### Added
+- `/rename <name>` gives the current session a name; the name shows in `/resume` and in the "continue last session" offer on startup.
+- Start a message with `!` to run a shell command in this folder and share its output with the model; `!!` runs it without sharing. Works on Windows too.
+
+### Changed
+- Startup is faster: your account info is fetched alongside the version check instead of after it, and `--version` / `--help` answer instantly without loading the whole CLI.
+- Long sessions use less CPU: unchanged transcript lines are no longer re-rendered and re-measured on every frame.
+
+### Fixed
+- Inside herdr, the pane's agent label now reads `free-pi` instead of `pi` (via herdr's display-name metadata).
+- The "update required" message names the version you need and gives the update command that matches how you installed (npx vs global), so a stale cached copy can't keep launching the old version.
+- When an MCP server needs sign-in, the agent now suggests `npx free-pi-cli mcp login` (or `/mcp login` inside a session), not `pi mcp login`.
+- The agent clears a finished todo list instead of carrying it into later turns.
+
+## [0.6.26] - 2026-11-22
+
+### Changed
+- A turn with several steps shows one summary line (`Thought ×6 · Ran 8 commands · 1m 42s · ctrl+t to expand`) and only its latest tool row, instead of a "Thinking…" line and a row per step. Failed rows and rows with a link stay visible; ctrl+t shows everything.
+
+### Fixed
+- When the model provider is overloaded, you now see the server's "overloaded" message instead of a generic upstream error.
+- The turn summary line stays correct after `/new`, compaction, resuming a session, and in narrow panes.
+- A compact `Ran` row no longer prints raw output lines that contain a URL (such as JSON from `curl`); only `create_artifact` and the buy tool show their links.
+
+### Added
+- Web search shows one short sponsored line under its results. It follows your ad opt-out, and your search text is scrubbed before it is used.
+- The agent can publish an HTML page to a public here.now link when you ask for a page, demo or report (`create_artifact`). The link is public and expires in 24 hours unless you open the claim link. It refuses content that looks like a secret.
+- Inside a Herdr pane, free-pi reports idle/working/blocked and a resume command (`npx --yes free-pi-cli@latest --session <id>`) so Herdr can show status and restore the session. Off with `FREEPI_HERDR=0` or `{"herdr":false}` in `~/.free-pi/config.json`. Outside Herdr it does nothing.
+
+## [0.6.25] - 2026-11-19
+
+### Added
+- Before you send a big message on a premium model, free-pi estimates its cost. When it would use more than a quarter of your premium credits, it asks first: send it, cancel, or start a fresh session.
+
+### Changed
+- The startup header shows the folder and git branch, dim, under the title (a long folder keeps its end).
+- A failure that pi retries shows its error once with a count (`Error: … ×4`) instead of once per try.
+- A sent prompt has one blank line above and below it, not two.
+- While a reply is running, the empty input says "Type to steer while it works".
+
+## [0.6.24] - 2026-11-18
+
+### Added
+- /dashboard opens your free-pi dashboard in the browser.
+
+### Changed
+- /usage points to the dashboard.
+- The premium-credits message is shorter.
+- Quieter tool rows: a green `✓`, a past-tense verb and a dim summary, for example `✓ Read a.ts · 4 lines` and `✓ Ran ls · 12 lines`. A failure is `✗ Ran cat x · exit 1` with its first error line. Command times show only when a command takes a second or more.
+- The working line counts seconds: `Working · 12s`.
+- The footer starts with the active model's name, then the folder (dropped when it would be cut to a few letters). Credit statuses are separated by `·` (the premium credits count no longer runs into the reset time). The context meter appears once the context is half full.
+- `/model` confirms with the model's name: `✓ Model set to DeepSeek V4 Flash` instead of `Model: flash`.
+- `FREEPI_KEEP_ENV_PROVIDERS=1` no longer uses OpenAI, Anthropic, OpenCode or OpenRouter keys from your environment.
+- Safer updates and saved logins: updates run through the Node install that runs free-pi, and a saved login is tied to the server that issued it.
+
+### Fixed
+- Searches from your home folder (or any folder above free-pi's settings) work again; free-pi's own credentials are left out of the results.
+- Commands with a `file://` URL or a regular expression in them no longer fail with a guard error.
+- Tool output no longer hides ordinary text: only stored secrets are replaced with `[redacted]`, so URLs such as https://api.freepi.ai show normally.
+
+## [0.6.23] - 2026-11-17
+
+### Changed
+- /remote is shown to everyone.
+- When the server moves a free user to a cheaper model, the CLI says so and suggests trying the original model again in a little while.
+- The terminal window and process title say free-pi instead of pi. The agent is told to use free-pi's MCP login commands.
+- Free-credit wording says "up to 15,000 free credits a day". The bonus-credit notice and the subagents tip are clearer.
+- The refusal for a model that needs premium credits now says so directly instead of "At capacity for free users".
+
+### Fixed
+- A broken npm beside node now produces a plain message with a suggested fix (reinstall with nvm) instead of a raw error.
+
+## [0.6.22] - 2026-11-15
+
+### Changed
+- The /model picker shows "DeepSeek V4.1 Flash 600tps" instead of fire emojis.
+- Fusion needs premium credits. Without them the CLI explains how to get credits or switch models.
+- Ad delivery uses Gravity SDK 1.4.0.
+
+## [0.6.21] - 2026-11-13
+
+### Changed
+- The /support command is removed.
+- Added tool timing and reliability telemetry to help us find and fix failing tool calls.
+
+## [0.6.20] - 2026-11-12
+
+### Fixed
+- Error messages are plain sentences instead of raw server JSON: rate limits, daily limits, sign-in expiry, server errors, connection errors and content filters show a short explanation of what happened and what to do.
+- Sign-in, /login, /import, /usage, /buy-credits, web search, docs lookup, image saving, Hive, `free-pi-cli mcp` and the command sandbox explain failures in plain language.
+- The final retry line reads "Gave up after N tries: <cause>" instead of "Retry failed after N attempts".
+- No crash when a tool output line with wide characters or emoji is wider than the terminal.
+- The default model chosen with Ctrl+S in /model is remembered after a restart.
+- Long replies are cut off much less often: the reply length limit is four times higher, so "Response was truncated before completion" is rare.
+- Choosing a premium model without premium credits shows one line explaining how to get credits or switch models.
+
+## [0.6.19] - 2026-11-11
+
+### Changed
+- The ad banner now refreshes when you send a message instead of on a timer.
+
+## [0.6.18] - 2026-11-10
+
+### Fixed
+- Ads load correctly from your first prompt.
+
+## [0.6.17] - 2026-11-10
+
+### Changed
+- free-pi now runs full screen. Click an ad to open it. Selecting text still copies it to the clipboard, and the mouse wheel scrolls the conversation. Only http and https links open.
+- The questions before free-pi starts (terms, how you found free-pi, folder trust) now use color: a bold question, a highlighted `[y/N]`, and underlined links. The wording is unchanged, and colors are off when `NO_COLOR` is set or output is not a terminal.
+
+## [0.6.16] - 2026-11-07
+
+### Added
+- New premium model: DeepSeek V4.1 Flash Ultrafast. Find it in `/model` as `🔥🔥🔥 ultrafast`. It uses premium credits only.
+
+### Changed
+- Subagents now need credits. They use premium credit, and up to 4 run at once. Without credit, free-pi says "Subagents need credits. Run /buy-credits."
+- Fusion plans with DeepSeek Flash. It used a Claude model for planning before, and those models are retired.
+- When a request is refused because another stream is already running, free-pi shows the server's explanation instead of a generic error.
+
+## [0.6.15] - 2026-11-05
+
+### Changed
+- A cleaner start. free-pi clears the screen and shows one header line, for example `›π free-pi v0.6.15 · 🔥 Particle · Free Unlimited: limited time`. The welcome text, command list and terms reminder are gone from the start screen. Run `/help` for every command. The first-run terms screen is unchanged.
+- The input box shows `Try "explain this repo" · /help for commands` while it is empty.
+- The status line shows your folder on the left and your credits on the right, with `🔥 model · free` on a free model. The context meter and "thinking off" are gone.
+- Tool calls show as one dim line each (for example `● Bash  ls apps  (104 lines · 0.0s)`); a failed call shows its error. Press ctrl+o to see a call in full. `/tools compact|full|hidden` changes this and is remembered; `hidden` shows only a count such as `· 4 tool calls`.
+- When a long conversation is compacted automatically, free-pi prints a one-line note saying earlier steps were summarized.
+
+### Added
+- `/help` lists every command, including `/tos` and `/privacy-policy`.
+
+## [0.6.14] - 2026-11-05
+
+### Added
+- Free Unlimited for a limited time: Particle, DeepSeek V4.1 Flash and GLM 5.3 Flash use no credits. They are listed first, labelled in the model picker, and the startup header says so when you start on one.
+
+## [0.6.13] - 2026-11-05
+
+### Added
+- Particle, a free model that uses no credits, when it is available. When free-pi starts on it, the startup header says so.
+
+## [0.6.12] - 2026-11-05
+
+### Added
+- `/exit` quits free-pi, the same as `/quit`.
+- On a first run, free-pi asks how you found it. The question is optional; press Enter to skip.
+
+### Changed
+- free-pi now needs Node 22.15 or newer (it was 22.19).
+- When free-pi cannot be reached, you see "Can't reach free-pi right now. It may be restarting, or your connection may be down. Retrying automatically." and then "Reconnected to free-pi." when it is back.
+- If the first response takes more than 16 seconds, free-pi says it is still waiting and that nothing has failed.
+- The restart notice now says "free-pi is restarting — short delay."
+- When a model's provider fails in the middle of a reply, free-pi shows a clear message: "This model's provider is failing right now. Try again in a moment, or switch models with /model."
+
+## [0.6.11] - 2026-10-31
+
+### Added
+- `/redeem <code>` claims a credit code, such as the one in the email about the 2026-10-31 outage. You can also start with `npx free-pi-cli@latest --redeem <code>`. A code works only on the GitHub account it was issued to, and only once. If it was already used, has expired, or belongs to another account, free-pi says so in plain words.
+
+### Changed
+- Long sessions now compact earlier. free-pi reports a 200,000-token context window for every model (it was about 1 million, so compaction never ran). Compaction starts when the conversation passes about 183,600 tokens. A request over 250,000 tokens is refused with "This conversation is too long. Run /compact or start a new session with /new."
+
+## [0.6.10] - 2026-10-29
+
+### Added
+- `/import` continues a Claude Code or Codex session in free-pi. Run `/import` for a picker, or `/import claude` or `/import codex`. Start with `--import` to pick a session at startup. free-pi asks before sending anything, and it removes secrets from the session on your machine first.
+- A short random tip appears at startup on some launches. Set `FREEPI_NO_TIPS=1` to turn tips off.
+- `/usage` shows your streak when the server reports one.
+
+### Changed
+- A new sign-in screen: framed, colored, with a clickable link.
+- When you are out of free credits, you can keep working on spare capacity. `/usage` and the footer use new wording for this.
+
+## [0.6.9] - 2026-10-28
+
+### Changed
+- When the guest trial runs out (or guest access is busy), sign-in opens in your browser automatically, and the sign-in link and confirmation code stay on screen. Returning guests see "Press Enter to sign in with GitHub, or Esc to keep going as a guest."
+- An expired sign-in now takes you back to GitHub sign-in instead of starting a new guest trial.
+- Limits (daily credits, slow lane, busy, usage limit) are shown as information with a next step, not as errors. "Payment received" and bonus notices are no longer shown in red.
+- Declining the terms exits cleanly.
+
+### Fixed
+- GitHub device codes refresh instead of expiring silently.
+
+## [0.6.8] - 2026-10-27
+
+### Added
+- While free-pi's server is being upgraded, the CLI says "free-pi is upgrading — short delay. Your request will continue automatically." If a reply is slow to start, it shows a short waiting note. The request continues on its own; nothing is lost.
+- Guest trials show a bonus code in a box: sign in with GitHub (`/login`) for a one-time +10,000 credits on your first GitHub sign-in.
+- `/usage` now shows your bonus credits (from promotions and sign-in bonuses) on their own line, matching the footer.
+
+## [0.6.7] - 2026-10-26
+
+### Changed
+- `/logout` inside free-pi now signs you out of free-pi. It removes the saved sign-in and exits with "Signed out of free-pi. Restart free-pi to sign in again." Guests are told they are not signed in.
+- The confirmation code shown during browser sign-in is now bold bright text, so it is easier to compare with the code on freepi.ai.
+
+### Fixed
+- A wrong "Payment received" line could appear right after signing in. The balance comparison now resets silently whenever the signed-in account changes.
+
+## [0.6.6] - 2026-10-26
+
+### Changed
+- Sign-in is now one click in your browser. The CLI opens freepi.ai, you press "Connect this terminal" after checking that the confirmation code matches the one in your terminal, and the CLI signs in. The GitHub device code is still available with `--device-login`, and is used automatically over SSH or when no browser can be opened.
+- The consent screen is shorter and the intro is one line. The version check now runs before the consent screen.
+- The credits shown in the footer refresh right after you sign in with `/login`.
+
+### Fixed
+- When the server refuses sign-in or setup because free-pi is not available in your region, the CLI now shows that message instead of "HTTP 403". Other refusals that carry a message, such as "too many requests", are shown the same way.
+- Guests who use `look_at_image` or `generate_image` now get a clear message to run `/login`, instead of a raw HTTP 403.
+
+## [0.6.4] - 2026-10-26
+
+### Added
+- `look_at_image` tool: the agent can ask one question about a screenshot or image inside your project folder (PNG, JPEG or WebP, up to 5 MB) and get a text answer. Each call counts against your daily allowance. Paths outside the project folder are refused.
+- Four bundled skills for reviewing an app's user experience: `ux-paths` (map user journeys), `ux-walker` (walk them in a browser), `ux-flow` (find redundancy and friction) and `ux-visual` (visual design review).
+
+### Fixed
+- The automatic update restart is skipped when npm is installed but broken, so you get the manual update message instead of a long error trace.
+- The manual update message is split across short lines so terminals no longer break it mid-word.
+
+## [0.6.3] - 2026-10-26
+
+### Changed
+- When the installed version is below the server's minimum, the CLI installs the required version itself and restarts in your project folder, instead of asking you to run an update command. The update runs from your home folder with a cleaned environment, so a project's own settings cannot affect it. If it cannot update (for example npm is missing or you are offline), it prints the manual update command as before. Set `FREEPI_NO_AUTO_UPDATE` or turn off `autoUpdate` in the config to opt out.
+
+## [0.6.2] - 2026-10-26
+
+### Added
+- Windows: the bash tool falls back to PowerShell when bash is not installed.
+- Termux: `/login` can open the browser.
+- The agent follows clearer working rules: a plain status at the end of each turn, answers questions about free-pi from the built-in docs, writes large files in parts, does not print credential files, asks before risky actions, and suggests a next step.
+
+### Fixed
+- Tool calls cut off by the output limit are retried in parts.
+- `/login` reports failures clearly.
+
+## [0.6.1] - 2026-10-24
+
+### Changed
+- `/model` shows the Defense models by their real names (`abliterated-large-flash`, `deepseek-v4.1-flash-abliterated`). 
+- The welcome text and `/docs` no longer say you can only run one session.
+- The footer is two lines: credits left now sit on the folder line.
+
+### Added
+- Five more Defense models in `/model` (signed-in users): Abliterated Large V2, Qwen 3.6 Plus Uncensored, Gemma 4 Uncensored, GLM 4.7 Flash Heretic and Uncensored 1.2.
+- Guest trial: short notes about what signing in unlocks, including the Defense models.
+
+## [0.6.0] - 2026-10-24
+
+### Added
+- `/feedback <text>` sends feedback to the free-pi team.
+- Thinking can be turned on with pi's thinking-level control (Shift+Tab). It starts off.
+- Treatment users (server A/B) may be asked to continue the last session in this folder. One keypress, default Yes. `--continue` resumes it; `--new` starts fresh.
+- Treatment users (server A/B) see remaining credits at startup, after `/model`, and in the footer, with a warning near the end of the allowance.
+
+### Changed
+- Signed-in users can run free-pi in more than one terminal at once.
+- The Defense models show their real model names.
+- Sign-in is required; the guest trial is off.
+
+## [0.5.3] - 2026-10-23
+
+### Fixed
+- No more startup warning about `/login`. `/login` still starts GitHub sign-in.
+- The bundled audit skill is now `freepi-security-audit`, so it no longer clashes with Cloudflare's `security-audit` skill.
+
+## [0.5.2] - 2026-10-23
+
+### Changed
+- `/model` lists the Defense models right under Fusion, so security work is one step away.
+
+## [0.5.1] - 2026-10-23
+
+### Added
+- Invite friends with `/invite`: it shows your invite code and link. When a friend signs in through your link and starts using free-pi, you both get +5,000 credits/day for 30 days.
+- `/referrals` shows your referral status: signups through your link, how many qualified, and your active bonuses.
+
+## [0.5.0] - 2026-10-23
+
+### Added
+- Try free-pi before signing in: a short guest trial runs without GitHub, then asks you to sign in to keep going.
+- A Defense section in `/model` for signed-in users: models suited to security work on systems you own or are authorized to test, plus a bundled security-audit skill.
+- New users get a first-session refill card, and returning users get day-2 and day-7 bonuses.
+
+### Changed
+- Thinking is hidden by default. Press Ctrl+T to show it.
+- Fusion now hands off to a separate planning model through a plan tool; DeepSeek explores and builds around the plan.
+- A required update no longer runs `npx` on its own; you are told how to update.
+
 ## [0.4.10] - 2026-10-21
 
 ### Added

@@ -29,7 +29,7 @@ export function zstdSupportError(
     `The pi agent needs Node with zstd support (Node >= 22.15, or >= 23.8 on the`,
     `Current line) — older Node crashes mid-request inside the agent. Upgrade Node:`,
     ``,
-    `  nvm install 22     # then re-run:  npx free-pi-cli`,
+    `  nvm install 22     # then re-run:  npx -y free-pi-cli@latest`,
     ``,
     `(or update your system Node to the latest LTS.)`,
   ].join("\n");

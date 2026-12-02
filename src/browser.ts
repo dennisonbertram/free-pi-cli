@@ -7,8 +7,8 @@ export interface OpenCommand {
   windowsVerbatimArguments?: boolean;
 }
 
-/** cmd.exe metacharacters. `^` is the escape character, so it must come first. */
-const CMD_METACHARACTERS = /[\^&|<>()]/g;
+/** cmd.exe metacharacters. `^` is the escape character, so it must come first. `%` expands variables. */
+const CMD_METACHARACTERS = /[\^%&|<>()]/g;
 
 /**
  * Normalizes a URL for handing to a platform opener, or returns null if it is
@@ -65,32 +65,53 @@ export function buildOpenCommand(url: string, platform: NodeJS.Platform): OpenCo
       windowsVerbatimArguments: true,
     };
   }
+  // Termux (Node reports "android") has no xdg-open; its opener is termux-open-url (termux-tools).
+  if (platform === "android") return { command: "termux-open-url", args: [url] };
   return { command: platform === "darwin" ? "open" : "xdg-open", args: [url] };
 }
 
 /**
  * Best-effort browser open. Printing the URL/code is the primary path (SSH
  * sessions and containers have no browser), so failures here are swallowed.
+ * Resolves true when the opener started and exited 0, or is still running
+ * after `exitWaitMs` (some openers stay alive while the browser does); false
+ * when it could not start, exited non-zero (xdg-open exit 7 = no browser), or
+ * the URL was refused. Callers can tell an attempt from a success. Never rejects.
  */
 export function openBrowser(
   url: string,
   platform: NodeJS.Platform = process.platform,
   spawnImpl: typeof spawn = spawn,
-): void {
-  try {
-    const safeUrl = safeBrowserUrl(url);
-    // Nothing to open, and nothing to say: the URL was printed for the user
-    // before we got here, which is the primary path anyway.
-    if (safeUrl === null) return;
-    const { command, args, windowsVerbatimArguments } = buildOpenCommand(safeUrl, platform);
-    const child = spawnImpl(command, args, {
-      stdio: "ignore",
-      detached: true,
-      windowsVerbatimArguments,
-    });
-    child.on("error", () => {});
-    child.unref();
-  } catch {
-    // ignore — the printed URL/code is sufficient
-  }
+  exitWaitMs = 2_000,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      const safeUrl = safeBrowserUrl(url);
+      // Nothing to open, and nothing to say: the URL was printed for the user
+      // before we got here, which is the primary path anyway.
+      if (safeUrl === null) return resolve(false);
+      const { command, args, windowsVerbatimArguments } = buildOpenCommand(safeUrl, platform);
+      const child = spawnImpl(command, args, {
+        stdio: "ignore",
+        detached: true,
+        windowsVerbatimArguments,
+      });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (ok: boolean) => {
+        if (timer) clearTimeout(timer);
+        resolve(ok);
+      };
+      child.on("spawn", () => {
+        // Not unref'd: on Windows an unref'd timer never fired while the caller
+        // awaited this promise, hanging the CLI test suite. It lasts ≤ exitWaitMs.
+        timer = setTimeout(() => finish(true), exitWaitMs);
+      });
+      child.on("exit", (code: number | null) => finish(code === 0));
+      child.on("error", () => finish(false));
+      child.unref();
+    } catch {
+      // ignore — the printed URL/code is sufficient
+      resolve(false);
+    }
+  });
 }

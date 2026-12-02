@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { HELP_TEXT, parseCliArgs, versionLine } from "../src/cli-args";
+import { HELP_TEXT, parseAttributionFlags, parseCliArgs, versionLine } from "../src/cli-args";
 import { CLI_VERSION } from "../src/version";
 
 describe("parseCliArgs — local command dispatch", () => {
@@ -52,11 +52,32 @@ describe("parseCliArgs — local command dispatch", () => {
   test("--session <id> with extra trailing args -> unknown", () => {
     expect(parseCliArgs(["--session", "a", "b"])).toEqual({ kind: "unknown", arg: "b" });
   });
+
+  test("--ref / --src are run flags", () => {
+    expect(parseCliArgs(["--ref", "Abcd1234"])).toEqual({ kind: "run" });
+    expect(parseCliArgs(["--src", "campus"])).toEqual({ kind: "run" });
+    expect(parseCliArgs(["--session", "s1", "--ref", "Abcd1234"])).toEqual({ kind: "run" });
+  });
+});
+
+describe("parseAttributionFlags", () => {
+  test("reads --ref / --src and env fallbacks", () => {
+    expect(parseAttributionFlags(["--ref", "Abcd1234", "--src", "campus"])).toEqual({
+      referralCode: "abcd1234",
+      signupSrc: "campus",
+    });
+    expect(parseAttributionFlags([], { FREEPI_REF: "Abcd1234", FREEPI_SRC: "twitter" })).toEqual({
+      referralCode: "abcd1234",
+      signupSrc: "twitter",
+    });
+    expect(parseAttributionFlags(["--ref"])).toEqual({ error: "Missing value for --ref" });
+    expect(parseAttributionFlags(["--ref", "ab"])).toEqual({ error: "Invalid --ref value" });
+  });
 });
 
 describe("help/version text", () => {
   test("help documents every command and the env overrides", () => {
-    for (const needle of ["logout", "--session", "--version", "--help", "FREEPI_BASE_URL", "FREEPI_NO_AUTO_UPDATE"]) {
+    for (const needle of ["logout", "--session", "--continue", "--new", "--version", "--help", "FREEPI_BASE_URL", "FREEPI_NO_AUTO_UPDATE", "FREEPI_HERDR=0"]) {
       expect(HELP_TEXT).toContain(needle);
     }
   });

@@ -11,6 +11,244 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.29",
+    highlights: [
+      "Native Herdr support: reports idle/working/blocked in Herdr panes and restores your exact session after a restart.",
+      "/model now lists free models first with clear access labels above credit-only models.",
+      "create_website + manage_websites replace free_pi_sites, and create_artifact saves locally into artifacts/.",
+    ],
+  },
+  {
+    version: "0.6.28",
+    highlights: [
+      "Sign-in says what to expect: a link that works for 30 minutes, and over SSH a link to open on any device.",
+      "After signing in you see \"Signed in as @you\" and are pointed to /usage for your allowance.",
+      "New: freepi_stack reports which tools coding agents use and recommend, 10 cents of premium credits per report.",
+    ],
+  },
+  {
+    version: "0.6.27",
+    highlights: [
+      "New: /rename names the session, and ! runs a shell command right from the prompt.",
+      "Startup is faster, and --version / --help answer instantly.",
+      "Long sessions redraw less, so the TUI uses less CPU while a reply streams.",
+    ],
+  },
+  {
+    version: "0.6.26",
+    highlights: [
+      "A turn with several steps folds into one summary line; press ctrl+t to expand.",
+      "The agent can publish an HTML page to a public here.now link when you ask for one.",
+      "Web search shows a short sponsored line, and an overloaded provider now says so.",
+    ],
+  },
+  {
+    version: "0.6.25",
+    highlights: [
+      "Before a big message on a premium model, free-pi asks first when it would use over a quarter of your premium credits.",
+      "The header shows your folder and git branch, and a repeated error shows once with a count.",
+    ],
+  },
+  {
+    version: "0.6.24",
+    highlights: [
+      "New: /dashboard opens your free-pi dashboard. /usage now points to it.",
+      "The premium-credits message is shorter.",
+      "Quieter tool rows, a working-time counter, a clearer footer, and /model says which model it set.",
+      "Searches from your home folder work again, and commands with file:// URLs or regular expressions no longer hit a guard error.",
+      "Safer updates and saved logins.",
+    ],
+  },
+  {
+    version: "0.6.23",
+    highlights: [
+      "/remote is now shown to everyone.",
+      "If you are moved to a cheaper model, free-pi tells you and suggests trying again later.",
+      "A model that needs premium credits now says so plainly, with how to get them or which models to switch to.",
+    ],
+  },
+  {
+    version: "0.6.22",
+    highlights: [
+      "The /model picker now shows \"DeepSeek V4.1 Flash 600tps\" instead of fire emojis.",
+      "Fusion needs premium credits; without them the CLI explains how to get credits or switch models.",
+    ],
+  },
+  {
+    version: "0.6.21",
+    highlights: ["The /support command is removed."],
+  },
+  {
+    version: "0.6.20",
+    highlights: ["Error messages are now plain sentences instead of raw server text."],
+  },
+  {
+    version: "0.6.19",
+    highlights: ["The ad banner now refreshes when you send a message, not on a timer."],
+  },
+  {
+    version: "0.6.18",
+    highlights: ["Ads load correctly from your first prompt."],
+  },
+  {
+    version: "0.6.17",
+    highlights: [
+      "free-pi now runs full screen. Click an ad to open it; selecting text still copies it, and the mouse wheel scrolls.",
+      "The questions before start (terms, how you found free-pi, folder trust) now use color.",
+    ],
+  },
+  {
+    version: "0.6.16",
+    highlights: [
+      "New premium model: DeepSeek V4.1 Flash Ultrafast. Find it in /model as 🔥🔥🔥 ultrafast. It uses premium credits only.",
+      "Subagents now need credits: they use premium credit, and up to 4 run at once.",
+      "Fusion plans with DeepSeek Flash, since the Claude models are retired.",
+    ],
+  },
+  {
+    version: "0.6.15",
+    highlights: [
+      "A cleaner start: the screen clears and a one-line header shows the model. Commands are behind /help, and the status line shows your folder and credits.",
+    ],
+  },
+  {
+    version: "0.6.14",
+    highlights: [
+      "Free Unlimited for a limited time: Particle, DeepSeek V4.1 Flash and GLM 5.3 Flash use no credits. They are at the top of the model list.",
+    ],
+  },
+  {
+    version: "0.6.13",
+    highlights: [
+      "New: Particle, a free model that uses no credits, when it is available.",
+    ],
+  },
+  {
+    version: "0.6.12",
+    highlights: [
+      "free-pi now tells you what's happening when it's slow or can't connect. Also new: /exit.",
+    ],
+  },
+  {
+    version: "0.6.11",
+    highlights: [
+      "/redeem <code> claims a credit code, like the one in the outage apology email. It works once, on the account it was issued to.",
+      "Long sessions now compact earlier, so they are less likely to hit the context limit.",
+    ],
+  },
+  {
+    version: "0.6.10",
+    highlights: [
+      "/import continues a Claude Code or Codex session in free-pi. It asks before sending anything and removes secrets locally first.",
+      "Out of free credits? You can keep working on spare capacity. /usage and the footer now say so.",
+      "A new sign-in screen, and a short random tip at startup (set FREEPI_NO_TIPS=1 to turn tips off).",
+    ],
+  },
+  {
+    version: "0.6.9",
+    highlights: [
+      "When the guest trial runs out, sign-in opens in your browser automatically, and the link and code stay on screen.",
+      "An expired sign-in takes you back to GitHub sign-in instead of starting a new guest trial.",
+      "Limits (daily credits, slow lane, busy, usage limit) now show as information with a next step, not as errors.",
+    ],
+  },
+  {
+    version: "0.6.8",
+    highlights: [
+      "During a server upgrade free-pi now says it is upgrading and that your request will continue automatically.",
+      "Guest trials show a bonus code: sign in with GitHub (/login) for a one-time +10,000 credits.",
+      "/usage now shows your bonus credits on their own line, matching the footer.",
+    ],
+  },
+  {
+    version: "0.6.7",
+    highlights: [
+      "/logout now signs you out of free-pi: it removes your saved sign-in and exits. Restart free-pi to sign in again. Guests are told they are not signed in.",
+      "The confirmation code shown during browser sign-in is now bold and bright, so it is easy to compare with the one on freepi.ai.",
+      "Fixed a wrong \"Payment received\" line that could appear right after signing in.",
+    ],
+  },
+  {
+    version: "0.6.6",
+    highlights: [
+      "Sign-in is now one click in your browser: press \"Connect this terminal\" on freepi.ai after checking the confirmation code. The GitHub device code is still used over SSH or without a browser, or with --device-login.",
+      "Shorter consent screen and a one-line intro. The version check now runs before consent, and the footer credits refresh right after /login.",
+      "If free-pi is not available in your region, sign-in says so instead of showing \"HTTP 403\". Guests using look_at_image or generate_image are told to run /login.",
+    ],
+  },
+  {
+    version: "0.6.4",
+    highlights: [
+      "New look_at_image tool: the agent can ask a question about a screenshot or image in your project (PNG, JPEG or WebP, up to 5 MB). It counts against your daily allowance.",
+      "Four bundled skills for reviewing an app's user experience: ux-paths, ux-walker, ux-flow and ux-visual.",
+      "The automatic update restart now checks that npm is working first, and the manual update message wraps cleanly in narrow terminals.",
+    ],
+  },
+  {
+    version: "0.6.3",
+    highlights: [
+      "When your version is older than the minimum, free-pi now updates itself and restarts in the same folder, instead of asking you to run a command.",
+    ],
+  },
+  {
+    version: "0.6.2",
+    highlights: [
+      "Clearer status at the end of each turn, and a suggested next step.",
+      "Questions about free-pi are answered from the built-in docs.",
+      "Large files are written in parts, and credential files are never printed.",
+      "The agent asks before risky actions.",
+      "Tool calls cut off by the output limit are retried in parts.",
+      "/login reports failures clearly, and opens the browser on Termux.",
+      "Windows: the bash tool falls back to PowerShell when bash is missing.",
+    ],
+  },
+  {
+    version: "0.6.1",
+    highlights: [
+      "/model shows the Defense models by their real names.",
+      "Five more Defense models: Abliterated Large V2, Qwen 3.6 Plus Uncensored, Gemma 4 Uncensored, GLM 4.7 Flash Heretic and Uncensored 1.2.",
+      "The footer is two lines: credits left now sit next to the folder name.",
+      "The welcome text no longer says you can only run one session.",
+    ],
+  },
+  {
+    version: "0.6.0",
+    highlights: [
+      "Send feedback with /feedback <what you think>.",
+      "Turn thinking on with the thinking-level control (Shift+Tab). It starts off.",
+      "Run free-pi in more than one terminal at once.",
+      "Pick up your last session in this folder when you start free-pi (some users).",
+      "The Defense models now show their real model names.",
+    ],
+  },
+  {
+    version: "0.5.3",
+    highlights: [
+      "No more startup warning about /login.",
+      "The bundled audit skill is now freepi-security-audit, so it no longer clashes with Cloudflare's security-audit skill.",
+    ],
+  },
+  {
+    version: "0.5.2",
+    highlights: ["/model now lists the Defense models right under Fusion."],
+  },
+  {
+    version: "0.5.1",
+    highlights: [
+      "Invite friends with /invite: when a friend signs in through your link and starts using free-pi, you both get +5,000 credits/day for 30 days.",
+      "/referrals shows your signups, how many qualified, and your active bonuses.",
+    ],
+  },
+  {
+    version: "0.5.0",
+    highlights: [
+      "Thinking is hidden by default. Press Ctrl+T to show it.",
+      "New Defense section in /model (signed-in users): models for security work on systems you own or may test, plus a bundled security-audit skill.",
+      "Try free-pi before signing in with a short guest trial.",
+      "Fusion now hands off to a separate planning model through a plan tool, and DeepSeek explores and builds around the plan.",
+    ],
+  },
+  {
     version: "0.4.10",
     highlights: [
       "Images you generate now show right in your terminal (iTerm2, Kitty, Ghostty, WezTerm, Warp). Other terminals still get the saved file path.",

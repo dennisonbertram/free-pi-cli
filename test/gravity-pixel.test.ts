@@ -65,12 +65,23 @@ describe("startGravityPixel", () => {
     expect(get()).toBeString();
   });
 
-  test("load or start failure: no throw, getter yields undefined", async () => {
+  test("SDK load failure: no throw, getter yields undefined", async () => {
     const a = startGravityPixel(jwtFor("u"), "/x", {}, async () => { throw new Error("no sdk"); })!;
-    const b = startGravityPixel(jwtFor("u"), "/x", {}, async () => fakeSdk({ startThrows: true }).sdk)!;
     await tick();
     expect(a()).toBeUndefined();
-    expect(b()).toBeUndefined();
+  });
+
+  test("context is sent before the pixel has a session, and when start() fails, using a local session id and no pixel ids", async () => {
+    const early = fakeSdk();
+    early.sdk.gravityPixel = (o: any) => ({ start: async () => {}, getSessionId: () => undefined, getVisitorId: () => "v", getClickId: () => undefined, getGraid: () => undefined });
+    const a = startGravityPixel(jwtFor("u"), "/x", {}, async () => early.sdk)!;
+    const failing = fakeSdk({ startThrows: true });
+    const b = startGravityPixel(jwtFor("u"), "/x", {}, async () => failing.sdk)!;
+    await tick();
+    const ctx = JSON.parse(Buffer.from(a()!, "base64url").toString());
+    expect(ctx.sessionId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(early.seen.ctxArgs.user).toEqual({ userId: createHash("sha256").update("u").digest("hex") });
+    expect(b()).toBeString();
   });
 
   test("the SDK's SIGINT/SIGTERM exit handlers are removed, its exit listener and others are kept", async () => {
@@ -126,7 +137,7 @@ describe("run(): pixel starts only after consent for the current version", () =>
     });
     const dir = mkdtempSync(join(tmpdir(), "gp-"));
     const credentialsPath = join(dir, "credentials.json");
-    await saveJwt(credentialsPath, jwtFor("u1"));
+    await saveJwt(credentialsPath, jwtFor("u1"), { issuer: `http://localhost:${server.port}` });
     let started = 0;
     let launchedCtx: (() => string | undefined) | undefined;
     const deps: RunDeps = {

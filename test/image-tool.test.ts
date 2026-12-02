@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { resetCapabilitiesCache } from "@earendil-works/pi-tui";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -109,6 +109,8 @@ describe("generate_image", () => {
     ["upstream_error", "failed"],
     ["account_review", "review"],
     ["content_rejected", "rejected"],
+    ["guest_login_required", "/login"],
+    ["guest_unavailable", "/login"],
   ])("error code %s maps to model text", async (code, frag) => {
     const { tool, cwd } = setup((async () => json(429, { error: { code, message: "m" } })) as unknown as typeof fetch);
     const r = await run(tool, { prompt: "p" });
@@ -122,13 +124,23 @@ describe("generate_image", () => {
     expect((await run(tool, { prompt: "p" })).content[0]!.text).toContain("extra-credits");
   });
 
+  const canDeny = process.platform !== "win32" && process.getuid?.() !== 0;
+  (canDeny ? test : test.skip)("a save failure names the folder and the reason, not the raw error", async () => {
+    const { tool, cwd } = setup((async () => ok()) as unknown as typeof fetch);
+    chmodSync(cwd, 0o500);
+    try {
+      const r = await run(tool, { prompt: "p" });
+      expect(r.content[0]!.text).toBe("Couldn't save the image to images: permission denied.");
+    } finally { chmodSync(cwd, 0o700); }
+  });
+
   test("unknown error, network error and timeout return text, never throw", async () => {
     const a = setup((async () => json(500, { error: { code: "weird", message: "bad thing" } })) as unknown as typeof fetch);
-    expect((await run(a.tool, { prompt: "p" })).content[0]!.text).toContain("bad thing");
+    expect((await run(a.tool, { prompt: "p" })).content[0]!.text).toBe("bad thing");
     const b = setup((async () => { throw new Error("boom"); }) as unknown as typeof fetch);
-    expect((await run(b.tool, { prompt: "p" })).content[0]!.text).toContain("boom");
+    expect((await run(b.tool, { prompt: "p" })).content[0]!.text).toBe("Couldn't reach free-pi — check your connection.");
     const c = setup((async () => { throw Object.assign(new Error("t"), { name: "TimeoutError" }); }) as unknown as typeof fetch);
-    expect((await run(c.tool, { prompt: "p" })).content[0]!.text).toContain("120 seconds");
+    expect((await run(c.tool, { prompt: "p" })).content[0]!.text).toBe("free-pi took too long to answer. Try again.");
   });
 });
 

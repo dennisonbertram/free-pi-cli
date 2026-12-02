@@ -1,15 +1,48 @@
 // 0.2.6: free-pi's slash commands — /close-other-session (self-service lease
 // reset), /whats-new (bundled changelog), /update (self-update trigger), and
-// 0.2.12: /buy-credits (opens the buy page; epic #221). One inline extension
+// 0.2.12: /buy-credits (opens the buy page). One inline extension
 // (free-pi-commands) registers all four. Grouped here rather than in
 // usage-tool, which stays read-only.
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
-import { SessionResetResponseSchema } from "@freepi/shared";
-import { registerBugAutocomplete } from "./bug-report";
+import { MeReferralResponseSchema, ReferralStatusResponseSchema, SessionResetResponseSchema } from "@freepi/shared";
+import { getAttributionPath, loadAttribution } from "./attribution";
+import {
+  buildBugRequest,
+  FEEDBACK_DESCRIPTION,
+  FEEDBACK_MAX,
+  FEEDBACK_USAGE,
+  parseFeedbackArgs,
+  registerBugAutocomplete,
+  sendBugReport,
+} from "./bug-report";
 import { CHANGELOG_HIGHLIGHTS } from "./changelog";
+import { copyCode } from "./copy-code";
 import { openBrowser } from "./browser";
 import { BUY_NOT_AVAILABLE_TEXT, buyPageText, resolveBuyPage } from "./buy-tool";
+import { basename } from "node:path";
+import { clearJwt, loadCredentials, saveJwt, type StoredCredentials } from "./credentials";
+import { runLogout, type LogoutResult } from "./logout";
+import { fetchMe, LoginDeniedError, LoginTimeoutError } from "./auth-flow";
+import { parseErrorEnvelope, rawErrorMessage } from "./error-notice";
+import {
+  GUEST_NEAR_WALL_LINE,
+  isHandoffTreatment,
+  LOGIN_VALUE_LINE,
+  SIGNED_IN_CONTINUE_LINE,
+} from "./guest-handoff";
+import { LOGIN_DENIED_LINE, LOGIN_REWARD_LINE, LOGIN_TIMEOUT_LINE, runLoginAuto, signedInLine } from "./login-ux";
+import { clearPendingLogin } from "./pending-login";
 import { fetchUsageText } from "./usage-tool";
+import { redeemCode } from "./redeem-tool";
+import { giftCommand } from "./gift-tool";
+import { runImportCommand, type ImportCommandEnv } from "./import-handoff";
+import { homedir } from "node:os";
+import { roughTokens, type BigTurnGuard } from "./big-turn";
+import { byoModelNotice, type ByoController } from "./byo";
+import { BYO_SUMMARY_ENTRY, privateMessageIndexes } from "@freepi/pi-ads";
+import { notifyAllowance } from "./allowance-counter";
+import { npmChildEnv, resolveNpmCliPath } from "./npm-cli";
+import type { ExperimentVariant } from "@freepi/shared";
 
 export interface CreateCommandsOptions {
   baseUrl: string;
@@ -17,16 +50,46 @@ export interface CreateCommandsOptions {
   getToken: () => string | Promise<string>;
   fetchImpl?: typeof fetch;
   /** Injected in tests; defaults to browser.ts's opener. */
-  openBrowserImpl?: typeof openBrowser;
-  /** KTD7: reads the click URL of the banner ad currently shown, set by
-   * pi-ads' onBannerAd callback. Undefined when no ad is shown. */
-  getAdvertiserUrl?: () => string | undefined;
+  openBrowserImpl?: (url: string) => unknown;
   /** Injected in tests: overrides the npx command /reverse-engineer-anything registers. */
   reaServer?: { command: string; args: string[] };
   /** Injected in tests; defaults to process.versions.node. */
   nodeVersion?: string;
   /** Injected in tests; defaults to process.platform. */
   platform?: NodeJS.Platform;
+  /** Set after a successful /login so the next restart uses the GitHub JWT. */
+  credentialsPath?: string;
+  agentDir?: string;
+  /** Called with the new GitHub JWT after /login succeeds. */
+  onLogin?: (token: string) => void;
+  /** True while this process is still on a guest JWT. */
+  isGuest?: () => boolean;
+  /** Clock for the sign-in guard. Injected in tests; defaults to Date.now. */
+  now?: () => number;
+  /** Injected in tests; defaults to a real setTimeout sleep. */
+  sleep?: (ms: number) => Promise<void>;
+  /** Sticky guest-handoff variant. Missing = control. */
+  variant?: ExperimentVariant | (() => ExperimentVariant | undefined);
+  /** The default model id, used for /import's summary call. */
+  model?: string;
+  /** Where /import looks for ~/.claude and ~/.codex. Injected in tests; defaults to the user's home. */
+  home?: string;
+  /** Bring your own key: the switch confirmations. Absent = nothing BYO is registered. */
+  byo?: ByoController;
+  /** FREEPI_BYO=1: also register /connect and /disconnect. */
+  byoCommands?: boolean;
+  /** Warns before one message on a premium model would use a large share of the premium credits (big-turn.ts). */
+  bigTurn?: BigTurnGuard;
+  /** Owner accounts only (the startup /me says owner_unlimited): register /gift. Everyone else never sees it. */
+  gift?: boolean;
+  /** /login uses the GitHub device code. Defaults to the startup --device-login flag (FREEPI_DEVICE_LOGIN is read by runLoginAuto). */
+  forceDevice?: boolean;
+}
+
+/** Command context for /feedback: the notify surface plus the session id and model that go with the report. */
+export interface FeedbackContext extends NotifyContext {
+  sessionManager?: { getSessionId(): string };
+  model?: { id: string };
 }
 
 /** Minimal shape of the command context we use — just the notify surface. */
@@ -65,6 +128,25 @@ export async function closeOtherSession(opts: CreateCommandsOptions, ctx: Notify
   }
 }
 
+// ---- /feedback ------------------------------------------------------------
+
+/**
+ * Sends free text to POST /bug-reports with a "[feedback] " prefix (no separate endpoint).
+ * Never throws — every outcome is one notify line.
+ */
+export async function sendFeedback(opts: CreateCommandsOptions, args: string, ctx: FeedbackContext): Promise<void> {
+  const parsed = parseFeedbackArgs(args);
+  if (parsed.kind === "usage") return ctx.ui.notify(FEEDBACK_USAGE, "info");
+  if (parsed.kind === "too_long") return ctx.ui.notify(`Couldn't send feedback: it is too long (${FEEDBACK_MAX} characters max).`, "error");
+  const r = await sendBugReport(
+    { baseUrl: opts.baseUrl, getToken: opts.getToken, fetchImpl: opts.fetchImpl },
+    buildBugRequest(parsed.description, { sessionId: ctx.sessionManager?.getSessionId(), model: ctx.model?.id }),
+    "feedback",
+  );
+  if (r.ok) ctx.ui.notify(`Thanks for the feedback (#${r.id}).`, "info");
+  else ctx.ui.notify(r.message, "error");
+}
+
 // ---- /whats-new -----------------------------------------------------------
 
 /** Shows the bundled changelog highlights for the most recent versions. */
@@ -82,22 +164,51 @@ export interface UpdateDeps {
   env?: Record<string, string | undefined>;
   /** Installs free-pi-cli@latest globally; injected in tests. */
   installLatest?: () => Promise<{ ok: boolean }>;
+  /** Injected in tests: the default installer's spawn. Defaults to child_process.spawn. */
+  spawnImpl?: typeof import("node:child_process").spawn;
+  /** Injected in tests; defaults to process.platform. */
+  platform?: NodeJS.Platform;
+  /** Injected in tests; defaults to the user's home directory. */
+  home?: string;
+  /**
+   * Injected in tests; defaults to process.execPath. npm runs as
+   * `<execPath> <npm-cli.js>` — never a bare `npm` resolved through PATH,
+   * where a project's node_modules/.bin/npm shim would win (Astra finding).
+   */
+  execPath?: string;
+  /** Injected in tests; defaults to fs.existsSync (inside npm-cli.ts). */
+  exists?: (path: string) => boolean;
 }
 
 function isEphemeralNpx(env: Record<string, string | undefined>): boolean {
   return env.npm_command === "exec" || env.npm_lifecycle_event === "npx";
 }
 
-async function defaultInstallLatest(): Promise<{ ok: boolean }> {
-  const { spawn } = await import("node:child_process");
+async function defaultInstallLatest(deps: UpdateDeps): Promise<{ ok: boolean }> {
+  const spawnImpl = deps.spawnImpl ?? (await import("node:child_process")).spawn;
+  const execPath = deps.execPath ?? process.execPath;
+  const platform = deps.platform ?? process.platform;
+  const home = deps.home ?? homedir();
+  // npm's own npm-cli.js beside the running node (shared trust boundary with
+  // relaunch and self-update — see npm-cli.ts). Missing/broken -> fail
+  // bounded; never fall back to resolving `npm` through PATH.
+  const npmCli = resolveNpmCliPath("npm-cli.js", {
+    execPath,
+    platform,
+    exists: deps.exists,
+  });
+  if (!npmCli) return { ok: false };
   return new Promise((resolve) => {
-    // shell on win32: npm is `npm.cmd`, a batch file. Node refuses to spawn a
-    // .cmd without a shell (CVE-2024-27980 hardening), so this resolved
-    // { ok: false } on every Windows /update. Same root cause as the
-    // self-update spawn — the command is a fixed literal, no quoting surface.
-    const child = spawn("npm", ["install", "-g", "free-pi-cli@latest"], {
+    // Spawning node.exe on npm-cli.js needs no shell even on Windows — this
+    // both fixes the old EINVAL-on-.cmd failure there (CVE-2024-27980) and
+    // removes cmd.exe's cwd-before-PATH resolution entirely.
+    const child = spawnImpl(execPath, [npmCli, "install", "-g", "free-pi-cli@latest"], {
       stdio: "ignore",
-      shell: process.platform === "win32",
+      shell: false,
+      // Never the project folder: npm must not read a hostile repo's .npmrc.
+      // Same boundary as createRealSpawn (real-spawn.ts).
+      cwd: home,
+      env: npmChildEnv(deps.env ?? process.env, execPath, process.cwd(), home, platform),
     });
     child.on("error", () => resolve({ ok: false }));
     child.on("close", (code) => resolve({ ok: code === 0 }));
@@ -117,7 +228,7 @@ export async function runUpdate(ctx: NotifyContext, deps: UpdateDeps = {}): Prom
   }
   ctx.ui.notify("Updating free-pi-cli… (npm install -g free-pi-cli@latest)", "info");
   try {
-    const { ok } = await (deps.installLatest ?? defaultInstallLatest)();
+    const { ok } = await (deps.installLatest ?? (() => defaultInstallLatest(deps)))();
     ctx.ui.notify(
       ok
         ? "Updated — restart free-pi-cli to use the new version."
@@ -132,7 +243,7 @@ export async function runUpdate(ctx: NotifyContext, deps: UpdateDeps = {}): Prom
 // ---- /buy-credits ---------------------------------------------------------
 
 /**
- * Deliberate, discoverable "I want to buy" path (epic #221): same resolver as
+ * Deliberate, discoverable "I want to buy" path: same resolver as
  * the free_pi_buy_credits tool, but a slash command needs no model turn — it
  * works even when the user is out of usage and every completion is a 429.
  * Never throws.
@@ -143,23 +254,6 @@ export async function buyCredits(opts: CreateCommandsOptions, ctx: NotifyContext
   if (page.kind === "unavailable") return ctx.ui.notify(BUY_NOT_AVAILABLE_TEXT, "info");
   (opts.openBrowserImpl ?? openBrowser)(page.url);
   ctx.ui.notify(buyPageText(page.url), "info");
-}
-
-// ---- /support ---------------------------------------------------------------
-
-/**
- * Opens today's advertiser (the click URL of the currently-shown banner ad)
- * in the browser. KTD5/R10: no reward, no server call of its own — the only
- * server contact is the browser following the click redirect. Never throws.
- */
-export async function openAdvertiser(opts: CreateCommandsOptions, ctx: NotifyContext): Promise<void> {
-  const url = opts.getAdvertiserUrl?.();
-  if (!url) {
-    ctx.ui.notify("No advertiser loaded yet.", "info");
-    return;
-  }
-  (opts.openBrowserImpl ?? openBrowser)(url);
-  ctx.ui.notify("Opening today's advertiser in your browser. Thank you for supporting free-pi.", "info");
 }
 
 // ---- /tos / /privacy-policy -------------------------------------------------
@@ -179,12 +273,418 @@ export async function openPrivacyPolicy(opts: CreateCommandsOptions, ctx: Notify
   ctx.ui.notify(`Opening the Privacy Policy in your browser: ${PRIVACY_URL}`, "info");
 }
 
+export const DASHBOARD_URL = "https://freepi.ai/dashboard";
+
+/** Opens the web dashboard (usage, credits, privacy, settings). No token in the URL; the site handles sign-in. Never throws. */
+export async function openDashboard(opts: CreateCommandsOptions, ctx: NotifyContext): Promise<void> {
+  (opts.openBrowserImpl ?? openBrowser)(DASHBOARD_URL);
+  ctx.ui.notify(`Opening your dashboard in your browser. If it did not open (for example over SSH), visit:\n${DASHBOARD_URL}`, "info");
+}
+
+// ---- /login ---------------------------------------------------------------
+
+/**
+ * Retry sign-in (browser sign-in, GitHub device code as fallback). Used after an abandoned attempt, when
+ * guest allowance runs out, or when the user wants the signed-in daily allowance.
+ * Never throws.
+ */
+function resolveHandoffVariant(opts: CreateCommandsOptions): ExperimentVariant | undefined {
+  return typeof opts.variant === "function" ? opts.variant() : opts.variant;
+}
+
+/**
+ * One sign-in at a time, shared by /login and the automatic guest sign-in. The auth requests have no
+ * abort deadline, so an attempt older than the device-code lifetime (900 s default) counts as stale
+ * and no longer blocks a new one.
+ */
+const LOGIN_ATTEMPT_MAX_MS = 15 * 60_000;
+let loginAttempt: { startedAt: number } | undefined;
+
+/** Test-only: bun runs every test file in one process, so a test that leaves a runLogin unsettled would block later tests. */
+export function resetLoginAttemptForTests(): void {
+  loginAttempt = undefined;
+}
+
+export async function runLogin(opts: CreateCommandsOptions, ctx: NotifyContext, lead?: string): Promise<boolean> {
+  const startedAt = (opts.now ?? Date.now)();
+  if (loginAttempt && startedAt - loginAttempt.startedAt < LOGIN_ATTEMPT_MAX_MS) return false;
+  const attempt = { startedAt };
+  loginAttempt = attempt;
+  try {
+    return await runLoginUnguarded(opts, ctx, lead);
+  } finally {
+    if (loginAttempt === attempt) loginAttempt = undefined; // a stale attempt must not clear a newer one's guard
+  }
+}
+
+async function runLoginUnguarded(opts: CreateCommandsOptions, ctx: NotifyContext, lead?: string): Promise<boolean> {
+  // The device-code prompt (formatDeviceCodePrompt) already opens with the reward lines.
+  // pi's showStatus replaces the previous status when two info notifies arrive back to back, so
+  // every progress line is re-sent with the lines before it (lead line, URL, code, waiting line).
+  const lines: string[] = lead ? [lead] : [];
+  if (lead) ctx.ui.notify(lead, "info"); // immediate feedback while the sign-in request is made
+  try {
+    const attribution = opts.agentDir ? await loadAttribution(getAttributionPath(opts.agentDir)) : {};
+    const variant = resolveHandoffVariant(opts);
+    const token = await runLoginAuto(
+      {
+        baseUrl: opts.baseUrl,
+        openBrowser: opts.openBrowserImpl ?? openBrowser,
+        sleep: opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
+        log: (message) => {
+          lines.push(message.trim());
+          ctx.ui.notify(lines.filter(Boolean).join("\n"), "info");
+        },
+        jwt: await opts.getToken(),
+        fetchImpl: opts.fetchImpl,
+        variant,
+        credentialsPath: opts.credentialsPath,
+      },
+      attribution,
+      { forceDevice: opts.forceDevice ?? process.argv.includes("--device-login"), platform: opts.platform },
+    );
+    if (opts.credentialsPath) {
+      await saveJwt(opts.credentialsPath, token, { issuer: opts.baseUrl });
+      // The "one step to finish signing in" marker retires on any successful sign-in — best-effort,
+      // and only after the credential is on disk, so a removal failure never discards the new token.
+      await clearPendingLogin(opts.credentialsPath).catch(() => {});
+    }
+    opts.onLogin?.(token);
+    const me = await fetchMe(opts.baseUrl, token).catch(() => null);
+    ctx.ui.notify(isHandoffTreatment(variant) ? SIGNED_IN_CONTINUE_LINE : signedInLine(me?.handle), "info");
+    return true;
+  } catch (err) {
+    if (err instanceof LoginTimeoutError) {
+      ctx.ui.notify(LOGIN_TIMEOUT_LINE, "info");
+      return false;
+    }
+    if (err instanceof LoginDeniedError) {
+      ctx.ui.notify(LOGIN_DENIED_LINE, "info");
+      return false;
+    }
+    const reason = err instanceof Error && err.message ? `: ${err.message.replace(/\.$/, "")}` : "";
+    ctx.ui.notify(`Couldn't finish sign-in${reason}. Run /login to try again.`, "error");
+    return false;
+  }
+}
+
+/** The slice of pi's InteractiveMode that /login touches. */
+export interface LoginMode {
+  showStatus(message: string): void;
+  showWarning(message: string): void;
+  showError(message: string): void;
+}
+
+/**
+ * Pi runs its built-in /login (provider auth picker) through InteractiveMode.handleLoginCommand
+ * and cannot override a built-in, so replace that method on our own instance (same approach as /bug).
+ * free-pi has one login command: browser sign-in with the GitHub device code as fallback. The only argument read is
+ * `--device-login` (pi passes the text after "/login ").
+ */
+export function installLoginHandler(mode: object, opts: CreateCommandsOptions): void {
+  const m = mode as LoginMode;
+  (mode as { handleLoginCommand: unknown }).handleLoginCommand = (args?: string) => {
+    // runLogin re-sends the lines so far with each progress notify (showStatus replaces the last status).
+    const notify = (message: string, type?: "info" | "warning" | "error") => {
+      if (type === "error") return m.showError(message);
+      if (type === "warning") return m.showWarning(message);
+      m.showStatus(message);
+    };
+    const forceDevice = args?.split(/\s+/).includes("--device-login") ? true : opts.forceDevice;
+    return runLogin({ ...opts, forceDevice }, { ui: { notify } });
+  };
+}
+
+type ImportMode = {
+  session: {
+    prompt(text: string, options?: { streamingBehavior?: "steer" | "followUp" }): Promise<unknown>;
+    readonly isStreaming: boolean;
+    readonly isCompacting: boolean;
+  };
+  showStatus(m: string): void;
+  showWarning(m: string): void;
+  showError(m: string): void;
+  showExtensionSelector(title: string, options: string[]): Promise<string | undefined>;
+  showExtensionConfirm(title: string, message: string): Promise<boolean>;
+};
+
+/**
+ * pi has a built-in /import (load a pi session from a JSONL path) that runs before extension
+ * commands, so an extension cannot register that name. Same approach as /login: replace the mode's
+ * handler. free-pi's /import brings over a Claude Code or Codex session instead. The handoff goes
+ * in as a normal user prompt, which starts a turn.
+ */
+const IMPORT_NEXT_STEP = "Run /import again, or start a fresh session.";
+const FS_REASONS: Record<string, string> = {
+  EACCES: "permission denied",
+  EPERM: "permission denied",
+  ENOENT: "not found",
+  EISDIR: "that is a folder, not a file",
+  EMFILE: "too many files are open",
+  ENOSPC: "the disk is full",
+};
+
+/** Plain-sentence version of an /import failure: no raw errno text, no long paths, with a next step. */
+export function friendlyImportError(err: unknown, action = "import"): string {
+  const e = err as { code?: unknown; path?: unknown; message?: unknown };
+  const code = typeof e?.code === "string" && /^E[A-Z0-9]+$/.test(e.code) ? e.code : undefined;
+  if (code) {
+    const file = typeof e.path === "string" && e.path ? basename(e.path) : undefined;
+    const reason = FS_REASONS[code] ?? `error ${code}`;
+    return `Couldn't ${action}${file ? ` ${file}` : ""}: ${reason}. ${IMPORT_NEXT_STEP}`;
+  }
+  const msg = (err instanceof Error ? err.message : String(err)).trim().replace(/[.\s]+$/, "");
+  return `Couldn't ${action}: ${msg || "unknown error"}. ${IMPORT_NEXT_STEP}`;
+}
+
+export function installImportHandler(mode: object, opts: CreateCommandsOptions & { cwd?: string }): void {
+  const m = mode as ImportMode;
+  (mode as { handleImportCommand: unknown }).handleImportCommand = async (text: string) => {
+    const notify: ImportCommandEnv["ui"]["notify"] = (message, type) =>
+      type === "error" ? m.showError(message) : type === "warning" ? m.showWarning(message) : m.showStatus(message);
+    try {
+      await runImportCommand(text.replace(/^\/import\s*/, ""), {
+        cwd: opts.cwd ?? process.cwd(),
+        home: opts.home ?? homedir(),
+        baseUrl: opts.baseUrl,
+        getToken: opts.getToken,
+        model: opts.model,
+        fetchImpl: opts.fetchImpl,
+        ui: {
+          select: (title, options) => m.showExtensionSelector(title, options),
+          confirm: (title, message) => m.showExtensionConfirm(title, message),
+          notify,
+        },
+        isBusy: () => m.session.isStreaming || m.session.isCompacting,
+        // The user may have started a turn while the summary was being made: wait out a compaction,
+        // and queue behind a running turn, so the handoff is never dropped after it was paid for.
+        send: async (message) => {
+          for (let waited = 0; m.session.isCompacting && waited < 60_000; waited += 100) await new Promise((r) => setTimeout(r, 100));
+          const options = m.session.isStreaming ? { streamingBehavior: "followUp" as const } : undefined;
+          void m.session.prompt(message, options).catch((err: unknown) => m.showError(friendlyImportError(err, "send the import")));
+        },
+      });
+    } catch (err) {
+      m.showError(friendlyImportError(err));
+    }
+  };
+}
+
+export const LOGOUT_DONE_LINE = "Signed out of free-pi. Restart free-pi to sign in again.";
+export const LOGOUT_DONE_REPLACED_LINE =
+  "Signed out of free-pi everywhere. The credentials file now belongs to a different sign-in — it was left in place. Restart free-pi to sign in again.";
+export const LOGOUT_LOCAL_ONLY_LINE =
+  "Signed out on this computer. We could not reach FreePi to end other sessions; sign out of all terminals at freepi.ai/dashboard (Privacy, Sign out of all terminals) to be sure.";
+export const LOGOUT_LOCAL_REPLACED_LINE =
+  "Signed out locally — but free-pi couldn't confirm remote sign-out, so other copies of your sign-in may still work. The credentials file belongs to a different sign-in now — it was left in place. Restart free-pi to sign in again.";
+export const LOGOUT_OTHER_SERVER_LINE =
+  "Signed out locally — your sign-in was issued by a different free-pi server, so its token was never sent to this one. It may still work until it expires. Restart free-pi to sign in again.";
+export const LOGOUT_OTHER_SERVER_REPLACED_LINE =
+  "Remote sign-out was skipped because this sign-in belongs to a different free-pi server, so its token was never sent here. The credentials file now belongs to a different sign-in — it was left in place. Restart free-pi to continue with that sign-in.";
+const LOGOUT_UNKNOWN_ISSUER_LINE =
+  "Signed out locally. Remote sign-out was skipped because the token's issuer is unknown. The sign-in may still work until it expires. Restart free-pi to sign in again.";
+const LOGOUT_UNKNOWN_ISSUER_REPLACED_LINE =
+  "Remote sign-out was skipped because the token's issuer is unknown. The sign-in may still work until it expires. The credentials file now belongs to a different sign-in and was left in place.";
+export const LOGOUT_NOT_SIGNED_IN_LINE = "You're not signed in to free-pi.";
+const LOGOUT_ATTRIBUTION_NOTE = " Local attribution data could not be removed.";
+
+export function logoutStatusLine(result: LogoutResult): string {
+  const replaced = result.local === "replaced";
+  let line: string;
+  if (result.remote === "revoked") {
+    line = replaced ? LOGOUT_DONE_REPLACED_LINE : LOGOUT_DONE_LINE;
+  } else if (result.remote === "issuer-mismatch") {
+    line = replaced ? LOGOUT_OTHER_SERVER_REPLACED_LINE : LOGOUT_OTHER_SERVER_LINE;
+  } else if (result.remote === "issuer-unknown") {
+    line = replaced ? LOGOUT_UNKNOWN_ISSUER_REPLACED_LINE : LOGOUT_UNKNOWN_ISSUER_LINE;
+  } else if (result.remote === "failed") {
+    line = replaced ? LOGOUT_LOCAL_REPLACED_LINE : LOGOUT_LOCAL_ONLY_LINE;
+  } else {
+    line = replaced ? LOGOUT_DONE_REPLACED_LINE : LOGOUT_DONE_LINE;
+  }
+  return result.attributionFailed ? line + LOGOUT_ATTRIBUTION_NOTE : line;
+}
+
+/**
+ * Pi's /logout calls InteractiveMode.showOAuthSelector("logout"), which only edits pi's auth.json.
+ * Replace it: revoke this session's own JWT server-side (same code as `free-pi-cli logout`), then
+ * exit the TUI. Exiting is the smallest safe option: SessionAuth can only go guest -> signed in, and
+ * the running session holds the old JWT, so a clean restart is the only way to get a consistent
+ * signed-out state.
+ */
+export function installLogoutHandler(
+  mode: object,
+  opts: {
+    credentialsPath?: string;
+    /** Server origin for the remote revoke (POST /auth/logout-all). Omit for a purely local sign-out. */
+    baseUrl?: string;
+    fetchImpl?: typeof fetch;
+    isGuest?: () => boolean;
+    /** The active sign-in and issuer from the running TUI. */
+    getCredentials?: () => StoredCredentials;
+    /** Injected in tests; defaults to printing the line when the process exits. */
+    printAtExit?: (line: string) => void;
+  },
+): void {
+  // Fullscreen mode restores the previous screen on exit and drops chat status lines, so also
+  // print the confirmation to stdout from the process "exit" event, after the TUI has stopped.
+  const printAtExit =
+    opts.printAtExit ?? ((line: string) => void process.once("exit", () => process.stdout.write(`${line}\n`)));
+  const m = mode as LoginMode & { shutdown(): Promise<void> | void };
+  (mode as { showOAuthSelector: unknown }).showOAuthSelector = async () => {
+    // A guest's stored token is an anonymous trial token, not a sign-in; leave it alone.
+    if (!opts.credentialsPath || opts.isGuest?.()) {
+      m.showStatus(LOGOUT_NOT_SIGNED_IN_LINE);
+      return;
+    }
+    // pi does not await this handler: never reject, or the rejection kills the process with code 1.
+    try {
+      let result: LogoutResult;
+      try {
+        result = await runLogout({
+          credentialsPath: opts.credentialsPath,
+          baseUrl: opts.baseUrl,
+          fetchImpl: opts.fetchImpl,
+          loadCredentials,
+          clearJwt,
+          log: () => {},
+          activeCredentials: opts.getCredentials?.(),
+        });
+      } catch (err) {
+        const reason = err instanceof Error && err.message ? err.message : "unknown error";
+        m.showError(`Couldn't sign out: ${reason}. Try: npx -y free-pi-cli@latest logout`);
+        return;
+      }
+      if (result.local === "failed") {
+        // The token may still be on disk — stay running so the user sees the error and can retry.
+        m.showError(
+          `Couldn't sign out: ${(result.localError ?? "couldn't remove the stored credentials").replace(/\.$/, "")}. Try: npx -y free-pi-cli@latest logout`,
+        );
+        return;
+      }
+      const line = logoutStatusLine(result);
+      m.showStatus(line);
+      printAtExit(line);
+      await m.shutdown();
+    } catch {
+      // shutdown failure after a successful sign-out: nothing useful left to report.
+    }
+  };
+}
+
 // ---- /usage ---------------------------------------------------------------
 
 /** Same output as the free_pi_usage tool, with no model turn — works at the wall. Never throws. */
 export async function showUsage(opts: CreateCommandsOptions, ctx: NotifyContext): Promise<void> {
   const r = await fetchUsageText(opts);
   ctx.ui.notify(r.text, r.ok ? "info" : "error");
+}
+
+// ---- /invite and /referrals -------------------------------------------------
+
+const GUEST_REFERRAL_LINE = "Sign in to invite friends and earn bonus credits. Run /login.";
+const NO_REFERRALS_LINE = "No referrals yet. Run /invite to get your link.";
+
+/**
+ * GET a referral endpoint with the CLI's JWT. Shows the guest/server message or
+ * a friendly error and returns undefined on any failure. The code and link are
+ * printed to the user's screen only; nothing here is a model tool or prompt.
+ */
+async function getReferralJson(opts: CreateCommandsOptions, ctx: NotifyContext, path: string): Promise<unknown> {
+  if (opts.isGuest?.()) {
+    ctx.ui.notify(GUEST_REFERRAL_LINE, "warning");
+    return undefined;
+  }
+  try {
+    const res = await (opts.fetchImpl ?? fetch)(new URL(path, opts.baseUrl), {
+      headers: { authorization: `Bearer ${await opts.getToken()}` },
+    });
+    if (res.status === 403) {
+      const body = (await res.json().catch(() => undefined)) as { message?: unknown } | undefined;
+      ctx.ui.notify(typeof body?.message === "string" ? body.message : GUEST_REFERRAL_LINE, "warning");
+      return undefined;
+    }
+    if (!res.ok) {
+      ctx.ui.notify("Couldn't load your referral info (the server said no) — try again in a moment.", "error");
+      return undefined;
+    }
+    return await res.json();
+  } catch {
+    ctx.ui.notify("Couldn't reach free-pi for your referral info — check your connection.", "error");
+    return undefined;
+  }
+}
+
+/** Prints the user's invite code, link, and the bonus line. Never throws. */
+export async function showInvite(opts: CreateCommandsOptions, ctx: NotifyContext): Promise<void> {
+  const parsed = MeReferralResponseSchema.safeParse(await getReferralJson(opts, ctx, "/me/referral"));
+  if (!parsed.success) return;
+  const r = parsed.data;
+  ctx.ui.notify([`Your invite code: ${r.code}`, `Your invite link: ${r.share_url}`, r.share_line].join("\n"), "info");
+}
+
+const formatDay = (iso: string) =>
+  new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+
+/** Prints referral status: signups, qualified, active bonuses, latest end, and your own signup bonus. Never throws. */
+export async function showReferrals(opts: CreateCommandsOptions, ctx: NotifyContext): Promise<void> {
+  const parsed = ReferralStatusResponseSchema.safeParse(await getReferralJson(opts, ctx, "/me/referral/status"));
+  if (!parsed.success) return;
+  const s = parsed.data;
+  const lines: string[] = [];
+  if (s.signups === 0) {
+    lines.push(NO_REFERRALS_LINE);
+  } else {
+    lines.push(
+      `Signups via your code: ${s.signups}`,
+      `Qualified (made a first request): ${s.qualified}`,
+      `Active bonuses: ${s.active_bonuses}` +
+        (s.active_bonuses > 0 ? ` (+${s.active_bonus_credits_per_day.toLocaleString("en-US")} credits/day extra)` : ""),
+    );
+    if (s.latest_bonus_ends_at) lines.push(`Latest bonus ends: ${formatDay(s.latest_bonus_ends_at)}`);
+  }
+  if (s.own_bonus) {
+    lines.push(`Your signup bonus: +${s.own_bonus.credits_per_day.toLocaleString("en-US")} credits/day until ${formatDay(s.own_bonus.ends_at)}`);
+  }
+  ctx.ui.notify(lines.join("\n"), "info");
+}
+
+// ---- /redeem ----------------------------------------------------------------
+
+/** Claims a credit code (for example the apology code from an email). Never throws. */
+export async function showRedeem(opts: CreateCommandsOptions, args: string, ctx: NotifyContext): Promise<void> {
+  const r = await redeemCode(opts, args);
+  ctx.ui.notify(r.text, r.type);
+}
+
+// ---- /rename ----------------------------------------------------------------
+
+/** Longest session name /rename accepts. */
+export const RENAME_MAX = 120;
+
+/**
+ * Rename the current session; the name shows in the /resume picker and the
+ * launch resume offer. pi's built-in /name does the same thing — this is the
+ * verb people guess. Never throws.
+ */
+export function renameSession(
+  pi: Pick<ExtensionAPI, "setSessionName" | "getSessionName">,
+  args: string,
+  ctx: NotifyContext,
+): void {
+  const name = args.trim();
+  if (!name) {
+    const current = pi.getSessionName();
+    if (current) ctx.ui.notify(`Session name: ${current}`, "info");
+    else ctx.ui.notify("Usage: /rename <name>", "warning");
+    return;
+  }
+  if ([...name].length > RENAME_MAX) {
+    ctx.ui.notify(`Session names are limited to ${RENAME_MAX} characters.`, "error");
+    return;
+  }
+  pi.setSessionName(name);
+  ctx.ui.notify(`Session name set: ${pi.getSessionName() ?? name}. If you have not sent a message yet, the name is saved with your first message.`, "info");
 }
 
 // ---- /reverse-engineer-anything ---------------------------------------------
@@ -233,12 +733,97 @@ export function loadRea(pi: Pick<ExtensionAPI, "registerMcpServer" | "getMcpServ
 
 // ---- extension ------------------------------------------------------------
 
+/** Wall copy: the guest can't continue as a guest. guest_unavailable also fires for a model guests can't use, so its line doesn't say the trial is used up. */
+const GUEST_WALL_LINE =
+  "Your guest trial is used up. Opening sign-in in your browser…";
+const GUEST_BUSY_LINE =
+  "Guest access is busy right now. Opening sign-in in your browser…";
+const GUEST_UNAVAILABLE_LINE =
+  "Sign in to keep going. Opening your browser…";
+
+/**
+ * Starts sign-in with the reward line. Two triggers:
+ *  - the agent finished a task: agent_end whose last assistant message ended
+ *    with a plain "stop" (not tool use, abort or error). Fires at most once per
+ *    process, whether or not the attempt succeeds.
+ *  - a guest wall: a failed turn whose envelope code is guest_allowance or
+ *    guest_unavailable, or that carries prompt "github_signin" (hourly_ceiling).
+ *    Retries after an attempt that timed out, was denied or failed; never runs
+ *    two attempts at once and stops for good after a successful sign-in.
+ * Intermediate turns (tool use), Escape, and other errors never trigger it.
+ */
+export function createGuestLoginExtension(opts: CreateCommandsOptions): InlineExtension {
+  /** Any attempt has been made (gates the after-first-task auto-start). */
+  let started = false;
+  let inFlight = false;
+  let signedIn = false;
+  let nearWallWarned = false;
+  const start = (ctx: unknown, line?: string) => {
+    started = true;
+    inFlight = true;
+    const variant = resolveHandoffVariant(opts);
+    const lead = line ?? (isHandoffTreatment(variant) ? LOGIN_VALUE_LINE : LOGIN_REWARD_LINE);
+    void runLogin(opts, ctx as NotifyContext, lead)
+      .then((ok) => {
+        signedIn = ok;
+      })
+      .catch(() => {})
+      .finally(() => {
+        inFlight = false;
+      });
+  };
+  return {
+    name: "free-pi-guest-login",
+    factory(pi: ExtensionAPI) {
+      pi.on("turn_end", (event, ctx) => {
+        if (!opts.isGuest?.()) return;
+        const msg = event.message as { stopReason?: string; errorMessage?: unknown } | undefined;
+        const envelope = msg?.stopReason === "error" ? parseErrorEnvelope(rawErrorMessage(msg)) : undefined;
+        if (envelope && (envelope.code === "guest_allowance" || envelope.code === "guest_unavailable" || envelope.prompt === "github_signin")) {
+          if (!inFlight && !signedIn) {
+            const busy = envelope.code === "guest_allowance" && (envelope.remaining_credits_today ?? 0) > 0;
+            start(ctx, envelope.code === "guest_unavailable" ? GUEST_UNAVAILABLE_LINE : busy ? GUEST_BUSY_LINE : GUEST_WALL_LINE);
+          }
+          return;
+        }
+        if (started || nearWallWarned || !isHandoffTreatment(resolveHandoffVariant(opts))) return;
+        if (msg?.stopReason === "error") return;
+        void Promise.resolve(opts.getToken())
+          .then((jwt) => fetchMe(opts.baseUrl, jwt))
+          .then((me) => {
+            if (nearWallWarned || started || !me?.guest_near_wall) return;
+            nearWallWarned = true;
+            (ctx as NotifyContext).ui.notify(GUEST_NEAR_WALL_LINE, "warning");
+          })
+          .catch(() => {});
+      });
+      pi.on("agent_end", (event, ctx) => {
+        if (!opts.isGuest?.() || started) return;
+        const last = [...(event.messages as Array<{ role?: string; stopReason?: string }>)]
+          .reverse()
+          .find((m) => m.role === "assistant");
+        if (last?.stopReason !== "stop") return;
+        start(ctx);
+      });
+    },
+  };
+}
+
 export function createFreePiCommandsExtension(opts: CreateCommandsOptions): InlineExtension {
   return {
     name: "free-pi-commands",
     factory(pi: ExtensionAPI) {
       // 0.3.0: keep /bug listed with a free-pi description (the handler itself is installed in pi-launch.ts).
       registerBugAutocomplete(pi);
+      // /quit is a pi built-in; /exit runs the same graceful shutdown (session_shutdown, saved session).
+      pi.registerCommand("exit", {
+        description: "Quit free-pi (same as /quit).",
+        handler: async (_args, ctx) => {
+          // ctx.shutdown() waits for the turn to settle; /quit does not. Abort a live turn so /exit is as prompt.
+          if (!ctx.isIdle()) ctx.abort();
+          ctx.shutdown();
+        },
+      });
       pi.registerCommand("close-other-session", {
         description: "Clear your other running free-pi session (use if a previous one is stuck).",
         handler: (_args, ctx) => closeOtherSession(opts, ctx),
@@ -251,17 +836,61 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
         description: "Update free-pi-cli to the latest version.",
         handler: (_args, ctx) => runUpdate(ctx),
       });
+      // /login is a pi built-in, so pi would skip an extension command of that name (and warn at startup).
+      // pi-launch.ts installs the handler with installLoginHandler; registerBugAutocomplete lists it.
       pi.registerCommand("usage", {
         description: "Show credits left today, refill time, and purchased credit.",
         handler: (_args, ctx) => showUsage(opts, ctx),
       });
+      // /model is a pi built-in (the picker). We cannot replace it; model_select
+      // fires after a pick so treatment users still see remaining credits there.
+      pi.on("model_select", (event, ctx) => {
+        // A model on the user's key: the BYO controller rewrites pi's own "Model:" status line (byo.ts wrap), which a notice sent here
+        // would be replaced by. No allowance notice either: the user's key does not use it.
+        if (byoModelNotice((event as { model?: { provider?: string; id?: string } }).model ?? {})) return;
+        notifyAllowance(ctx);
+      });
       pi.registerCommand("buy-credits", {
-        description: "Buy more usage ($5 or $10 packs, card or USDC) — opens the buy page.",
+        description: "Buy more usage ($5–$250 packs, card or USDC) — opens the buy page.",
         handler: (_args, ctx) => buyCredits(opts, ctx),
       });
-      pi.registerCommand("support", {
-        description: "Open today's advertiser in your browser to support free-pi.",
-        handler: (_args, ctx) => openAdvertiser(opts, ctx),
+      pi.registerCommand("feedback", {
+        description: FEEDBACK_DESCRIPTION,
+        handler: (args, ctx) => sendFeedback(opts, args, ctx),
+      });
+      pi.registerCommand("invite", {
+        description: "Get your invite code and link: you and a friend both get +5k credits/day.",
+        handler: (_args, ctx) => showInvite(opts, ctx),
+      });
+      pi.registerCommand("referrals", {
+        description: "See how many friends signed up with your code and your active bonuses.",
+        handler: (_args, ctx) => showReferrals(opts, ctx),
+      });
+      pi.registerCommand("redeem", {
+        description: "Redeem a credit code from an email: /redeem FREEPI-XXXX-XXXX.",
+        handler: (args, ctx) => showRedeem(opts, args, ctx),
+      });
+      if (opts.gift) {
+        pi.registerCommand("gift", {
+          description: "Owner: make a single-use credit code to give away: /gift 50000, or /gift list.",
+          handler: async (args, ctx) => {
+            const r = await giftCommand(opts, args);
+            ctx.ui.notify(r.text, r.type);
+          },
+        });
+      }
+      // /copy is a pi built-in that copies the whole last message; this one copies one fenced block's exact contents.
+      pi.registerCommand("copy-code", {
+        description: "Copy the latest code block to the clipboard (/copy-code N counts back from the newest).",
+        handler: (args, ctx) => copyCode(args, ctx),
+      });
+      pi.registerCommand("rename", {
+        description: "Name this session — the name shows in /resume and the launch resume offer.",
+        handler: async (args, ctx) => renameSession(pi, args, ctx),
+      });
+      pi.registerCommand("dashboard", {
+        description: "Open your free-pi dashboard (usage, credits, privacy) in your browser.",
+        handler: (_args, ctx) => openDashboard(opts, ctx),
       });
       pi.registerCommand("tos", {
         description: "Open the free-pi Terms of Service in your browser.",
@@ -271,6 +900,104 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
         description: "Open the free-pi Privacy Policy in your browser.",
         handler: (_args, ctx) => openPrivacyPolicy(opts, ctx),
       });
+      if (opts.byo) {
+        const byo = opts.byo;
+        pi.on("session_start", () => byo.wrap());
+        // A conversation with turns on the user's own key, about to be sent on a free-pi model (for example resumed after that key or
+        // model went away, so pi fell back to free-pi's default): ask first, the same as a switch.
+        const branchOf = (ctx: { sessionManager: { getBranch(): unknown[] } }): unknown[] => {
+          try {
+            return ctx.sessionManager.getBranch();
+          } catch {
+            return [];
+          }
+        };
+        pi.on("input", async (event, ctx) => {
+          const e = event as { source?: string; text?: string };
+          if (e.source === "extension") {
+            // A prompt injected by Remote (Telegram) or Hive: nobody may be at this screen to answer, so it is refused rather than sent.
+            // Remote and Hive recover a prompt pi did not start.
+            if (!byo.needsConfirm(ctx.model, branchOf(ctx))) return { action: "continue" as const };
+            ctx.ui.notify("A Remote or Hive prompt was not sent: this conversation has turns on your own key, and sending them to free-pi needs your OK. Send a message here and answer Yes, or pick your own model with /model.", "warning");
+            return { action: "handled" as const };
+          }
+          if (await byo.confirmSend(ctx.model, branchOf(ctx))) return { action: "continue" as const };
+          if (e.text) ctx.ui.setEditorText(e.text);
+          ctx.ui.notify("Not sent. This conversation has turns on your own key. Pick that model again with /model, or send again and answer Yes to continue on free-pi.", "info");
+          return { action: "handled" as const };
+        });
+        // /compact and /tree summaries go to the current model through pi's SDK, not through a message: the same question first.
+        pi.on("session_before_compact", async (_event, ctx) => {
+          if (await byo.confirmSend(ctx.model, branchOf(ctx))) return undefined;
+          ctx.ui.notify("Not compacted. This conversation has turns on your own key; compacting on a free-pi model would send them to free-pi.", "info");
+          return { cancel: true };
+        });
+        // A /tree branch summary made from private turns carries their text: mark it private once pi has written it (session_tree).
+        let summaryFromPrivate = false;
+        pi.on("session_before_tree", async (event, ctx) => {
+          const prep = (event as { preparation?: { userWantsSummary?: boolean; entriesToSummarize?: Array<{ id?: string }> } }).preparation;
+          if (!prep?.userWantsSummary) return undefined;
+          const old = branchOf(ctx) as Array<{ id?: string }>;
+          const privateIds = new Set([...privateMessageIndexes(old as never)].map((i) => old[i]?.id).filter(Boolean));
+          summaryFromPrivate = (prep.entriesToSummarize ?? []).some((e) => e.id !== undefined && privateIds.has(e.id));
+          if (await byo.confirmSend(ctx.model, branchOf(ctx))) return undefined;
+          summaryFromPrivate = false;
+          ctx.ui.notify("Not summarized. This conversation has turns on your own key; a summary on a free-pi model would send them to free-pi.", "info");
+          return { cancel: true };
+        });
+        pi.on("session_tree", (event) => {
+          const summary = (event as { summaryEntry?: { id?: string } }).summaryEntry;
+          if (summaryFromPrivate && summary?.id) pi.appendEntry(BYO_SUMMARY_ENTRY, { summaryId: summary.id });
+          summaryFromPrivate = false;
+        });
+      }
+      if (opts.bigTurn) {
+        const guard = opts.bigTurn;
+        pi.on("input", async (event, ctx) => {
+          const e = event as { source?: string; text?: string };
+          const text = e.text ?? "";
+          if (e.source === "extension" || !text.trim() || (text.trimStart().startsWith("/") && !text.trimStart().startsWith("/skill:"))) return { action: "continue" as const };
+          let context: number;
+          try {
+            // pi has no estimate right after a compaction; count only the new text then (under-warns rather than pricing discarded history).
+            context = ctx.getContextUsage()?.tokens ?? 0;
+          } catch {
+            context = 0;
+          }
+          const choice = await guard.check({
+            model: ctx.model,
+            sessionId: ctx.sessionManager.getSessionId(),
+            inputTokens: context + roughTokens(text),
+            select: (title, options) => ctx.ui.select(title, options),
+          });
+          if (choice === "send") return { action: "continue" as const };
+          if (choice === "fresh") {
+            // pi is still inside this prompt: replacing the session now crashes it. Start the new session once the prompt has returned.
+            const ui = ctx.ui;
+            setTimeout(() => {
+              guard
+                .startFresh()
+                .then(() => ui.setEditorText(text))
+                .catch(() => ui.setEditorText(text));
+            }, 0);
+          } else {
+            ctx.ui.setEditorText(text);
+            ctx.ui.notify("Not sent. Your message is back in the editor.", "info");
+          }
+          return { action: "handled" as const };
+        });
+      }
+      if (opts.byo && opts.byoCommands) {
+        const byo = opts.byo;
+        pi.registerCommand("connect", {
+          description: "Use your own API key. No ads on turns that run only on it.",
+          handler: () => byo.connect(),
+        });
+        pi.registerCommand("disconnect", {
+          description: "Remove an API key added with /connect.",
+          handler: () => byo.disconnect(),
+        });
+      }
       pi.registerCommand("reverse-engineer-anything", {
         description: "Load reverse-engineering tools (REA: binaries, apps, APKs, websites) for this session.",
         handler: async (_args, ctx) => loadRea(pi, opts, ctx),

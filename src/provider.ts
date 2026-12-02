@@ -4,9 +4,39 @@
 // published package's real ProviderConfig/ProviderModelConfig
 // (@earendil-works/pi-coding-agent@1.2.0, dist/core/extensions/types.d.ts).
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
+import { AD_CONTEXT_HEADER, AD_CONTEXT_OPT_OUT } from "@freepi/shared";
 import { CLI_VERSION } from "./version";
+import { MAX_OUTPUT_TOKENS } from "./output-limit";
 
 export const PROVIDER_NAME = "free-pi";
+/** Second provider for the Defense models; pi badges each picker row with its provider name.
+ * Picker order comes from pickerScopeFor (pi-launch.ts), not from this name. */
+export const DEFENSE_PROVIDER_NAME = "free-pi-defense";
+/**
+ * Context window reported to pi, which compacts above window - reserve (default 16,384). The server refuses prompts over 500,000
+ * estimated tokens (JSON chars / 4, spend rule prompt-size-cap) and its refusal does not trigger pi auto-compaction, so each window
+ * keeps a margin of about 16% under the server cap (420k for 500k models, 185k/195k for the 217k/231k caps). A model not listed here gets 262,144, the smallest
+ * upstream window seeded in the catalog (union-alpha, Ling, Darkbloom), because its real window is unknown.
+ */
+export const CONTEXT_WINDOW = 420_000;
+const UNKNOWN_MODEL_WINDOW = 262_144;
+/**
+ * Known windows. 420k (under the server 500k cap): models whose upstream window is 1M or more (OpenRouter, 2026-11-23) and the Fusion pickers (DeepSeek Pro plans,
+ * Flash builds; both routed models must share one window or compact100's single reserve is wrong). Smaller: upstream windows (catalog
+ * migrations 0201, 0035) and the server's per-model prompt caps (MODEL_PROMPT_TOKENS_MAX in spend-rules.ts).
+ */
+const CONTEXT_WINDOWS: Record<string, number> = {
+  "particle": 420_000, "deepseek-v4-flash": 420_000, "deepseek-v4-pro": 420_000, "glm-5.3-flash": 420_000, "hy4-flash": 420_000,
+  "ling-3.1-flash": 420_000, "solar-mini-4": 420_000, "fusion": 420_000, "🧨 fusion": 420_000,
+  "ling-3.0-tiny": 262_144, "ling-3.0-flash": 262_144, "qwen3.5-35b-darkbloom": 262_144, "gpt-oss-20b": 131_072,
+  "qwen3.7-flash": 185_000, "gpt-6.2-astra": 195_000,
+  // Real windows unverified; pinned low until confirmed.
+  "deepseek-v4.1-flash-1017-ultrafast": 200_000, "deepseek-v4.1-flash-600tps": 200_000, "abliterated-large-v2": 200_000,
+};
+export const contextWindowFor = (modelId: string): number => {
+  const id = modelId.slice(modelId.lastIndexOf("/") + 1); // MODEL_ID is "deepseek/deepseek-v4-flash"
+  return CONTEXT_WINDOWS[id] ?? (id.startsWith("deepseek-v4.1-flash") || id.startsWith("deepseek-v4-flash") ? CONTEXT_WINDOW : UNKNOWN_MODEL_WINDOW);
+};
 export const MODEL_ID = "deepseek/deepseek-v4-flash";
 
 // Built-in tool names we enable (pi-coding-agent 1.2.0, docs/settings.md lists
@@ -35,7 +65,7 @@ export function completionsBaseUrl(baseUrl: string): string {
 }
 
 /**
- * #28 R19 (client half, KTD-3): `sessionId` is the pi logical session id
+ * Client half: `sessionId` is the pi logical session id
  * selected once at launch by pi-launch.ts. Threaded through as a static header
  * (ProviderConfig.headers, confirmed on the installed SDK's ProviderConfig
  * type) rather than a JWT claim: the JWT is a 90-day credential shared
@@ -49,35 +79,71 @@ export function completionsBaseUrl(baseUrl: string): string {
 export interface CatalogModel {
   id: string;
   name: string;
+  /** Server picker group; only 'defense' is special today. */
+  section?: string;
+  /** Credit tiers (server flag): 'premium' models need premium credits. Absent = flag off or an older server. */
+  tier?: "regular" | "premium";
+  /** Picker fields (additive, absent on an older server): shown name, access label, multiplier text. */
+  display_name?: string;
+  access?: "free_unlimited" | "free" | "premium_only";
+  usage_x?: string | null;
+  /** Premium rows: billed whole credits per million input / output tokens (big-turn warning). */
+  input_credits_per_mtok?: number;
+  output_credits_per_mtok?: number;
+}
+
+export function splitCatalogModels(models: CatalogModel[]): { main: CatalogModel[]; defense: CatalogModel[] } {
+  return {
+    main: models.filter((m) => m.section !== "defense"),
+    defense: models.filter((m) => m.section === "defense"),
+  };
+}
+
+/** x-ad-context: none on completions when ad context is off (FREEPI_NO_GRAVITY_PIXEL=1 or no current consent), so the server keeps no copy. */
+export function adOptOutHeaders(adContext: unknown): Record<string, string> {
+  return adContext ? {} : { [AD_CONTEXT_HEADER]: AD_CONTEXT_OPT_OUT };
+}
+
+/** Headers for web_search: ask for a sponsored line only when ad context is on (same gate as completions); otherwise opt out. */
+export function webSearchAdHeaders(adContext: unknown): Record<string, string> {
+  // x-sponsored-link: this client accepts the server's click-counting link (api.freepi.ai/r/s/...) as well as Gravity's own.
+  return adContext ? { "x-sponsored-ok": "1", "x-sponsored-link": "1" } : adOptOutHeaders(adContext);
 }
 
 export function buildProviderConfig(
   baseUrl: string,
   jwt: string,
   sessionId: string,
-  // #140: the catalog of selectable models (id = request model the server
+  // The catalog of selectable models (id = request model the server
   // resolves against model_catalog; name = picker label). The server forces the
   // real upstream per request, so these are display/routing ids, not upstream
   // model names.
   models: CatalogModel[],
+  name: string = PROVIDER_NAME,
+  /** Subagent sessions add x-freepi-subagent: 1 here. */
+  extraHeaders: Record<string, string> = {},
 ): ProviderConfig {
   return {
-    name: "free-pi",
+    name,
     baseUrl: completionsBaseUrl(baseUrl),
     apiKey: jwt,
     api: "openai-completions",
-    // #37: x-client-version rides alongside x-session-id on every completion
-    // so the server's forced-update gate (apps/server/src/routes/completions.ts)
+    // The x-client-version header rides alongside x-session-id on every completion
+    // so the server's forced-update gate
     // can enforce minCliVersion.
-    headers: { "x-session-id": sessionId, "x-client-version": CLI_VERSION },
+    headers: { "x-session-id": sessionId, "x-client-version": CLI_VERSION, ...extraHeaders },
     models: models.map((m) => ({
       id: m.id,
       name: m.name,
-      reasoning: false,
+      // true so pi's thinking-level control works (shift+tab); the level starts at medium (buildSettingsManager).
+      reasoning: true,
+      // pi switches the system prompt to the `developer` role for reasoning models; keep `system`,
+      // which the server's prompt-cache breakpoint and the upstream models expect.
+      compat: { supportsDeveloperRole: false },
       input: ["text"] as const,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 1_048_576,
-      maxTokens: 8192,
+      contextWindow: contextWindowFor(m.id),
+      maxTokens: MAX_OUTPUT_TOKENS,
     })),
   };
 }

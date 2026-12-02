@@ -1,9 +1,9 @@
-// U3: proves the KTD7 handoff — createBannerRenderer's onBannerAd option
+// U3: proves the click-URL handoff — createBannerRenderer's onBannerAd option
 // mirrors the currently-shown banner's click URL out to free-pi-cli's
-// /support command, and clears it (undefined) whenever no ad is shown.
+// caller, and clears it (undefined) whenever no ad is shown.
 import { describe, expect, test } from "bun:test";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { loadConfig } from "@freepi/shared";
+import { loadConfig } from "./config";
 import { createBannerRenderer } from "./banner";
 import type { AdsDeps } from "./api";
 
@@ -27,7 +27,7 @@ function adResponse(clickUrl: string) {
 const deps: AdsDeps = { baseUrl: "https://api.test", getToken: () => "jwt", sessionId: "s1" };
 const config = loadConfig({});
 
-describe("createBannerRenderer onBannerAd (KTD7)", () => {
+describe("createBannerRenderer onBannerAd", () => {
   test("successful fetch → onBannerAd called with the ad's click_url", async () => {
     const calls: Array<string | undefined> = [];
     const fetchImpl = (async () => adResponse("https://api.freepi.ai/c/tok-1")) as unknown as typeof fetch;

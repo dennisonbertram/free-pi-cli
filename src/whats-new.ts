@@ -11,7 +11,7 @@ import { highlightsFor } from "./changelog";
 
 /**
  * Returns the what's-new banner to print, or undefined when nothing should
- * show. Rules (KTD4):
+ * show. Rules:
  *   - first run (no marker) → seed the marker, show nothing (a new user gets
  *     the onboarding intro, not a "what's new");
  *   - marker older than cliVersion (an update) with recorded highlights → show

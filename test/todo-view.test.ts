@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { resultLines, truncate, widgetLines, type Todo } from "../src/todo-view";
 
 const sample = (): Todo[] => [
@@ -28,8 +29,8 @@ describe("widgetLines", () => {
 
   test("long text is truncated with an ellipsis to the width", () => {
     const lines = widgetLines([{ id: 1, text: "x".repeat(80), done: false }], 30);
-    expect(lines[1]!.length).toBe(30);
-    expect(lines[1]!.endsWith("…")).toBe(true);
+    expect(visibleWidth(lines[1]!)).toBe(30);
+    expect(stripAnsi(lines[1]!).endsWith("…")).toBe(true);
   });
 
   test("all done: compact when it fits, header plus 'All done' when tall", () => {
@@ -53,8 +54,22 @@ describe("widgetLines", () => {
 describe("truncate", () => {
   test("keeps short text, cuts long text", () => {
     expect(truncate("abc", 5)).toBe("abc");
-    expect(truncate("abcdef", 4)).toBe("abc…");
+    expect(stripAnsi(truncate("abcdef", 4))).toBe("abc…");
     expect(truncate("abc", 0)).toBe("");
+  });
+});
+
+// truncateToWidth may wrap the ellipsis in zero-width reset sequences.
+const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+
+describe("widgetLines display width", () => {
+  test("CJK and long items stay within the width at any size", () => {
+    const text = "Edit util.py 修复求和函数中的错误 and add tests for mean, spread and total";
+    const todos: Todo[] = [1, 2, 3, 4, 5].map((id) => ({ id, text, done: id === 1 }));
+    for (const width of [60, 40, 10, 3]) {
+      for (const line of widgetLines(todos, width)) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+      for (const line of widgetLines(todos.slice(1, 2), width)) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+    }
   });
 });
 
@@ -73,6 +88,20 @@ describe("resultLines", () => {
       "● todo 2/4  + Re-run tests",
       "  next: Fix off-by-one in expiresAt",
     ]);
+  });
+  test("every rendered line fits the width for ASCII, CJK, ANSI-styled text and tiny widths", () => {
+    const styled = { bold: (x: string) => `\x1b[1m${x}\x1b[22m`, dim: (x: string) => `\x1b[2m${x}\x1b[22m`, accent: (x: string) => `\x1b[36m${x}\x1b[39m`, error: (x: string) => x };
+    for (const text of ["x".repeat(300), "修复求和函数中的错误并添加测试".repeat(10), "mixed 修复 text ".repeat(20)]) {
+      const todos: Todo[] = [{ id: 1, text, done: false }, { id: 2, text, done: false }];
+      for (const style of [undefined, styled]) {
+        for (const width of [60, 40, 10, 3, 1]) {
+          for (const action of ["add", "toggle"] as const) {
+            const lines = resultLines({ action, ...base(todos), item: todos[1]! }, style, width);
+            for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+          }
+        }
+      }
+    }
   });
   test("add of the only open item does not repeat it as next", () => {
     const todos: Todo[] = [{ id: 1, text: "one", done: false }];

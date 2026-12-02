@@ -1,13 +1,62 @@
-import { checkToken, pollForToken, startDeviceFlow, submitConsent, submitUserConsent, UnauthorizedError } from "./auth-flow";
+import {
+  fetchMe,
+  type MeSnapshot,
+  GuestUnavailableError,
+  LoginDeniedError,
+  LoginTimeoutError,
+  startGuestSession,
+  submitUserConsent,
+  UnauthorizedError,
+} from "./auth-flow";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { clearJwt, loadJwt, saveJwt } from "./credentials";
-import { CONSENT_VERSION, REPROMPT_CONSENT_TEXT } from "./consent";
-import { showIntro } from "./onboarding";
+import { getAttributionPath, loadAttribution, mergeAttribution, saveAttribution } from "./attribution";
+import { parseAttributionFlags, parseImportFlag, parseRedeemFlag } from "./cli-args";
+import { redeemCode } from "./redeem-tool";
+import type { ImportSource } from "./import-sessions";
+import { findLatestSession, getSessionDir } from "./pi-launch";
+import {
+  isRecentSession,
+  parseResumeFlags,
+  promptResumeInteractive,
+  readOneKeypress,
+  recentHoursFromEnv,
+  RESUME_ON_LAUNCH_EXPERIMENT,
+  type RecentSession,
+} from "./resume-on-launch";
+import { CredentialsChangedError, loadCredentials, normalizeOrigin, saveJwt, type StoredCredentials } from "./credentials";
+import { DEFAULT_BASE_URL } from "./env";
+import { redactSecrets } from "./import-sessions";
+import { sourceAskedPath } from "./source-question";
+import { CONSENT_VERSION, hasCurrentConsentReceipt, REPROMPT_CONSENT_TEXT, saveConsentReceipt } from "./consent";
+import { emphasize, runLoginAuto, signedInLine, GUEST_REFUSAL_LINE, LOGIN_DENIED_LINE, LOGIN_REWARD_LINE, LOGIN_TIMEOUT_LINE } from "./login-ux";
+import { formatGuestBonusBox, isHandoffTreatment, LOGIN_VALUE_LINE } from "./guest-handoff";
+import { clearPendingLogin, FINISH_SIGNIN_LINE, loadPendingLogin } from "./pending-login";
+import { FIRST_TASK_EXPERIMENT, introSkipped, showFirstTaskHint, showIntro } from "./onboarding";
+import {
+  formatStarterMenu,
+  getStarterMarkerPath,
+  parseStarterKey,
+  starterChoices,
+  starterShownBefore,
+  STARTER_EXPERIMENT,
+} from "./starter";
 import type { LaunchOptions } from "./pi-launch";
 import type { SelfUpdateOutcome } from "./self-update";
 import type { ClientVersionCheck } from "./update-check";
+import { blockUpdateMessage, type InstallMethod } from "./update-message";
 import { CLI_VERSION } from "./version";
 import { maybeWhatsNew } from "./whats-new";
+import {
+  fetchRefillStats,
+  refillStatsFromMe,
+  formatCreditsBackNudge,
+  formatExitRefillCard,
+  reportRefillCardShown,
+  sessionFromStats,
+  type RefillCardSession,
+} from "./refill-card";
+import { allowanceLine, updateAllowanceCache } from "./allowance-counter";
 
 export interface RunDeps {
   baseUrl: string;
@@ -15,93 +64,440 @@ export interface RunDeps {
   credentialsPath: string;
   /** Shows the consent screen, returns true on accept. */
   promptConsent: (text?: string) => Promise<boolean>;
-  /** Best-effort browser open; must never throw or block. */
-  openBrowser: (url: string) => void;
+  /** Best-effort browser open; must never throw. May return (or resolve) false when the open failed. */
+  openBrowser: (url: string) => unknown;
   sleep: (ms: number) => Promise<void>;
   launchPi: (opts: LaunchOptions) => Promise<string | void>;
   log: (message: string) => void;
   /**
-   * Startup update check (#37 R5). Injectable so tests can stub it, mirroring
+   * Startup update check. Injectable so tests can stub it, mirroring
    * `launchPi`. Called only after the consent gate below has resolved — see
    * `run()`'s comment for why the ordering matters.
    */
-  checkClientVersion: (baseUrl: string, cliVersion: string) => Promise<ClientVersionCheck>;
+  checkClientVersion: (baseUrl: string, cliVersion: string, jwt?: string | null) => Promise<ClientVersionCheck>;
   /**
-   * #37 U1: in-place self-update, tried when checkClientVersion reports
+   * Resume-on-launch seams. Defaults use the real pi session store and a
+   * one-keypress TTY prompt. Tests inject these so they never touch a TTY.
+   */
+  findLatestSession?: (cwd: string, agentDir: string) => Promise<RecentSession | undefined>;
+  promptResume?: (session: RecentSession) => Promise<boolean | "aborted">;
+  reportResumeExposure?: (event: "offer_shown" | "offer_accepted") => void;
+  /** Returning-guest startup prompt. Test seam; default reads one key (Enter = sign in, Esc = stay a guest). */
+  promptGuestSignin?: () => Promise<"signin" | "guest" | "aborted">;
+  /** retain.first_task: called once when the first-run hint is shown. Test seam; default pings /telemetry/experiment. */
+  reportFirstTaskExposure?: () => void;
+  /** first_session_starter: one-key read and event report. Test seams; defaults read raw stdin and ping /telemetry/experiment. */
+  askStarterKey?: () => Promise<string>;
+  reportStarterEvent?: (event: "starter_shown" | "starter_picked") => void;
+  stdinIsTTY?: boolean;
+  /** Environment and platform used to decide whether a browser sign-in is possible. Default: the process's. */
+  env?: Record<string, string | undefined>;
+  platform?: NodeJS.Platform;
+  now?: () => Date;
+  /**
+   * In-place self-update, tried when checkClientVersion reports
    * "notice" or "block". Injectable (like checkClientVersion) so every gate
    * is unit-tested with zero real npm calls — see self-update.ts.
    */
   maybeSelfUpdate: (action: "notice" | "block", latest: string | undefined) => Promise<SelfUpdateOutcome>;
   /**
-   * Required-update relaunch (see relaunch.ts): re-runs the CLI as the latest
-   * npm version. Resolves to the child's exit code, or undefined when it did
-   * not (or could not) relaunch. Optional; absent = today's manual message.
+   * Required-update relaunch (see relaunch.ts): re-runs the CLI as the exact
+   * npm version the server reported. Resolves to the child's exit code, or
+   * undefined when it did not (or could not) relaunch. Optional; absent = the
+   * manual message.
    */
-  relaunchLatest?: (latest: string | undefined) => Promise<number | undefined>;
+  relaunchLatest?: (latest: string | undefined, onSkip?: (message: string) => void) => Promise<number | undefined>;
+  /**
+   * How this copy of the CLI was launched ("npx" | "global" | "unknown"), which
+   * picks the update command in the manual block message. Absent = unknown.
+   */
+  installMethod?: () => InstallMethod;
   /**
    * Starts Gravity's pixel in the background and returns the context getter for
    * the ads extension. Called only once the user has accepted the current
    * consent version (which discloses it). Must not block; run() swallows throws.
    */
   startGravityPixel?: (jwt: string) => (() => string | undefined) | undefined;
+  /**
+   * `--import`: builds the first message from another agent's session in this folder (it asks the
+   * user to confirm and prints its own lines). Undefined = start normally. Absent in tests.
+   */
+  prepareImport?: (req: { source?: ImportSource; jwt: string; model?: string }) => Promise<string | undefined>;
+  /** One startup line offering /import; `latestFreePi` is free-pi's own newest session here. Absent in tests. */
+  importHint?: (latestFreePi: Date | undefined) => Promise<string | undefined>;
+  /** A random tip line for this launch, or undefined (see tips.ts). Absent in tests. */
+  startupTip?: (o: { importAvailable: boolean }) => string | undefined;
+  /** Whether a Claude Code or Codex session exists for this folder (lets the tip mention /import). */
+  hasImportableSession?: () => Promise<boolean>;
 }
 
-/** Runs the full device-flow login (device code -> consent -> poll), stores the JWT. */
-async function loginFlow(deps: RunDeps): Promise<string> {
-  const device = await startDeviceFlow(deps.baseUrl);
-  deps.log(`\nOpen ${device.verification_uri} and enter code: ${device.user_code}\n`);
-  deps.openBrowser(device.verification_uri);
+async function resolveAttribution(agentDir: string, argv: readonly string[]) {
+  const flags = parseAttributionFlags(argv);
+  if (flags.error) return { error: flags.error };
+  const fromFlags = { referral_code: flags.referralCode, signup_src: flags.signupSrc };
+  const stored = await loadAttribution(getAttributionPath(agentDir));
+  // First touch wins: what is already stored beats a newer flag or env value.
+  const merged = mergeAttribution(stored, fromFlags);
+  await saveAttribution(getAttributionPath(agentDir), merged);
+  return { attribution: merged };
+}
 
-  await submitConsent(deps.baseUrl, device.session_id, CONSENT_VERSION);
+export const GUEST_SIGNIN_PROMPT = `You're using free-pi as a guest. ${LOGIN_REWARD_LINE}\nPress Enter to sign in, or Esc to keep going as a guest.`;
 
-  const token = await pollForToken(deps.baseUrl, device.session_id, device.interval, deps.sleep);
-  await saveJwt(deps.credentialsPath, token);
+/** Enter = sign in, a bare Esc = stay a guest, Ctrl-C = abort. Anything else (arrow keys, letters) is ignored. */
+export function parseGuestSigninKey(raw: string): "signin" | "guest" | "aborted" | undefined {
+  if (raw === "\r" || raw === "\n") return "signin";
+  if (raw === "\x1b") return "guest";
+  if (raw === "\x03") return "aborted";
+  return undefined;
+}
+
+async function promptGuestSigninInteractive(): Promise<"signin" | "guest" | "aborted"> {
+  let prompt = `\n${GUEST_SIGNIN_PROMPT}\n`;
+  for (;;) {
+    const choice = parseGuestSigninKey(await readOneKeypress(prompt));
+    prompt = "";
+    if (choice) return choice;
+  }
+}
+
+export { parseSourceAnswer } from "./source-question";
+
+/**
+ * What a rejected stored token was, read from its (unverified) payload. Only a
+ * hint for choosing the sign-in prompt: any decode failure is "unknown".
+ */
+function storedTokenKind(jwt: string): "guest" | "github" | "unknown" {
+  try {
+    const claims = JSON.parse(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString("utf8")) as unknown;
+    if (typeof claims !== "object" || claims === null) return "unknown";
+    return (claims as { guest?: unknown }).guest === true ? "guest" : "github";
+  } catch {
+    return "unknown";
+  }
+}
+
+/** Runs the login (browser sign-in, or the device code as fallback), stores the JWT. */
+async function loginFlow(
+  deps: RunDeps,
+  argv: readonly string[],
+  priorJwt: string | null = null,
+  onlyIfMissing = true,
+  /** Expired credentials kept on disk during the sign-in; replaced only once the new token exists. */
+  replace?: StoredCredentials,
+): Promise<string> {
+  const resolved = await resolveAttribution(deps.agentDir, argv);
+  if ("error" in resolved && resolved.error) {
+    throw new Error(resolved.error);
+  }
+  // A timeout or cancel is thrown to the caller, which says one calm line (the in-TUI "/login" hint
+  // would be wrong here: the TUI does not exist yet).
+  const token = await runLoginAuto(
+    {
+      baseUrl: deps.baseUrl,
+      openBrowser: deps.openBrowser,
+      sleep: deps.sleep,
+      log: deps.log,
+      jwt: priorJwt,
+      credentialsPath: deps.credentialsPath,
+      boxed: true,
+    },
+    resolved.attribution ?? {},
+    { forceDevice: argv.includes("--device-login"), env: deps.env, platform: deps.platform },
+  );
+  // A re-sign-in after an expiry replaces the file only if it still holds the expired token; everything else keeps onlyIfMissing.
+  await saveJwt(deps.credentialsPath, token, replace ? { issuer: deps.baseUrl, replaceToken: replace.token } : { issuer: deps.baseUrl, onlyIfMissing });
+  // The "one step to finish signing in" marker retires on any successful sign-in — best-effort, and
+  // only after the credential is on disk, so a removal failure can never discard the new token.
+  await clearPendingLogin(deps.credentialsPath).catch(() => {});
+  const me = await fetchMe(deps.baseUrl, token).catch(() => null);
+  deps.log(signedInLine(me?.handle));
   return token;
 }
 
-/** Orchestrates first-run consent, login, token validation, and pi launch. Returns the process exit code. */
-function parseSessionArg(argv: readonly string[]): { session?: string; error?: string } {
-  const flagIndex = argv.indexOf("--session");
-  if (flagIndex === -1) return {};
+export const SIGNIN_UNFINISHED_LINE = "Sign-in didn't finish. Run npx -y free-pi-cli@latest again when you're ready.";
+export const SIGNIN_NEEDS_TERMINAL_LINE =
+  "Your free-pi sign-in has expired and this run can't prompt. Run free-pi interactively to sign in.";
 
-  const value = argv[flagIndex + 1];
-  if (!value || value.startsWith("--")) {
-    return { error: "Missing value for --session" };
-  }
+/** Pre-TUI end of a sign-in the user cancelled or let time out. */
+function loginEndLine(err: unknown): string {
+  return err instanceof LoginDeniedError ? LOGIN_DENIED_LINE : LOGIN_TIMEOUT_LINE;
+}
+export const SIGNIN_EXPIRED_LINE = `Your free-pi sign-in has expired. ${LOGIN_REWARD_LINE}`;
+export const DECLINED_CALM_LINE = "OK, free-pi won't start. Run it again if you change your mind.";
 
+function validateSessionId(value: string): string | undefined {
   try {
     // The public SDK entry point does not re-export assertValidSessionId in
     // 0.84.2, but SessionManager's public constructor invokes that exact SDK
     // validator. In-memory keeps this validation side-effect free.
     SessionManager.inMemory(process.cwd(), { id: value });
+    return undefined;
   } catch (err) {
-    return { error: `Invalid --session value: ${err instanceof Error ? err.message : String(err)}` };
+    return `Invalid --session value: ${err instanceof Error ? err.message : String(err)}`;
   }
+}
 
-  return { session: value };
+function reportResumeExposure(
+  deps: RunDeps,
+  jwt: string,
+  event: "offer_shown" | "offer_accepted",
+  experiment: string = RESUME_ON_LAUNCH_EXPERIMENT,
+): void {
+  if (experiment === RESUME_ON_LAUNCH_EXPERIMENT && deps.reportResumeExposure) {
+    deps.reportResumeExposure(event);
+    return;
+  }
+  if (experiment === FIRST_TASK_EXPERIMENT && deps.reportFirstTaskExposure) {
+    deps.reportFirstTaskExposure();
+    return;
+  }
+  void fetch(new URL("/telemetry/experiment", deps.baseUrl), {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${jwt}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ experiment, event }),
+    signal: AbortSignal.timeout(3_000),
+    redirect: "error",
+  }).catch(() => {});
+}
+
+function reportStarterEvent(deps: RunDeps, jwt: string, event: "starter_shown" | "starter_picked"): void {
+  void fetch(new URL("/telemetry/experiment", deps.baseUrl), {
+    method: "POST",
+    headers: { authorization: `Bearer ${jwt}`, "content-type": "application/json" },
+    body: JSON.stringify({ experiment: STARTER_EXPERIMENT, event }),
+    signal: AbortSignal.timeout(3_000),
+    redirect: "error",
+  }).catch(() => {});
+}
+
+async function defaultFindLatestSession(cwd: string, agentDir: string): Promise<RecentSession | undefined> {
+  return findLatestSession(cwd, getSessionDir(cwd, agentDir));
+}
+
+/**
+ * Acts on a non-"ok" version check: try the in-place self-update first, then
+ * fall back to the notice / hard-stop text. Returns an exit code when the run
+ * must end here, and `updateLatest` when only a banner is wanted.
+ */
+async function handleVersionAction(
+  deps: RunDeps,
+  versionCheck: ClientVersionCheck,
+): Promise<{ code?: number; updateLatest?: string }> {
+  const outcome = await deps.maybeSelfUpdate(versionCheck.action as "notice" | "block", versionCheck.latest);
+  if (outcome === "updated-exit") {
+    // The update is installed; run the user's command through the same
+    // hardened npx relaunch a required update uses (issue #1211) instead of
+    // exiting for a manual re-run. Only when that cannot run (no dep wired,
+    // or npm beside node missing/broken) do we fall back to telling them.
+    const relaunched = await deps.relaunchLatest?.(versionCheck.latest);
+    if (relaunched !== undefined) return { code: relaunched };
+    deps.log("re-run free-pi-cli to use the update");
+    // The update landed but the new CLI did not start, so the user's command
+    // never ran — this launch cannot report success (issue #1211).
+    return { code: 1 };
+  }
+  const manualMessage = () =>
+    blockUpdateMessage({
+      running: CLI_VERSION,
+      required: versionCheck.min,
+      latest: versionCheck.latest,
+      method: deps.installMethod?.() ?? "unknown",
+      autoUpdatedTo: (deps.env ?? process.env).FREEPI_AUTO_UPDATED,
+    });
+  if (outcome === "backed-off") {
+    // A self-update to this version already failed inside the 24 h backoff;
+    // spawning npx again on every launch just costs the wait (issue #1211).
+    deps.log(manualMessage());
+    return { code: 1 };
+  }
+  if (outcome === "blocked") {
+    // Auto-running npx is safe only with the hardening in relaunch.ts. This
+    // runs before pi's folder-trust prompt, so: the running node is spawned
+    // directly on npm's npx-cli.js (no launcher, no shell, no PATH lookup of
+    // node), from the home folder (not the project, whose .npmrc/local bins
+    // could hijack it), with npm_*/NODE_OPTIONS/NODE_PATH removed, PATH
+    // rebuilt without project or node_modules/.bin entries, and only for an
+    // exact semver version from the server. The original folder is passed
+    // back in FREEPI_RELAUNCH_CWD. If any of that cannot be satisfied we fall
+    // back to the manual message below.
+    let skipMessage: string | undefined;
+    const relaunched = await deps.relaunchLatest?.(versionCheck.latest, (m) => (skipMessage = m));
+    if (relaunched !== undefined) return { code: relaunched };
+    deps.log(skipMessage ?? manualMessage());
+    return { code: 1 };
+  }
+  // Carried into the session header as a boxed "Update Available" banner
+  // (header.ts) rather than a log line the TUI immediately scrolls past —
+  // this is free-pi's replacement for pi's own suppressed banner.
+  // "updated-continue": self-update already logged its own line; proceed.
+  return outcome === "notice" ? { updateLatest: versionCheck.latest } : {};
+}
+
+/** The one guest sign-in message, shown under the header on every guest start. */
+function guestTrialNote(variant: "control" | "treatment" | undefined): string {
+  return isHandoffTreatment(variant)
+    ? `\nYou're on a short guest trial — ads pay for it. ${LOGIN_VALUE_LINE}\n`
+    : "\nYou're on a short guest trial — ads pay for it. Sign in anytime (/login). GitHub recommended: accounts with GitHub history get the larger daily allowance.\n";
+}
+
+/** Orchestrates first-run consent, login, token validation, and pi launch. Returns the process exit code. */
+/** The `iss` claim of a JWT (not verified: it only decides which origin a legacy credential belongs to), as an origin. */
+function tokenIssuer(token: string): string | undefined {
+  try {
+    const payload = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")) as { iss?: unknown };
+    return typeof payload.iss === "string" ? normalizeOrigin(payload.iss) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Record the issuer on a legacy credential, only if the file still holds that same token without an issuer (a newer sign-in wins). */
+async function stampIssuer(credentialsPath: string, token: string, issuer: string): Promise<void> {
+  const current = await loadCredentials(credentialsPath);
+  if (!current || current.token !== token || current.issuer !== undefined) return;
+  await saveJwt(credentialsPath, token, { issuer, replaceToken: token }); // under the lock: never over a newer sign-in or a logout
 }
 
 export async function run(deps: RunDeps, argv: readonly string[] = process.argv): Promise<number> {
-  const sessionArg = parseSessionArg(argv);
-  if (sessionArg.error) {
-    deps.log(sessionArg.error);
+  const resumeFlags = parseResumeFlags(argv);
+  if (resumeFlags.sessionError) {
+    deps.log(resumeFlags.sessionError);
+    return 1;
+  }
+  if (resumeFlags.session) {
+    const invalid = validateSessionId(resumeFlags.session);
+    if (invalid) {
+      deps.log(invalid);
+      return 1;
+    }
+  }
+
+  const pending = await loadPendingLogin(deps.credentialsPath);
+  if (pending) deps.log(`\n${FINISH_SIGNIN_LINE}\n`);
+
+  let stored = await loadCredentials(deps.credentialsPath).catch((err) => {
+    const reason = err instanceof Error ? err.message : String(err);
+    deps.log(`Couldn't read ${deps.credentialsPath}: ${reason}. Resolve the file error and run free-pi again.`);
+    return undefined;
+  });
+  if (stored === undefined) return 1;
+  const startupOrigin = normalizeOrigin(deps.baseUrl);
+  // Every credential saved by 0.6.23 or earlier is {"token": ...} with no issuer. The token's own iss
+  // claim decides where it belongs: a foreign iss means the credential was minted by another server —
+  // the issuer check below then exits before any request, so the token is never sent to production or
+  // stamped as production. Only a token with no usable iss claim counts as the default production
+  // origin (#1205). Either way the credential is kept (#1726: clearing it would silently lose the
+  // real sign-in).
+  if (stored && stored.issuer === undefined) {
+    const legacy = stored;
+    const issuer = tokenIssuer(legacy.token) ?? (normalizeOrigin(DEFAULT_BASE_URL) ?? DEFAULT_BASE_URL);
+    stored = { token: legacy.token, issuer };
+    if (issuer === startupOrigin) {
+      await stampIssuer(deps.credentialsPath, legacy.token, issuer).catch(() => {
+        // not recorded on disk this time; it is used with this issuer anyway and stamped on a later start
+      });
+    }
+  }
+  let credentialIssuer = stored?.issuer;
+  if (credentialIssuer && credentialIssuer !== startupOrigin) {
+    deps.log(`The stored sign-in belongs to a different free-pi server (${credentialIssuer}). Restore that server URL or run free-pi-cli logout to clear the stored sign-in.`);
     return 1;
   }
 
-  let jwt = await loadJwt(deps.credentialsPath);
+  let jwt = stored?.token ?? null;
+  const hadJwt = Boolean(jwt);
+
+  // Version check FIRST, before consent, intro, or sign-in: a user on a
+  // too-old version must update (or be told to) before being asked anything.
+  // It is an anonymous GET /client-version (the stored JWT is attached only if
+  // one exists). Only a required update acts here; a mere "notice" is handled
+  // after sign-in as before.
+  let versionCheck = await deps.checkClientVersion(deps.baseUrl, CLI_VERSION, jwt);
+  /** Set when a newer version exists and self-update fell back to notifying. */
+  let updateLatest: string | undefined;
+  let versionHandled = false;
+  if (versionCheck.action === "block") {
+    const handled = await handleVersionAction(deps, versionCheck);
+    if (handled.code !== undefined) return handled.code;
+    updateLatest = handled.updateLatest;
+    versionHandled = true;
+  }
+
+  // One stored-token /me serves the consent check, the startup snapshot, the refill stats and the TUI's first meter
+  // render (#1912). It starts only after a required update has been handled: GET /me records return_bonus_card_shown
+  // once per user, so a run that exits on the update block must not have fetched it.
+  const prefetchJwt = jwt;
+  const prefetchMe = prefetchJwt
+    ? fetchMe(deps.baseUrl, prefetchJwt).then((m) => ({ m, at: Date.now() }), (error: unknown) => ({ error }))
+    : undefined;
+
+  const interactive = deps.stdinIsTTY ?? process.stdin.isTTY === true;
+  /** Startup sign-in offers never block a scripted run: no TTY, a prompt on the command line, or print mode. */
+  const canPrompt = interactive && !resumeFlags.hasPrompt && !argv.some((a) => a === "-p" || a === "--print");
+  /** What the rejected stored token was, when the server refused it. */
+  /** The rejected token itself; sent on sign-in only when it was a guest token (links the guest-to-GitHub bonus). */
+  let rejectedJwt: string | undefined;
+  let rejectedKind: "guest" | "github" | "unknown" = "unknown";
+  let startedGuestThisRun = false;
+  let signedInAfterExpiry = false;
+  let guestHandoffVariant: "control" | "treatment" | undefined;
+  // Startup results (guest trial line and bonus code, --redeem outcome, notices, hints) are queued and shown
+  // inside the TUI under the header, because the TUI clears the screen. Before an early exit they print as before.
+  const startupNotes: string[] = [];
+  const note = (text: string) => void startupNotes.push(text);
+  const flushNotes = () => {
+    for (const n of startupNotes.splice(0)) deps.log(n);
+  };
+  /** Set only on a first-run guest start when retain.first_task is on and this user is in treatment. */
+  let showFirstTask = false;
   /** True once the user has accepted CONSENT_VERSION (the one that discloses the Gravity pixel). */
   let consentCurrent = false;
+  /** The expired credentials, still on disk while the user signs in again. */
+  let expiredStored: StoredCredentials | undefined;
+  /** First run with no source yet: ask "How did you find free-pi?" after the first answer. */
+  let askSource = false;
+  /** A former signed-in user whose login expired: the consent screen is skipped before sign-in. */
+  let skipConsent = false;
+  /** The consent screen was shown and accepted in this run. */
+  let consentAccepted = false;
+  /** Every accepted consent screen leaves a local receipt; only that receipt lets an expired login skip the screen. */
+  const promptConsent = async (text?: string): Promise<boolean> => {
+    if (!(await deps.promptConsent(text))) return false;
+    await saveConsentReceipt(deps.agentDir).catch(() => {
+      // no receipt: the next expired login shows the screen again, which is the safe side
+    });
+    return true;
+  };
+  const askConsent = async (): Promise<number | undefined> => {
+    if (await promptConsent()) {
+      consentAccepted = true;
+      return undefined;
+    }
+    if (!interactive) return 1;
+    deps.log(DECLINED_CALM_LINE);
+    return 0;
+  };
 
   if (jwt) {
     try {
-      const serverConsent = await checkToken(deps.baseUrl, jwt);
+      const first = await prefetchMe!;
+      if ("error" in first) throw first.error;
+      // Same meaning as checkToken: undefined = no usable consent_version in the response.
+      const v = first.m?.consent_version;
+      const serverConsent = typeof v === "string" || v === null ? v : undefined;
       // Re-consent: undefined = old server that doesn't report it, so skip.
       // Declining asks again next startup (nothing is remembered locally).
       consentCurrent = serverConsent === CONSENT_VERSION;
       if (serverConsent !== undefined && serverConsent !== CONSENT_VERSION) {
-        if (!(await deps.promptConsent(REPROMPT_CONSENT_TEXT))) {
-          deps.log("Declined. free-pi needs you to accept the updated terms to continue; you will be asked again next time.");
-          return 1;
+        if (!(await promptConsent(REPROMPT_CONSENT_TEXT))) {
+          // A non-interactive run already got the "needs a terminal" text from the prompt and did not run: exit 1.
+          if (!interactive) return 1;
+          deps.log(DECLINED_CALM_LINE);
+          return 0;
         }
         consentCurrent = true;
         try {
@@ -114,8 +510,22 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       }
     } catch (err) {
       if (err instanceof UnauthorizedError) {
-        await clearJwt(deps.credentialsPath);
+        rejectedKind = storedTokenKind(jwt);
+        rejectedJwt = jwt;
+        // The expired credentials stay on disk until a new token (signed-in or guest) replaces them, so a declined
+        // consent, an abandoned retry or a failed guest start is still an expired login next time, not a first run.
+        // Only a former signed-in user skips the consent screen (a former guest's sign-in creates a new account), and only
+        // when this device holds a receipt for the current version: the sign-in records CONSENT_VERSION on a new account.
+        skipConsent = canPrompt && rejectedKind === "github" && (await hasCurrentConsentReceipt(deps.agentDir));
+        // Another terminal may have signed in or out since startup read the file: use what is there now.
+        const onDisk = await loadCredentials(deps.credentialsPath).catch(() => null);
+        if (onDisk && onDisk.token !== stored?.token) {
+          deps.log(new CredentialsChangedError().message);
+          return 1;
+        }
+        expiredStored = onDisk ?? undefined;
         jwt = null;
+        credentialIssuer = undefined;
       }
       // Non-401 errors (network blip, 5xx) are not our cue to re-login;
       // fall through and let pi surface the real problem on first use.
@@ -123,58 +533,206 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   }
 
   if (!jwt) {
-    const accepted = await deps.promptConsent();
-    if (!accepted) {
-      deps.log("Declined. Exiting without contacting the free-pi server.");
+    // A rejected sign-in is still on disk and this run cannot prompt (no TTY, a positional prompt, or
+    // --print): minting a guest over it would strand the account behind a guest identity. Tell the
+    // user to sign in interactively instead.
+    if (expiredStored && !canPrompt) {
+      deps.log(SIGNIN_NEEDS_TERMINAL_LINE);
       return 1;
     }
-    // #63: first-run onboarding — shown here (first-run only) above the
-    // device-login instructions the user must read, so it survives the pi TUI
-    // taking over the screen. Returning users (JWT on disk) skip this branch.
-    showIntro(deps.log);
-    jwt = await loginFlow(deps);
+    // An expired token is not a first run. A former signed-in user with a local receipt for the current version
+    // already accepted the terms here, so the screen is skipped (a stale account consent is re-asked after sign-in).
+    // A former signed-in user goes back to sign-in (never a fresh guest session); a former guest is offered it.
+    // If sign-in fails, or the run can't prompt, fall through to the guest start.
+    if (!skipConsent) {
+      const exit = await askConsent();
+      if (exit !== undefined) return exit;
+    }
+    if (expiredStored && canPrompt && rejectedKind !== "unknown") {
+      try {
+        if (rejectedKind === "github") {
+          deps.log(`\n${SIGNIN_EXPIRED_LINE}\n`);
+        }
+        const choice =
+          rejectedKind === "github" ? "signin" : await (deps.promptGuestSignin ?? promptGuestSigninInteractive)();
+        if (choice === "aborted") {
+          deps.log("Aborted.");
+          return 1;
+        }
+        if (choice === "signin") {
+          jwt = await loginFlow(deps, argv, rejectedKind === "guest" ? rejectedJwt : null, true, expiredStored);
+          expiredStored = undefined;
+          credentialIssuer = startupOrigin;
+          signedInAfterExpiry = true; // consent is checked against the account below, once /me is read
+        }
+      } catch (err) {
+        if (err instanceof CredentialsChangedError) {
+          deps.log(err.message);
+          return 1;
+        }
+        if (rejectedKind === "github") {
+          // A former signed-in user must never silently become a guest. A timeout or browser cancel is
+          // the user's own choice (calm line, exit 0); anything else is a failure worth explaining (exit 1).
+          if (err instanceof LoginTimeoutError || err instanceof LoginDeniedError) {
+            deps.log(loginEndLine(err));
+            return 0;
+          }
+          const reason = (err instanceof Error && err.message ? err.message : "unknown error").replace(/\.$/, "");
+          deps.log(`Couldn't finish sign-in: ${reason}. Run npx -y free-pi-cli@latest again to retry.`);
+          return 1;
+        }
+        deps.log("\nCouldn't finish sign-in. Continuing as a guest.\n");
+      }
+    }
+  }
+
+  if (!jwt) {
+    // A former guest who stays a guest gets a new guest account: that one needs the consent screen. The expired
+    // credentials stay until the new guest (or fallback sign-in) token replaces them.
+    if (!consentAccepted) {
+      const exit = await askConsent();
+      if (exit !== undefined) return exit;
+    }
+    // First-run onboarding — shown here (first-run only) above the
+    // guest-trial or sign-in instructions the user must read, so it
+    // survives the pi TUI taking over the screen. Returning users (JWT on
+    // disk) skip this branch.
+    const resolved = await resolveAttribution(deps.agentDir, argv);
+    if ("error" in resolved && resolved.error) {
+      deps.log(resolved.error);
+      return 1;
+    }
+    const attribution = resolved.attribution ?? {};
+    // Optional: a first run with no source yet is asked "How did you find free-pi?" in the TUI after its first
+    // answer (source-question.ts), not before it. An expired former user is not a first run.
+    askSource = canPrompt && rejectedKind === "unknown" && !attribution.signup_src && !existsSync(sourceAskedPath(deps.agentDir));
+    try {
+      const guest = await startGuestSession(deps.baseUrl, CONSENT_VERSION, attribution);
+      await saveJwt(deps.credentialsPath, guest.token, expiredStored ? { issuer: deps.baseUrl, replaceToken: expiredStored.token } : { issuer: deps.baseUrl, onlyIfMissing: true });
+      jwt = guest.token;
+      credentialIssuer = startupOrigin;
+      startedGuestThisRun = true;
+      showIntro(deps.log);
+      note(guestTrialNote(guest.guestHandoffVariant));
+      if (guest.claimCode && guest.githubBonusCredits) {
+        note(emphasize(formatGuestBonusBox(guest.claimCode, guest.githubBonusCredits).join("\n")) + "\n");
+      }
+      guestHandoffVariant = guest.guestHandoffVariant;
+      showFirstTask = guest.firstTaskVariant === "treatment" && !resumeFlags.hasPrompt;
+    } catch (err) {
+      if (err instanceof CredentialsChangedError) {
+        deps.log(err.message);
+        return 1;
+      }
+      if (!(err instanceof GuestUnavailableError)) throw err;
+      deps.log(`\n${GUEST_REFUSAL_LINE}`);
+      try {
+        jwt = await loginFlow(deps, argv, null, true, expiredStored);
+        credentialIssuer = startupOrigin;
+        showIntro(deps.log);
+      } catch (loginErr) {
+        if (loginErr instanceof CredentialsChangedError) {
+          deps.log(loginErr.message);
+          return 1;
+        }
+        if (loginErr instanceof LoginTimeoutError || loginErr instanceof LoginDeniedError) {
+          deps.log(loginEndLine(loginErr));
+          return 0;
+        }
+        throw loginErr;
+      }
+    }
     consentCurrent = true;
   }
 
-  // #37 R5 (privacy invariant): this must run only here — past the decline
-  // early-return above — so a declined first-run still makes ZERO server
-  // calls. By this point either a JWT already existed on disk (past consent)
-  // or consent was just accepted and loginFlow() just ran, so a version
-  // check is always warranted.
-  const versionCheck = await deps.checkClientVersion(deps.baseUrl, CLI_VERSION);
-  /** Set when a newer version exists and self-update fell back to notifying. */
-  let updateLatest: string | undefined;
-  if (versionCheck.action !== "ok") {
-    // #37 U1: try an in-place self-update first; only fall back to the
-    // phase-1 notice/hard-stop text when self-update itself falls back.
-    const outcome = await deps.maybeSelfUpdate(versionCheck.action, versionCheck.latest);
-    if (outcome === "updated-exit") return 0;
-    if (outcome === "blocked") {
-      const relaunched = await deps.relaunchLatest?.(versionCheck.latest);
-      if (relaunched !== undefined) return relaunched;
-      deps.log("free-pi-cli is below the required minimum version; update with: npx free-pi-cli@latest");
-      return 1;
-    }
-    if (outcome === "notice") {
-      // Carried into the session header as a boxed "Update Available" banner
-      // (header.ts) rather than a log line the TUI immediately scrolls past —
-      // this is free-pi's replacement for pi's own suppressed banner.
-      updateLatest = versionCheck.latest;
-    }
-    // "updated-continue": self-update already logged its own line; proceed.
+  // A stored sign-in that never saw the source question (it quit before its first answer, or predates the question)
+  // is asked it once too. An expired former user is still excluded.
+  if (hadJwt && rejectedJwt === undefined && canPrompt && !existsSync(sourceAskedPath(deps.agentDir))) {
+    const resolved = await resolveAttribution(deps.agentDir, argv).catch(() => undefined);
+    askSource = Boolean(resolved && "attribution" in resolved && !resolved.attribution?.signup_src);
+  }
+
+  // First run: the early check had no account, so ask again now that there is a
+  // JWT (experiment assignment and the model list are per user).
+  if (!hadJwt || signedInAfterExpiry) versionCheck = await deps.checkClientVersion(deps.baseUrl, CLI_VERSION, jwt);
+  if (!versionHandled && versionCheck.action !== "ok") {
+    const handled = await handleVersionAction(deps, versionCheck);
+    if (handled.code !== undefined) return handled.code;
+    updateLatest = handled.updateLatest;
   }
 
   // 0.2.6: after an update, show what changed once (terminal-only, never enters
   // model context). Best-effort; a bad state file returns undefined, not a throw.
   const whatsNew = maybeWhatsNew(CLI_VERSION, deps.agentDir);
-  if (whatsNew) deps.log(whatsNew);
+  if (whatsNew) note(whatsNew);
 
   // Server-driven one-line notice (e.g. a data-handling disclosure during a
   // free-model trial). Printed to the terminal only — it never touches the
-  // completion messages, so it cannot enter model context (same UI-only
-  // guarantee the ad sandbox enforces).
-  if (versionCheck.notice) deps.log(versionCheck.notice);
+  // completion messages, so it is not part of the model context.
+  if (versionCheck.notice) note(versionCheck.notice);
 
+  let me: MeSnapshot | null = null;
+  /** When `me` was fetched; the TUI reuses it for its first render only while it is fresh. */
+  let meAt = 0;
+  if (prefetchMe && jwt === prefetchJwt) {
+    const first = await prefetchMe;
+    if ("m" in first && first.m) {
+      me = first.m;
+      meAt = first.at;
+    }
+  }
+  // A failed prefetch (5xx, network error) leaves the account state unknown, not "signed out": ask again, as before.
+  if (!me) {
+    me = await fetchMe(deps.baseUrl, jwt).catch(() => null);
+    meAt = Date.now();
+  }
+  // Signed in again after an expiry without the consent screen: the account's recorded consent must be current.
+  // The local receipt only proves this OS profile accepted; the account's own record is checked here. A screen
+  // already accepted in this run is just sent, not shown twice.
+  if (signedInAfterExpiry && me) {
+    const v = me.consent_version;
+    // Same meaning as the startup check: undefined = an old server that does not report it (consent stays unconfirmed).
+    if (v === CONSENT_VERSION) consentCurrent = true;
+    else if (typeof v === "string" || v === null) {
+      if (!consentAccepted && !(await promptConsent(REPROMPT_CONSENT_TEXT))) {
+        flushNotes();
+        deps.log(DECLINED_CALM_LINE);
+        return 0;
+      }
+      await submitUserConsent(deps.baseUrl, jwt, CONSENT_VERSION).catch(() => {
+        // not recorded this time; the startup check asks again next run
+      });
+      consentCurrent = true;
+    }
+  } else if (signedInAfterExpiry) consentCurrent = consentAccepted;
+  // Returning guest (valid stored guest token): offer GitHub sign-in before the TUI takes over.
+  // Only once consent is confirmed: the sign-in submits CONSENT_VERSION, so the user must have seen it.
+  if (me?.guest && !startedGuestThisRun && canPrompt && consentCurrent) {
+    try {
+      const choice = await (deps.promptGuestSignin ?? promptGuestSigninInteractive)();
+      if (choice === "aborted") {
+        flushNotes();
+        deps.log("Aborted.");
+        return 1;
+      }
+      if (choice === "signin") {
+        jwt = await loginFlow(deps, argv, jwt, false);
+        credentialIssuer = startupOrigin;
+        me = await fetchMe(deps.baseUrl, jwt).catch(() => null);
+        meAt = Date.now();
+        // The model list and experiments are per account; a guest's list can be shorter.
+        versionCheck = await deps.checkClientVersion(deps.baseUrl, CLI_VERSION, jwt).catch(() => versionCheck);
+        // The refreshed result can differ from the one the update gate already acted on (e.g. a required update).
+        if (versionCheck.action !== "ok") {
+          const handled = await handleVersionAction(deps, versionCheck);
+          if (handled.code !== undefined) return handled.code;
+          updateLatest = handled.updateLatest;
+        }
+      }
+    } catch {
+      deps.log("\nCouldn't finish sign-in. Continuing as a guest.\n");
+    }
+  }
   let getGravityContext: (() => string | undefined) | undefined;
   if (consentCurrent) {
     try {
@@ -184,25 +742,178 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
     }
   }
 
+  // Same gate as the pixel: only after the current consent version was accepted, and not when the pixel is switched off.
+  const adContext = consentCurrent && process.env.FREEPI_NO_GRAVITY_PIXEL !== "1" ? { redact: redactSecrets } : undefined;
+
+  if (me) updateAllowanceCache(me);
+  guestHandoffVariant = me?.experiments?.guest_handoff ?? guestHandoffVariant;
+  // A returning guest (stored guest token) gets the same sign-in note on every start; a new guest got it above.
+  if (me?.guest && !startedGuestThisRun) note(guestTrialNote(guestHandoffVariant));
+  if (showFirstTask) {
+    showFirstTaskHint(note);
+    reportResumeExposure(deps, jwt, "offer_shown", FIRST_TASK_EXPERIMENT);
+  }
+  const startRefill = refillStatsFromMe(me);
+  const refillSession: RefillCardSession = sessionFromStats(startRefill);
+  const creditsBack = startRefill ? formatCreditsBackNudge(startRefill) : undefined;
+  if (creditsBack) {
+    note(`\n${creditsBack}`);
+    void reportRefillCardShown({ baseUrl: deps.baseUrl, jwt });
+  }
+
+  // --redeem: claim a credit code before the session starts. A refusal is a friendly line; the session starts either way.
+  const redeemFlag = parseRedeemFlag(argv);
+  if (redeemFlag.requested) {
+    const r = await redeemCode({ baseUrl: deps.baseUrl, getToken: () => jwt, isGuest: () => Boolean(me?.guest) }, redeemFlag.code ?? "");
+    note(`\n${r.text}\n`);
+  }
+
+  const importFlag = parseImportFlag(argv);
+  let session = resumeFlags.session;
+  const lookupLatest = deps.findLatestSession ?? defaultFindLatestSession;
+  if (!session && resumeFlags.continueLast && !resumeFlags.startNew) {
+    session = (await lookupLatest(process.cwd(), deps.agentDir))?.id;
+    if (!session) note("No earlier session in this folder; starting a new one.");
+  }
+
+  const experiment = versionCheck.experiments?.[RESUME_ON_LAUNCH_EXPERIMENT];
+  const variant = experiment?.variant === "treatment" ? "treatment" : "control";
+  const recentHours = recentHoursFromEnv(process.env, experiment?.recent_hours);
+  if (
+    !session &&
+    !resumeFlags.startNew &&
+    !resumeFlags.hasPrompt &&
+    !importFlag.requested &&
+    variant === "treatment" &&
+    interactive
+  ) {
+    const latest = await lookupLatest(process.cwd(), deps.agentDir);
+    const now = deps.now?.() ?? new Date();
+    if (latest && isRecentSession(latest.modified, recentHours, now)) {
+      reportResumeExposure(deps, jwt, "offer_shown");
+      const answer = await (deps.promptResume ?? promptResumeInteractive)(latest);
+      if (answer === "aborted") {
+        flushNotes();
+        deps.log("Aborted.");
+        return 1;
+      }
+      if (answer) {
+        reportResumeExposure(deps, jwt, "offer_accepted");
+        session = latest.id;
+      }
+    }
+  }
+
+  // --import: seed the new session with another agent's session. It starts a new session, so it
+  // does not combine with resuming one; it asks a question, so it needs a terminal.
+  let initialMessage: string | undefined;
+  let hintShown = false;
+  let importHintNote: string | undefined; // shown last, just above the ad
+  if (importFlag.requested && deps.prepareImport) {
+    if (resumeFlags.session || resumeFlags.continueLast) {
+      note("--import starts a new session, so it is ignored together with --session or --continue.");
+    } else if (!interactive) {
+      note("--import needs an interactive terminal. Starting normally.");
+    } else {
+      initialMessage = await deps.prepareImport({ source: importFlag.source, jwt, model: versionCheck.model }).catch(() => undefined);
+    }
+  } else if (!session && !resumeFlags.continueLast && !importFlag.requested && canPrompt && !resumeFlags.startNew && deps.importHint) {
+    const latest = await lookupLatest(process.cwd(), deps.agentDir).catch(() => undefined);
+    const hint = await deps.importHint(latest?.modified).catch(() => undefined);
+    if (hint) {
+      importHintNote = hint;
+      hintShown = true;
+    }
+  }
+
+  // first_session_starter (treatment only): offer three starter prompts once, on a new user's first launch.
+  // The server only assigns users with no earlier requests; the marker makes it once per machine.
+  if (
+    versionCheck.experiments?.[STARTER_EXPERIMENT]?.variant === "treatment" &&
+    !initialMessage &&
+    !session &&
+    !showFirstTask &&
+    !importFlag.requested &&
+    !resumeFlags.startNew &&
+    canPrompt &&
+    !introSkipped() &&
+    !starterShownBefore(deps.agentDir)
+  ) {
+    const choices = starterChoices();
+    if (choices) {
+      try {
+        mkdirSync(deps.agentDir, { recursive: true });
+        writeFileSync(getStarterMarkerPath(deps.agentDir), "1");
+      } catch {}
+      const report = (event: "starter_shown" | "starter_picked") =>
+        deps.reportStarterEvent ? deps.reportStarterEvent(event) : reportStarterEvent(deps, jwt, event);
+      deps.log(formatStarterMenu(choices));
+      report("starter_shown");
+      const picked = parseStarterKey(await (deps.askStarterKey ?? (() => readOneKeypress("")))(), choices.length);
+      if (picked === "abort") {
+        flushNotes();
+        deps.log("Aborted.");
+        return 1;
+      }
+      if (picked !== "dismiss") {
+        report("starter_picked");
+        initialMessage = choices[picked]!.prompt;
+        note(`Sending: ${choices[picked]!.label}\n`);
+      }
+    }
+  }
+
+  // A tip (about one launch in three), on a returning interactive launch. Never blocks launch. It stacks with the import
+  // hint; the import tip is skipped when the hint already says it.
+  if (deps.startupTip && !importFlag.requested && canPrompt && hadJwt) {
+    try {
+      const importAvailable = !hintShown && ((await deps.hasImportableSession?.().catch(() => false)) ?? false);
+      const tip = deps.startupTip({ importAvailable });
+      if (tip) note(tip);
+    } catch {}
+  }
+  if (importHintNote) note(importHintNote);
+
   const finalSessionId = await deps.launchPi({
     baseUrl: deps.baseUrl,
     jwt,
+    credentialIssuer,
     agentDir: deps.agentDir,
-    session: sessionArg.session,
+    credentialsPath: deps.credentialsPath,
+    session,
     model: versionCheck.model,
     models: versionCheck.models,
     fusion: versionCheck.fusion,
+    costArm: versionCheck.costArm,
     updateLatest,
     getGravityContext,
+    adContext,
+    guest: Boolean(me?.guest),
+    startupMe: me ? { me, jwt, at: meAt } : undefined,
+    refillCard: refillSession,
+    allowanceLine: allowanceLine(),
+    guestHandoffVariant,
+    choiceArm: me?.choice_prompts_arm,
+    initialMessage,
+    startupNotes: startupNotes.splice(0),
+    ...(askSource ? { askSource } : {}),
   });
+
+  const endRefill = await fetchRefillStats(deps.baseUrl, jwt).catch(() => undefined);
+  const exitCard = formatExitRefillCard(refillSession, endRefill);
+  if (exitCard) {
+    refillSession.shown = true;
+    deps.log(`\n${exitCard}`);
+    void reportRefillCardShown({ baseUrl: deps.baseUrl, jwt });
+  }
 
   // First user feedback (2026-08-17): after closing the terminal, users didn't
   // know how to relaunch. The pi TUI's own exit line says `pi --session <id>`,
   // but our users installed `free-pi-cli` (via npx), not `pi`.
   deps.log(
     finalSessionId
-      ? `\nfree-pi session ended. Start it again anytime:  npx free-pi-cli --session ${finalSessionId}`
-      : "\nfree-pi session ended. Start it again anytime:  npx free-pi-cli",
+      ? `\nfree-pi session ended. Start it again anytime:  npx -y free-pi-cli@latest --session ${finalSessionId}`
+      : "\nfree-pi session ended. Start it again anytime:  npx -y free-pi-cli@latest",
   );
   deps.log("(or install once for a shorter command:  npm i -g free-pi-cli  →  free-pi-cli)\n");
   return 0;

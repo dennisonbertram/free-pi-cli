@@ -1,4 +1,5 @@
 import { createInterface } from "node:readline/promises";
+import { styleConsent, styleYesNo } from "./prelaunch-style";
 import {
   CONSENT_PROMPT,
   CONSENT_TEXT,
@@ -28,8 +29,8 @@ export async function promptConsent(deps: ConsentPromptDeps, text: string = CONS
     deps.log(NON_INTERACTIVE_CONSENT_TEXT);
     return false;
   }
-  deps.log(text);
-  const answer = await deps.askLine(CONSENT_PROMPT);
+  deps.log(styleConsent(text));
+  const answer = await deps.askLine(styleYesNo(CONSENT_PROMPT));
   return parseConsentAnswer(answer);
 }
 

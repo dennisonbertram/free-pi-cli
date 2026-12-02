@@ -3,10 +3,29 @@
 // disable or override a built-in, so pi-launch.ts replaces its handler method.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { BugReportResponseSchema, type BugReportRequest } from "@freepi/shared";
+import { IMPORT_DESCRIPTION } from "./import-handoff";
 import { CLI_VERSION } from "./version";
 
 export const BUG_USAGE = "Usage: /bug <what went wrong>";
 export const BUG_DESCRIPTION = "Report a bug to free-pi";
+export const LOGIN_DESCRIPTION = "Sign in on freepi.ai (GitHub recommended for the larger daily allowance).";
+
+export const FEEDBACK_USAGE = "Usage: /feedback <what you think>";
+export const FEEDBACK_DESCRIPTION = "Send feedback to the free-pi team";
+/** /feedback reuses POST /bug-reports; this prefix marks the report as feedback. */
+export const FEEDBACK_PREFIX = "[feedback] ";
+/** The server accepts 4000 characters in total, prefix included. */
+export const FEEDBACK_MAX = 4000 - FEEDBACK_PREFIX.length;
+
+export type FeedbackCommand = { kind: "usage" } | { kind: "too_long" } | { kind: "send"; description: string };
+
+/** `args` is what follows "/feedback" (pi passes the command arguments without the command name). */
+export function parseFeedbackArgs(args: string): FeedbackCommand {
+  const text = args.trim();
+  if (!text) return { kind: "usage" };
+  if (text.length > FEEDBACK_MAX) return { kind: "too_long" };
+  return { kind: "send", description: FEEDBACK_PREFIX + text };
+}
 
 export type BugCommand = { kind: "none" } | { kind: "usage" } | { kind: "report"; description: string };
 
@@ -22,17 +41,26 @@ export function buildBugRequest(
   description: string,
   ctx: { sessionId?: string; model?: string },
 ): BugReportRequest {
-  return { description, session_id: ctx.sessionId, cli_version: CLI_VERSION, model: ctx.model };
+  return { description, session_id: ctx.sessionId, cli_version: CLI_VERSION, model: ctx.model, client: "cli" };
 }
 
 export type BugResult = { ok: true; id: string } | { ok: false; message: string };
 
-export function mapBugFailure(status: number): string {
-  if (status === 401) return "Couldn't send the bug report: you're signed out. Restart free-pi-cli to sign in again.";
-  if (status === 429) return "Couldn't send the bug report: you've reached today's limit of 20 reports. Try again tomorrow.";
-  if (status === 413) return "Couldn't send the bug report: it is too large.";
-  if (status === 400) return "Couldn't send the bug report: the description is too long (4000 characters max).";
-  return `Couldn't send the bug report (the server returned ${status}). Try again in a moment.`;
+/** Same endpoint and daily limit for both; only the wording differs. */
+export type ReportKind = "bug" | "feedback";
+
+export function mapBugFailure(status: number, kind: ReportKind = "bug"): string {
+  const fb = kind === "feedback";
+  const what = fb ? "feedback" : "the bug report";
+  if (status === 401) return `Couldn't send ${what}: you're signed out. Restart free-pi-cli to sign in again.`;
+  if (status === 429)
+    return `Couldn't send ${what}: you've reached today's limit of 20 ${fb ? "reports and feedback messages" : "reports"}. Try again tomorrow.`;
+  if (status === 413) return `Couldn't send ${what}: it is too large.`;
+  if (status === 400)
+    return fb
+      ? `Couldn't send feedback: it is too long (${FEEDBACK_MAX} characters max).`
+      : "Couldn't send the bug report: the description is too long (4000 characters max).";
+  return `Couldn't send ${what} (the server returned ${status}). Try again in a moment.`;
 }
 
 export interface SendBugOptions {
@@ -42,7 +70,7 @@ export interface SendBugOptions {
 }
 
 /** Never throws. */
-export async function sendBugReport(opts: SendBugOptions, body: BugReportRequest): Promise<BugResult> {
+export async function sendBugReport(opts: SendBugOptions, body: BugReportRequest, kind: ReportKind = "bug"): Promise<BugResult> {
   try {
     const res = await (opts.fetchImpl ?? fetch)(`${opts.baseUrl}/bug-reports`, {
       method: "POST",
@@ -50,12 +78,12 @@ export async function sendBugReport(opts: SendBugOptions, body: BugReportRequest
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(10_000),
     });
-    if (!res.ok) return { ok: false, message: mapBugFailure(res.status) };
+    if (!res.ok) return { ok: false, message: mapBugFailure(res.status, kind) };
     const parsed = BugReportResponseSchema.safeParse(await res.json());
-    if (!parsed.success) return { ok: false, message: mapBugFailure(res.status) };
+    if (!parsed.success) return { ok: false, message: mapBugFailure(res.status, kind) };
     return { ok: true, id: parsed.data.id };
   } catch {
-    return { ok: false, message: "Couldn't reach free-pi to send the bug report — check your connection." };
+    return { ok: false, message: `Couldn't reach free-pi to send ${kind === "feedback" ? "feedback" : "the bug report"} — check your connection.` };
   }
 }
 
@@ -93,7 +121,7 @@ export function installBugHandler(mode: object, opts: SendBugOptions): void {
   (mode as { handleBugCommand: unknown }).handleBugCommand = makeBugHandler(mode as BugMode, opts);
 }
 
-/** Autocomplete: keep /bug listed, with a free-pi description. */
+/** Autocomplete: keep /bug and /login listed, with a free-pi description. */
 export function registerBugAutocomplete(pi: ExtensionAPI): void {
   pi.on("session_start", (_event, ctx) => {
     ctx.ui.addAutocompleteProvider((cur) => ({
@@ -107,7 +135,13 @@ export function registerBugAutocomplete(pi: ExtensionAPI): void {
           r && {
             ...r,
             items: r.items.map((i) =>
-              i.value === "bug" && i.label === "bug" ? { ...i, description: BUG_DESCRIPTION } : i,
+              i.label === i.value && i.value === "bug"
+                ? { ...i, description: BUG_DESCRIPTION }
+                : i.label === i.value && i.value === "login"
+                  ? { ...i, description: LOGIN_DESCRIPTION }
+                  : i.label === i.value && i.value === "import"
+                    ? { ...i, description: IMPORT_DESCRIPTION }
+                    : i,
             ),
           }
         );

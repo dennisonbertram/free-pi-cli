@@ -23,6 +23,9 @@ const URL_PLAIN = "https://github.com/login/device";
 const URL_WITH_AMP = "https://example.com/verify?code=abc&session=xyz";
 
 describe("buildOpenCommand — per-platform open command", () => {
+  test("android (Termux) uses termux-open-url, not xdg-open", () => {
+    expect(buildOpenCommand(URL_PLAIN, "android")).toEqual({ command: "termux-open-url", args: [URL_PLAIN] });
+  });
   test("darwin -> open <url>, no verbatim args", () => {
     expect(buildOpenCommand(URL_PLAIN, "darwin")).toEqual({ command: "open", args: [URL_PLAIN] });
   });
@@ -42,6 +45,11 @@ describe("buildOpenCommand — per-platform open command", () => {
   test("win32 -> `&` in a query string is ^-escaped so cmd cannot split the URL", () => {
     const { args } = buildOpenCommand(URL_WITH_AMP, "win32");
     expect(args[3]).toBe("https://example.com/verify?code=abc^&session=xyz");
+  });
+
+  test("win32 -> `%` is ^-escaped so cmd cannot expand it as a variable (a normal URL carries %20)", () => {
+    const { args } = buildOpenCommand("https://example.com/a%20b", "win32");
+    expect(args[3]).toBe("https://example.com/a^%20b");
   });
 
   test("non-win32 -> URL passed through byte-for-byte (no shell, nothing to escape)", () => {
@@ -123,5 +131,60 @@ describe("win32 command injection — server-supplied URL reaches cmd verbatim",
     const { spawnImpl, calls } = spawnRecorder();
     openBrowser("file:///etc/passwd", "win32", spawnImpl);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("openBrowser reports whether the open actually started", () => {
+  /** A child whose events the test fires by hand. */
+  function eventedChild() {
+    const handlers: Record<string, (...args: unknown[]) => void> = {};
+    const child = {
+      on: (event: string, cb: (...args: unknown[]) => void) => {
+        handlers[event] = cb;
+        return child;
+      },
+      unref: () => {},
+    } as unknown as ReturnType<typeof spawn>;
+    const spawnImpl = (() => child) as unknown as typeof spawn;
+    return { spawnImpl, fire: (event: string, ...args: unknown[]) => handlers[event]?.(...args) };
+  }
+
+  test("an opener that spawns then exits 0 counts as opened", async () => {
+    const { spawnImpl, fire } = eventedChild();
+    const result = openBrowser(URL_PLAIN, "linux", spawnImpl, 5_000);
+    fire("spawn");
+    fire("exit", 0, null);
+    expect(await result).toBe(true);
+  });
+
+  test("an opener that spawns then exits non-zero (xdg-open exit 7) does not count as opened", async () => {
+    const { spawnImpl, fire } = eventedChild();
+    const result = openBrowser(URL_PLAIN, "linux", spawnImpl, 5_000);
+    fire("spawn");
+    fire("exit", 7, null);
+    expect(await result).toBe(false);
+  });
+
+  test("an opener still running after the wait window counts as started", async () => {
+    const { spawnImpl, fire } = eventedChild();
+    const result = openBrowser(URL_PLAIN, "linux", spawnImpl, 20);
+    fire("spawn");
+    expect(await result).toBe(true);
+  });
+
+  test("resolves false when the opener cannot start (xdg-open missing: ENOENT)", async () => {
+    const { spawnImpl, fire } = eventedChild();
+    const result = openBrowser(URL_PLAIN, "linux", spawnImpl);
+    fire("error");
+    expect(await result).toBe(false);
+  });
+
+  test("resolves false for a refused URL and for a synchronous spawn failure", async () => {
+    const { spawnImpl } = spawnRecorder();
+    expect(await openBrowser("file:///etc/passwd", "linux", spawnImpl)).toBe(false);
+    const throwing = spawnRecorder(() => {
+      throw new Error("EPERM");
+    });
+    expect(await openBrowser(URL_PLAIN, "linux", throwing.spawnImpl)).toBe(false);
   });
 });

@@ -1,8 +1,27 @@
 {
   "name": "free-pi-cli",
-  "version": "0.4.10",
-  "description": "Free, ad-supported distribution of the pi coding agent. Inference paid for by ads.",
+  "version": "0.6.29",
+  "description": "Free AI coding agent for your terminal. Ads and a daily free allowance pay for the models; sign in with GitHub and run npx free-pi-cli.",
+  "keywords": [
+    "coding agent",
+    "ai",
+    "cli",
+    "free",
+    "terminal",
+    "deepseek",
+    "pi",
+    "llm",
+    "developer tools"
+  ],
+  "homepage": "https://freepi.ai",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dennisonbertram/free-pi-cli.git"
+  },
+  "bugs": {
+    "url": "https://github.com/dennisonbertram/free-pi-cli/issues"
+  },
   "type": "module",
   "bin": {
     "free-pi-cli": "./dist/index.js"
@@ -10,26 +29,29 @@
   "files": [
     "dist",
     "skills",
+    "skills-gated",
+    "npm-shrinkwrap.json",
     "README.md"
   ],
   "engines": {
     "node": ">=22.19.0"
   },
   "scripts": {
-    "build": "rm -rf dist && bun build src/index.ts --target=node --outdir dist --splitting --external @earendil-works/pi-coding-agent --banner '#!/usr/bin/env node' && chmod +x dist/index.js",
+    "build": "bun scripts/build.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "prepublishOnly": "bun run build"
   },
   "dependencies": {
+    "@earendil-works/pi-ai": "1.2.0",
     "@earendil-works/pi-coding-agent": "1.2.0",
     "@earendil-works/pi-tui": "1.2.0",
-    "@gravity-ai/api": "1.2.1"
+    "@gravity-ai/api": "1.4.0"
   },
   "devDependencies": {
     "@types/bun": "^1.3.14",
     "typebox": "^1.3.7",
-    "typescript": "^5.9.3",
-    "zod": "^4.4.3"
+    "zod": "^4.4.3",
+    "typescript": "^5.9.3"
   }
 }

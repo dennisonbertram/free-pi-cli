@@ -14,7 +14,7 @@
     "baseUrl": ".",
     "paths": {
       "@freepi/shared": ["./src/vendor/shared/index.ts"],
-      "@freepi/shared/remote": ["./src/vendor/shared/remote.ts"],
+      "@freepi/shared/*": ["./src/vendor/shared/*.ts"],
       "@freepi/pi-ads": ["./src/vendor/pi-ads/index.ts"]
     }
   },

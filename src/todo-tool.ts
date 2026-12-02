@@ -3,7 +3,7 @@
 // Ported from pi's examples/extensions/todo.ts. State lives in custom session
 // entries and tool result details (not a file), so the list follows session
 // branches and is rebuilt on resume. Own module (not packages/pi-ads), like
-// usage-tool.ts: ad content must never reach a tool the model can call (KTD5).
+// usage-tool.ts.
 //
 // The widget and the progress line are UI-only and are built from the state,
 // never from tool result `content`, so they cannot reach the model.
@@ -14,6 +14,7 @@
 // dependency.
 import type { ExtensionAPI, ExtensionContext, InlineExtension, Theme } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { truncateToWidth } from "@earendil-works/pi-tui";
 import { resultLines, widgetLines, type Todo, type TodoDetails, type TodoStyle } from "./todo-view";
 
 export const TODO_TOOL_NAME = "todo";
@@ -67,6 +68,9 @@ function asSnapshot(value: unknown): { todos: Todo[]; nextId: number } | undefin
   if (!v || !Array.isArray(v.todos) || typeof v.nextId !== "number") return undefined;
   return { todos: v.todos as Todo[], nextId: v.nextId };
 }
+
+/** Model-facing nudge (guidance only; it triggers no turn) so a finished list does not carry into later turns. */
+const ALL_DONE_HINT = ". All todos are done; call the todo tool with action clear so this list does not carry into later turns.";
 
 export function formatTodos(todos: readonly Todo[]): string {
   return todos.length ? todos.map((t) => `[${t.done ? "x" : " "}] #${t.id}: ${t.text}`).join("\n") : "No todos";
@@ -183,13 +187,15 @@ export function createTodoToolExtension(options: { timers?: TodoTimers } = {}): 
       pi.registerTool({
         name: TODO_TOOL_NAME,
         label: "Todo",
-        description: "Manage a todo list. Actions: list, add (text), toggle (id), clear",
-        promptSnippet: "Track your own multi-step work in a todo list: add items, toggle them done, list them",
+        description:
+          "Manage a todo list. Actions: list, add (text), toggle (id), clear. Toggle each item done as soon as its work is finished, and before you end a turn reconcile the list: mark finished items done, and clear the list once every item is done.",
+        promptSnippet:
+          "Track your own multi-step work in a todo list: add items, toggle each one done as you finish it, and clear the list when all are done, before ending your turn",
         parameters: PARAMS,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
           switch (params.action) {
             case "list":
-              return result(ctx, formatTodos(todos), "list");
+              return result(ctx, formatTodos(todos) + (todos.length && todos.every((t) => t.done) ? `\n${ALL_DONE_HINT.slice(2)}` : ""), "list");
             case "add": {
               if (!params.text) return result(ctx, "Error: text required for add", "add", "text required");
               const todo: Todo = { id: nextId++, text: params.text, done: false };
@@ -201,7 +207,14 @@ export function createTodoToolExtension(options: { timers?: TodoTimers } = {}): 
               const todo = todos.find((t) => t.id === params.id);
               if (!todo) return result(ctx, `Todo #${params.id} not found`, "toggle", `#${params.id} not found`);
               todo.done = !todo.done;
-              return result(ctx, `Todo #${todo.id} ${todo.done ? "completed" : "uncompleted"}`, "toggle", undefined, todo);
+              const allDone = todos.every((t) => t.done);
+              return result(
+                ctx,
+                `Todo #${todo.id} ${todo.done ? "completed" : "uncompleted"}${allDone ? ALL_DONE_HINT : ""}`,
+                "toggle",
+                undefined,
+                todo,
+              );
             }
             case "clear": {
               const count = todos.length;
@@ -221,10 +234,11 @@ export function createTodoToolExtension(options: { timers?: TodoTimers } = {}): 
         },
         renderResult(res, _opts, theme) {
           const details = res.details as TodoDetails | undefined;
-          const lines = details?.action
-            ? resultLines(details, styleFrom(theme))
-            : [res.content[0]?.type === "text" ? res.content[0].text : ""];
-          return { render: () => lines, invalidate() {} };
+          const text = res.content[0]?.type === "text" ? res.content[0].text : "";
+          return {
+            render: (width: number) => (details?.action ? resultLines(details, styleFrom(theme), width) : [truncateToWidth(text, width, "…")]),
+            invalidate() {},
+          };
         },
       });
 

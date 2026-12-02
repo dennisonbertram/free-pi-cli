@@ -3,9 +3,59 @@
 // `npx --yes free-pi-cli@<latest> <same args>` instead of telling the user to.
 // The caller (run.ts) only invokes this for a REQUIRED update, before any ad,
 // banner or model request; optional updates keep the notice / `/update` path.
-import { mkdtempSync, existsSync, rmSync } from "node:fs";
+//
+// Hardening (security audit C1): this runs BEFORE pi's folder-trust prompt, so
+// nothing here may let the project folder (or the inherited environment, which
+// the outer npx filled from the project's .npmrc) influence what runs.
+//  - No launcher script and no shell, on any platform. We spawn the running
+//    node (process.execPath) directly on npm's own npx-cli.js, found at its
+//    fixed place beside node. The `npx` launcher resolves node through PATH
+//    (`#!/usr/bin/env node`), and shell:true on Windows runs %ComSpec% from the
+//    environment. If npx-cli.js is missing we do not relaunch.
+//  - cwd is the home folder, never the project folder, so a hostile repo's
+//    .npmrc / local bins are not picked up. The original folder travels in
+//    FREEPI_RELAUNCH_CWD and main.ts chdirs back (or exits if it cannot).
+//  - npm_*, NODE_OPTIONS and NODE_PATH are dropped (names are case-insensitive).
+//  - PATH is rebuilt: node's own dir first (npm's bin shims for the downloaded
+//    package resolve node through PATH), then the old entries minus empty or
+//    relative ones, anything inside the project folder (skipped when the
+//    project folder is the home folder or a filesystem root, which would drop
+//    too much, e.g. /usr/bin), and node_modules/.bin.
+//  - only an exact semver (no leading zeros, no prerelease) from the server is
+//    used; never the "latest" tag.
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { join } from "node:path";
+import { EXACT_SEMVER, npmChildEnv, resolveNpmCliPath } from "./npm-cli";
+
+/**
+ * main.ts calls this first thing: return to the folder the user launched from.
+ * Returns an error message when FREEPI_RELAUNCH_CWD is set but cannot be
+ * restored (the caller must exit rather than run in the home folder).
+ */
+export function applyRelaunchCwd(
+  env: Record<string, string | undefined>,
+  chdir: (dir: string) => void = (d) => process.chdir(d),
+  isDir: (p: string) => boolean = (p) => {
+    try {
+      return statSync(p).isDirectory();
+    } catch {
+      return false;
+    }
+  },
+): string | undefined {
+  const dir = env.FREEPI_RELAUNCH_CWD;
+  delete env.FREEPI_RELAUNCH_CWD;
+  if (!dir) return undefined;
+  const fail = `free-pi: could not return to your project folder (${dir}) after updating. Run free-pi again from that folder.`;
+  if (!isDir(dir)) return fail;
+  try {
+    chdir(dir);
+  } catch {
+    return fail;
+  }
+  return undefined;
+}
 
 export interface RelaunchChild {
   on(event: "error", cb: (err: Error) => void): unknown;
@@ -20,21 +70,33 @@ export interface RelaunchDeps {
   platform: NodeJS.Platform;
   /** Config-file switch (cli-config `autoUpdate`). */
   autoUpdateEnabled: () => boolean;
+  /** process.cwd(): the user's project folder, handed to the child in FREEPI_RELAUNCH_CWD. */
+  cwd: string;
+  /** os.homedir(): the folder npx is run from. */
+  homedir: string;
+  /** process.execPath: spawned directly; npm's npx-cli.js is looked up next to it. */
+  execPath: string;
+  exists?: (path: string) => boolean;
+  mkdtemp?: (prefix: string) => string;
   spawn: (
     cmd: string,
     args: string[],
-    opts: { stdio: "inherit"; env: Record<string, string | undefined>; shell: boolean },
+    opts: { stdio: "inherit"; cwd: string; env: Record<string, string | undefined>; shell: false },
   ) => RelaunchChild;
   proc: { on(sig: NodeJS.Signals, cb: () => void): unknown; off(sig: NodeJS.Signals, cb: () => void): unknown };
   log: (message: string) => void;
+  /** Called with a plain message when relaunch is skipped because the npm beside node is missing or broken. */
+  onSkip?: (message: string) => void;
 }
 
-const SEMVER = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
-// On Windows `npx.cmd` needs shell:true, and Node joins the args with plain
-// spaces (no quoting). Only relaunch when every arg is non-empty and made of
-// characters cmd.exe treats literally; anything else (spaces, !, (, ), CR/LF,
-// quotes, & | < > % ^ ...) falls back to the manual message.
-const WIN_SAFE_ARG = /^[A-Za-z0-9._:=\/@+,-]+$/;
+function brokenNpmMessage(execPath: string): string {
+  const nvm = /[\\/]\.nvm[\\/]versions[\\/]node[\\/]v([^\\/]+)[\\/]/.exec(execPath);
+  // Run from the home folder: on Windows cmd looks in the current directory first, and a project folder is not trusted.
+  const fix = nvm
+    ? `To fix it, from your home folder (cd ~), reinstall Node ${nvm[1]} with nvm, then run:\n  npm i -g free-pi-cli@latest`
+    : "To fix it, from your home folder (cd ~), reinstall Node or npm for that Node, then run:\n  npm i -g free-pi-cli@latest";
+  return `free-pi could not update itself. The npm that belongs to the Node it is running on (${execPath}) is missing or broken.\n${fix}`;
+}
 
 /**
  * Returns the relaunched process's exit code, or undefined when no relaunch
@@ -48,15 +110,31 @@ export async function relaunchViaNpx(latest: string | undefined, deps: RelaunchD
   if (env.FREEPI_AUTO_UPDATED) return undefined;
 
   const win = deps.platform === "win32";
-  // A .cmd can only be spawned through a shell on Windows (Node's CVE-2024-27980
-  // hardening), and the shell would interpret metacharacters in the user's args.
-  if (win && !deps.argv.every((a) => WIN_SAFE_ARG.test(a))) return undefined;
 
-  const target = latest && SEMVER.test(latest) ? latest : "latest";
+  // No fallback to the "latest" tag: only an exact version from the server.
+  if (!latest || !EXACT_SEMVER.test(latest)) return undefined;
+  const target = latest;
+  // npm's own npx-cli.js beside the running node — never a PATH lookup
+  // (resolveNpmCliPath is the shared trust boundary; see npm-cli.ts).
+  const npxCliPath = resolveNpmCliPath("npx-cli.js", { execPath: deps.execPath, platform: deps.platform, exists: deps.exists });
+  if (!npxCliPath) {
+    deps.onSkip?.(brokenNpmMessage(deps.execPath));
+    return undefined;
+  }
+  const childEnv = npmChildEnv(env, deps.execPath, deps.cwd, deps.homedir, deps.platform);
   // The relaunched CLI touches this file as soon as it starts, so a non-zero
   // exit with no file means npx itself failed (offline, bad install) and we
   // should fall back to the manual message rather than pass that code on.
-  const readyDir = mkdtempSync(join(tmpdir(), "free-pi-relaunch-"));
+  // mkdtemp itself can throw (no writable tmpdir, full disk); that is a
+  // pre-launch failure like any other, so return undefined and let the caller
+  // print the manual update message instead of crashing. (Fix from outside
+  // PR #29 on the public free-pi-cli repo.)
+  let readyDir: string;
+  try {
+    readyDir = (deps.mkdtemp ?? mkdtempSync)(join(tmpdir(), "free-pi-relaunch-"));
+  } catch {
+    return undefined;
+  }
   const readyFile = join(readyDir, "started");
 
   try {
@@ -64,10 +142,11 @@ export async function relaunchViaNpx(latest: string | undefined, deps: RelaunchD
     return await new Promise<number | undefined>((resolve) => {
       let child: RelaunchChild;
       try {
-        child = deps.spawn(win ? "npx.cmd" : "npx", ["--yes", `free-pi-cli@${target}`, ...deps.argv], {
+        child = deps.spawn(deps.execPath, [npxCliPath, "--yes", `free-pi-cli@${target}`, ...deps.argv], {
           stdio: "inherit",
-          env: { ...env, FREEPI_AUTO_UPDATED: target, FREEPI_RELAUNCH_READY: readyFile },
-          shell: win,
+          cwd: deps.homedir,
+          env: { ...childEnv, FREEPI_AUTO_UPDATED: target, FREEPI_RELAUNCH_READY: readyFile, FREEPI_RELAUNCH_CWD: deps.cwd },
+          shell: false,
         });
       } catch {
         resolve(undefined);
@@ -76,7 +155,7 @@ export async function relaunchViaNpx(latest: string | undefined, deps: RelaunchD
       // POSIX: the terminal already delivers Ctrl+C (SIGINT) to the whole
       // foreground group (us, npx, the CLI), so forwarding it would multiply it.
       // We only need a no-op handler so we outlive the child and can report its
-      // status. SIGTERM/SIGHUP are sent to us alone, so those are forwarded.
+      // status. SIGTERM/SIGHUP are sent to us alone, so those are forwarded (SIGHUP as SIGTERM).
       // Windows: the console delivers Ctrl+C to the whole group and child.kill()
       // would only hit the outer cmd.exe, so install nothing there.
       const handlers: Array<[NodeJS.Signals, () => void]> = win
@@ -84,7 +163,7 @@ export async function relaunchViaNpx(latest: string | undefined, deps: RelaunchD
         : [
             ["SIGINT", () => {}],
             ["SIGTERM", () => void child.kill("SIGTERM")],
-            ["SIGHUP", () => void child.kill("SIGHUP")],
+            ["SIGHUP", () => void child.kill("SIGTERM")]  // npm forwards SIGTERM to its child, not SIGHUP,
           ];
       for (const [sig, cb] of handlers) deps.proc.on(sig, cb);
       const done = (code: number | undefined) => {

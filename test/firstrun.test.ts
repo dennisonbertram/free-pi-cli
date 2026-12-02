@@ -1,20 +1,32 @@
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync, statSync } from "node:fs";
+import { describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveJwt } from "../src/credentials";
+import { loadJwt, saveJwt } from "../src/credentials";
 import { DEFAULT_BASE_URL, resolveBaseUrl } from "../src/env";
 import { createSessionManager } from "../src/pi-launch";
 import { buildProviderConfig, MODEL_ID } from "../src/provider";
 import { CLI_VERSION } from "../src/version";
-import { CONSENT_VERSION, REPROMPT_CONSENT_TEXT } from "../src/consent";
+import { checkClientVersion } from "../src/update-check";
+import { CONSENT_TEXT, CONSENT_VERSION, REPROMPT_CONSENT_TEXT } from "../src/consent";
 import { run, type RunDeps } from "../src/run";
+import { parseCliArgs } from "../src/cli-args";
 import { pollForToken, startDeviceFlow } from "../src/auth-flow";
-import { INTRO_TEXT, introSkipped, showIntro } from "../src/onboarding";
+import {
+  FIRST_TASK_EMPTY_TEXT,
+  FIRST_TASK_PROJECT_TEXT,
+  INTRO_TEXT,
+  introSkipped,
+  looksLikeProject,
+  showFirstTaskHint,
+  showIntro,
+} from "../src/onboarding";
 
 const USER_CODE = "ABCD-1234";
 const VERIFICATION_URI = "https://github.com/login/device";
 const ISSUED_TOKEN = "test-jwt-token";
+
+const GUEST_TOKEN = "guest-jwt-token";
 
 interface StubOptions {
   /** One entry per /auth/token poll; last entry repeats once exhausted. */
@@ -24,6 +36,12 @@ interface StubOptions {
   meConsentVersion?: string | null;
   /** Status POST /me/consent answers with (default 200). */
   consentPostStatus?: number;
+  /** 403 = guest trial off; default 200 issues a guest JWT. */
+  guestStatus?: number;
+  /** Claim code + credits the guest start reports (offer on). */
+  claim?: { code: string; credits: number };
+  /** retain.first_task variant the guest start reports; omitted = experiment off. */
+  firstTask?: "control" | "treatment";
 }
 
 interface StubServer {
@@ -43,6 +61,22 @@ function startStub(opts: StubOptions = {}): StubServer {
       const url = new URL(req.url);
       requests.push({ method: req.method, path: url.pathname });
 
+      if (req.method === "POST" && url.pathname === "/auth/guest") {
+        if ((opts.guestStatus ?? 200) === 403) {
+          return Response.json(
+            { code: "guest_unavailable", message: "sign in", reason: "disabled" },
+            { status: 403 },
+          );
+        }
+        return Response.json({
+          token: GUEST_TOKEN,
+          guest: true,
+          allowance_usd: "0.030000",
+          remaining_usd: "0.030000",
+          ...(opts.claim ? { claim_code: opts.claim.code, github_bonus_credits: opts.claim.credits } : {}),
+          ...(opts.firstTask ? { experiments: { first_task: opts.firstTask } } : {}),
+        });
+      }
       if (req.method === "POST" && url.pathname === "/auth/github/device") {
         return Response.json({
           session_id: "sess-1",
@@ -62,10 +96,13 @@ function startStub(opts: StubOptions = {}): StubServer {
       }
       if (req.method === "GET" && url.pathname === "/me") {
         if ((opts.meStatus ?? 200) === 401) return new Response(null, { status: 401 });
+        const auth = req.headers.get("authorization");
+        const guest = auth === `Bearer ${GUEST_TOKEN}`;
         return Response.json({
           user_id: "u1",
-          handle: "octocat",
+          handle: guest ? "guest" : "octocat",
           remaining_usd_today: 5,
+          ...(guest ? { guest: true } : {}),
           ...(opts.meConsentVersion !== undefined ? { consent_version: opts.meConsentVersion } : {}),
         });
       }
@@ -88,25 +125,39 @@ function tempDir(): string {
   return mkdtempSync(join(tmpdir(), "free-pi-cli-test-"));
 }
 
-function baseDeps(overrides: Partial<RunDeps> & Pick<RunDeps, "baseUrl" | "agentDir" | "credentialsPath">): RunDeps {
+
+/** run() now hands startup results to launchPi to show inside the TUI; these tests read them from the log, as the user sees them. */
+function notesLogged(d: RunDeps): RunDeps {
+  const inner = d.launchPi;
   return {
+    ...d,
+    launchPi: (o) => {
+      for (const n of o.startupNotes ?? []) d.log(n);
+      return inner(o);
+    },
+  };
+}
+
+function baseDeps(overrides: Partial<RunDeps> & Pick<RunDeps, "baseUrl" | "agentDir" | "credentialsPath">): RunDeps {
+  return notesLogged({
     promptConsent: async () => true,
     openBrowser: () => {},
     sleep: async () => {},
     launchPi: async () => {},
     log: () => {},
     checkClientVersion: async () => ({ action: "ok" }),
-    // #37 U1: mirrors self-update's own fallback so existing block/notice
+    // Mirrors self-update's own fallback so existing block/notice
     // expectations are unchanged unless a test opts in with an override.
     maybeSelfUpdate: async (action) => (action === "notice" ? "notice" : "blocked"),
     ...overrides,
-  };
+  });
 }
 
 describe("first-run consent", () => {
-  test("declining exits nonzero and makes zero requests to the server", async () => {
+  test("declining exits 0 with a calm line, without any sign-in call or launching pi (the version check ran before consent)", async () => {
     const stub = startStub();
     const dir = tempDir();
+    const logs: string[] = [];
     let consentShown = false;
     let piLaunched = false;
     let versionCheckCalled = false;
@@ -117,6 +168,8 @@ describe("first-run consent", () => {
         baseUrl: stub.url,
         agentDir: dir,
         credentialsPath: join(dir, "credentials.json"),
+        stdinIsTTY: true,
+        log: (m) => logs.push(m),
         promptConsent: async () => {
           consentShown = true;
           return false;
@@ -124,13 +177,13 @@ describe("first-run consent", () => {
         launchPi: async () => {
           piLaunched = true;
         },
-        // #37 R5: the version check itself must never be called on a decline —
-        // it would be one more server call, and decline must make zero.
+        // The version check now runs first, before consent, so an outdated user
+        // is never asked to consent or sign in; it is the one call a decline makes.
         checkClientVersion: async () => {
           versionCheckCalled = true;
           return { action: "ok" };
         },
-        // #37 U1/R5: self-update is only reached past the consent gate, so a
+        // Self-update is only reached past the consent gate, so a
         // decline must never invoke it either.
         maybeSelfUpdate: async (action) => {
           selfUpdateCalled = true;
@@ -139,17 +192,45 @@ describe("first-run consent", () => {
       }),
     );
 
-    expect(code).not.toBe(0);
+    expect(code).toBe(0);
+    expect(logs).toEqual(["OK, free-pi won't start. Run it again if you change your mind."]);
     expect(consentShown).toBe(true);
     expect(piLaunched).toBe(false);
-    expect(versionCheckCalled).toBe(false);
+    expect(versionCheckCalled).toBe(true);
     expect(selfUpdateCalled).toBe(false);
     expect(stub.requests.length).toBe(0);
     stub.stop();
   });
 });
 
+describe("first-run consent without a TTY", () => {
+  test("exits 1 and prints no 'Declined' or 'won't start' line (the consent prompt owns the message)", async () => {
+    const stub = startStub();
+    const dir = tempDir();
+    const logs: string[] = [];
+    const code = await run(
+      baseDeps({
+        baseUrl: stub.url,
+        agentDir: dir,
+        credentialsPath: join(dir, "credentials.json"),
+        stdinIsTTY: false,
+        log: (m) => logs.push(m),
+        promptConsent: async () => false,
+      }),
+    );
+    stub.stop();
+    expect(code).toBe(1);
+    expect(logs.join("\n")).not.toMatch(/Declined|won't start/);
+  });
+});
+
 describe("#63 first-run onboarding intro", () => {
+  test("is one line that points at the real --continue resume flag", () => {
+    expect(INTRO_TEXT.split("\n")).toHaveLength(1);
+    expect(INTRO_TEXT).toContain("npx -y free-pi-cli@latest --continue");
+    expect(parseCliArgs(["--continue"])).toEqual({ kind: "run" });
+  });
+
   test("shows the intro on first run, above the login instructions", async () => {
     const stub = startStub();
     const dir = tempDir();
@@ -166,20 +247,49 @@ describe("#63 first-run onboarding intro", () => {
 
     expect(code).toBe(0);
     const combined = logs.join("\n");
-    expect(combined).toContain("Welcome to free-pi");
-    // Must appear BEFORE the device-login line the user has to read, so it
+    expect(combined).toContain("Tell free-pi what to build");
+    // Must appear BEFORE the guest-trial line the user has to read, so it
     // survives the pi TUI taking over the screen.
-    const introIdx = combined.indexOf("Welcome to free-pi");
-    const loginIdx = combined.indexOf(USER_CODE);
+    const introIdx = combined.indexOf("Tell free-pi what to build");
+    const guestIdx = combined.indexOf("guest trial");
     expect(introIdx).toBeGreaterThanOrEqual(0);
-    expect(loginIdx).toBeGreaterThan(introIdx);
+    expect(guestIdx).toBeGreaterThan(introIdx);
     stub.stop();
+  });
+
+  test("guest start shows the aligned claim-code box only when the offer is on", async () => {
+    for (const claim of [{ code: "K7Q2XM", credits: 10_000 }, undefined]) {
+      const dir = tempDir();
+      const stub = startStub({ claim });
+      const logs: string[] = [];
+      const code = await run(
+        baseDeps({
+          baseUrl: stub.url,
+          agentDir: dir,
+          credentialsPath: join(dir, "credentials.json"),
+          log: (m) => logs.push(m),
+        }),
+      );
+      expect(code).toBe(0);
+      const boxLines = logs.join("\n").split("\n").filter((l) => /^[+|]/.test(l));
+      if (!claim) {
+        expect(boxLines).toEqual([]);
+      } else {
+        expect(boxLines.length).toBe(5);
+        expect(new Set(boxLines.map((l) => l.length)).size).toBe(1);
+        const text = boxLines.join("\n");
+        expect(text).toContain("code K7Q2XM");
+        expect(text).toContain("+10,000 credits");
+        expect(text).toContain("/login");
+      }
+      stub.stop();
+    }
   });
 
   test("a returning user (JWT on disk) does not see the intro", async () => {
     const dir = tempDir();
     const credentialsPath = join(dir, "credentials.json");
-    await saveJwt(credentialsPath, "test-jwt");
+    await saveJwt(credentialsPath, "test-jwt", { issuer: "http://127.0.0.1:1" });
     const logs: string[] = [];
 
     const code = await run(
@@ -194,7 +304,7 @@ describe("#63 first-run onboarding intro", () => {
     );
 
     expect(code).toBe(0);
-    expect(logs.join("\n")).not.toContain("Welcome to free-pi");
+    expect(logs.join("\n")).not.toContain("Tell free-pi what to build");
   });
 
   test("FREEPI_NO_INTRO suppresses it; default shows the full text (unit)", () => {
@@ -204,7 +314,7 @@ describe("#63 first-run onboarding intro", () => {
 
     const shown: string[] = [];
     showIntro((m) => shown.push(m), {} as unknown as NodeJS.ProcessEnv);
-    expect(shown.join("")).toContain(INTRO_TEXT);
+    expect(shown.join("").replace(/\s+/g, " ")).toContain(INTRO_TEXT);
   });
 
   test("introSkipped reads the env flag", () => {
@@ -219,7 +329,7 @@ describe("--session parsing", () => {
   test("passes a valid session id to launchPi", async () => {
     const dir = tempDir();
     const credentialsPath = join(dir, "credentials.json");
-    await saveJwt(credentialsPath, "test-jwt");
+    await saveJwt(credentialsPath, "test-jwt", { issuer: "http://127.0.0.1:1" });
     let launchedSession: string | undefined;
 
     const code = await run(
@@ -278,7 +388,7 @@ describe("--session parsing", () => {
   test("without the flag, launchPi receives no session id", async () => {
     const dir = tempDir();
     const credentialsPath = join(dir, "credentials.json");
-    await saveJwt(credentialsPath, "test-jwt");
+    await saveJwt(credentialsPath, "test-jwt", { issuer: "http://127.0.0.1:1" });
     let launchedSession: string | undefined = "unexpected";
 
     const code = await run(
@@ -351,7 +461,7 @@ describe("session manager resolution", () => {
   });
 });
 
-describe("forced-update hard-stop (R2, #37)", () => {
+describe("forced-update hard-stop", () => {
   test("a below-min version exits 1 without launching pi", async () => {
     const stub = startStub();
     const dir = tempDir();
@@ -375,12 +485,13 @@ describe("forced-update hard-stop (R2, #37)", () => {
   });
 });
 
-describe("self-update wiring in run.ts (#37 U1)", () => {
-  test("below-min + self-update succeeds -> exit 0, does NOT launch pi (re-run required)", async () => {
+describe("self-update wiring in run.ts", () => {
+  test("below-min + self-update succeeds -> the user's command runs through the hardened relaunch and its exit code wins (issue #1211)", async () => {
     const stub = startStub();
     const dir = tempDir();
     let piLaunched = false;
     let selfUpdateArgs: { action: string; latest: string | undefined } | undefined;
+    let relaunchedLatest: string | undefined;
 
     const code = await run(
       baseDeps({
@@ -395,12 +506,102 @@ describe("self-update wiring in run.ts (#37 U1)", () => {
           selfUpdateArgs = { action, latest };
           return "updated-exit";
         },
+        relaunchLatest: async (latest) => {
+          relaunchedLatest = latest;
+          return 7;
+        },
       }),
     );
 
-    expect(code).toBe(0);
+    expect(code).toBe(7);
     expect(piLaunched).toBe(false);
     expect(selfUpdateArgs).toEqual({ action: "block", latest: "0.9.0" });
+    expect(relaunchedLatest).toBe("0.9.0");
+    stub.stop();
+  });
+
+  test("below-min + self-update succeeds but the relaunch cannot run -> exit 1 (the user's command never ran) with a re-run hint, does NOT launch pi", async () => {
+    const stub = startStub();
+    const dir = tempDir();
+    const logs: string[] = [];
+    let piLaunched = false;
+
+    const code = await run(
+      baseDeps({
+        baseUrl: stub.url,
+        agentDir: dir,
+        credentialsPath: join(dir, "credentials.json"),
+        launchPi: async () => {
+          piLaunched = true;
+        },
+        log: (m) => logs.push(m),
+        checkClientVersion: async () => ({ action: "block", latest: "0.9.0" }),
+        maybeSelfUpdate: async () => "updated-exit",
+        relaunchLatest: async () => undefined,
+      }),
+    );
+
+    expect(code).toBe(1);
+    expect(piLaunched).toBe(false);
+    expect(logs.join("\n")).toContain("re-run free-pi-cli");
+    stub.stop();
+  });
+
+  test("below-min + self-update succeeds with no relaunch dep wired -> exit 1 (the user's command never ran) with a re-run hint", async () => {
+    const stub = startStub();
+    const dir = tempDir();
+    const logs: string[] = [];
+    let piLaunched = false;
+
+    const code = await run(
+      baseDeps({
+        baseUrl: stub.url,
+        agentDir: dir,
+        credentialsPath: join(dir, "credentials.json"),
+        launchPi: async () => {
+          piLaunched = true;
+        },
+        log: (m) => logs.push(m),
+        checkClientVersion: async () => ({ action: "block", latest: "0.9.0" }),
+        maybeSelfUpdate: async () => "updated-exit",
+      }),
+    );
+
+    expect(code).toBe(1);
+    expect(piLaunched).toBe(false);
+    expect(logs.join("\n")).toContain("re-run free-pi-cli");
+    stub.stop();
+  });
+
+  test("below-min + self-update backed off -> exit 1 with the manual-update message and NO npx relaunch (issue #1211)", async () => {
+    const stub = startStub();
+    const dir = tempDir();
+    const logs: string[] = [];
+    let piLaunched = false;
+    let relaunched = false;
+
+    const code = await run(
+      baseDeps({
+        baseUrl: stub.url,
+        agentDir: dir,
+        credentialsPath: join(dir, "credentials.json"),
+        launchPi: async () => {
+          piLaunched = true;
+        },
+        log: (m) => logs.push(m),
+        checkClientVersion: async () => ({ action: "block", latest: "0.9.0" }),
+        maybeSelfUpdate: async () => "backed-off",
+        relaunchLatest: async () => {
+          relaunched = true;
+          return 0;
+        },
+      }),
+    );
+
+    expect(code).toBe(1);
+    expect(piLaunched).toBe(false);
+    expect(relaunched).toBe(false);
+    expect(logs.join("\n")).toContain("npm i -g free-pi-cli");
     stub.stop();
   });
 
@@ -528,7 +729,7 @@ describe("device flow login", () => {
     );
 
     expect(code1).toBe(0);
-    expect(launchedJwt).toBe(ISSUED_TOKEN);
+    expect(launchedJwt).toBe(GUEST_TOKEN);
     // Windows has no posix permission bits (chmod there only toggles the
     // read-only flag, and stat reports 0o666), so the 0600 invariant is only
     // assertable — and only meaningful — on posix.
@@ -555,8 +756,8 @@ describe("device flow login", () => {
     stub.stop();
   });
 
-  test("prints the device user_code and verification_uri", async () => {
-    const stub = startStub();
+  test("prints the device user_code and verification_uri when guest mode is off", async () => {
+    const stub = startStub({ guestStatus: 403 });
     const dir = tempDir();
     const logs: string[] = [];
 
@@ -572,16 +773,248 @@ describe("device flow login", () => {
     const combined = logs.join("\n");
     expect(combined).toContain(USER_CODE);
     expect(combined).toContain(VERIFICATION_URI);
+    expect(combined).toContain("Free daily allowance");
     stub.stop();
   });
 });
 
+describe("stored credential issuer at startup", () => {
+  test("passes the stored issuer into TUI launch", async () => {
+    const stub = startStub();
+    const dir = tempDir();
+    const credentialsPath = join(dir, "credentials.json");
+    await saveJwt(credentialsPath, "stored-jwt", { issuer: stub.url });
+    let issuer: string | undefined;
+
+    try {
+      const code = await run(baseDeps({
+        baseUrl: stub.url,
+        agentDir: dir,
+        credentialsPath,
+        launchPi: async (opts) => {
+          issuer = opts.credentialIssuer;
+        },
+      }), []);
+
+      expect(code).toBe(0);
+      expect(issuer).toBe(stub.url);
+    } finally {
+      stub.stop();
+    }
+  });
+
+  test("a stored credential is never sent to a different origin during startup", async () => {
+    const stub = startStub();
+    const dir = tempDir();
+    const credentialsPath = join(dir, "credentials.json");
+    await saveJwt(credentialsPath, "stored-jwt", { issuer: DEFAULT_BASE_URL });
+    const logs: string[] = [];
+
+    try {
+      const code = await run(baseDeps({
+        baseUrl: stub.url,
+        agentDir: dir,
+        credentialsPath,
+        checkClientVersion: async () => {
+          throw new Error("startup must stop before version check");
+        },
+        log: (message) => logs.push(message),
+      }), []);
+
+      expect(code).toBe(1);
+      expect(await loadJwt(credentialsPath)).toBe("stored-jwt");
+      expect(logs.join("\n")).toContain("belongs to a different free-pi server");
+      expect(stub.requests).toEqual([]);
+    } finally {
+      stub.stop();
+    }
+  });
+
+  // A credential saved by 0.6.23 or earlier is {"token": ...} with no issuer: a missing issuer counts as the
+  // default production origin (#1205), except when the token's own iss claim names this origin — then it
+  // belongs here. Either way it is kept; on a foreign origin the run exits on the issuer check before any
+  // request and leaves the file untouched (#1726: the token is never sent to a server that did not mint it).
+  test("keeps a legacy credential on the default production origin, stamps the issuer, and uses it", async () => {
+    const dir = tempDir();
+    const credentialsPath = join(dir, "credentials.json");
+    writeFileSync(credentialsPath, JSON.stringify({ token: "legacy-token" }), { mode: 0o600 });
+    const requests: { path: string; authorization: string | null }[] = [];
+    const captureRequest: typeof fetch = Object.assign(
+      async (...[input, init]: Parameters<typeof fetch>) => {
+        const url = input instanceof Request ? input.url : input;
+        const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+        requests.push({ path: new URL(url).pathname, authorization: headers.get("authorization") });
+        return Response.json({ min: CLI_VERSION, latest: CLI_VERSION });
+      },
+      { preconnect: fetch.preconnect },
+    );
+    const fetchStub = spyOn(globalThis, "fetch").mockImplementation(captureRequest);
+    let launched: string | undefined;
+    try {
+      const code = await run(baseDeps({
+        baseUrl: DEFAULT_BASE_URL,
+        agentDir: dir,
+        credentialsPath,
+        checkClientVersion: (url, version, jwt) => checkClientVersion(url, version, fetch, jwt),
+        launchPi: async (opts) => {
+          launched = opts.credentialIssuer;
+        },
+      }), []);
+      expect(code).toBe(0);
+      expect(requests[0]).toEqual({ path: "/client-version", authorization: "Bearer legacy-token" });
+      expect(JSON.parse(readFileSync(credentialsPath, "utf8"))).toEqual({ token: "legacy-token", issuer: DEFAULT_BASE_URL });
+      expect(launched).toBe(DEFAULT_BASE_URL);
+    } finally {
+      fetchStub.mockRestore();
+    }
+  });
+
+  test("keeps a legacy credential whose token names this origin in its iss claim", async () => {
+    const stub = startStub();
+    const dir = tempDir();
+    const credentialsPath = join(dir, "credentials.json");
+    const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+    const token = `${b64({ alg: "HS256" })}.${b64({ sub: "u1", iss: stub.url })}.sig`;
+    writeFileSync(credentialsPath, JSON.stringify({ token }), { mode: 0o600 });
+    try {
+      const code = await run(baseDeps({ baseUrl: stub.url, agentDir: dir, credentialsPath, launchPi: async () => {} }), []);
+      expect(code).toBe(0);
+      expect(JSON.parse(readFileSync(credentialsPath, "utf8"))).toEqual({ token, issuer: new URL(stub.url).origin }); // the same sign-in, not a new one
+    } finally {
+      stub.stop();
+    }
+  });
+
+  test.each(["https://override.example.test"])(
+    "leaves a legacy credential untouched on %s and exits before any request",
+    async (baseUrl) => {
+      const dir = tempDir();
+      const credentialsPath = join(dir, "credentials.json");
+      await saveJwt(credentialsPath, "legacy-token");
+      const requests: { path: string; authorization: string | null }[] = [];
+      const captureRequest: typeof fetch = Object.assign(
+        async (...[input, init]: Parameters<typeof fetch>) => {
+          const url = input instanceof Request ? input.url : input;
+          const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+          requests.push({ path: new URL(url).pathname, authorization: headers.get("authorization") });
+          return Response.json({ min: CLI_VERSION, latest: CLI_VERSION });
+        },
+        { preconnect: fetch.preconnect },
+      );
+      const fetchStub = spyOn(globalThis, "fetch").mockImplementation(captureRequest);
+      const logs: string[] = [];
+      let prompted = false;
+
+      try {
+        const code = await run(baseDeps({
+          baseUrl,
+          agentDir: dir,
+          credentialsPath,
+          stdinIsTTY: true,
+          checkClientVersion: (url, version, jwt) => checkClientVersion(url, version, fetch, jwt),
+          promptConsent: async () => {
+            prompted = true;
+            return false;
+          },
+          log: (message) => logs.push(message),
+        }), []);
+
+        expect(code).toBe(1);
+        expect(requests).toEqual([]);
+        expect(prompted).toBe(false);
+        // Whole file, not just the token: no issuer may be stamped on a credential that does not belong here.
+        expect(JSON.parse(readFileSync(credentialsPath, "utf8"))).toEqual({ token: "legacy-token" });
+        expect(logs.join("\n")).toContain("belongs to a different free-pi server");
+      } finally {
+        fetchStub.mockRestore();
+      }
+    },
+  );
+
+  test("a legacy credential whose iss names a different origin is not stamped production and is never sent", async () => {
+    const dir = tempDir();
+    const credentialsPath = join(dir, "credentials.json");
+    const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+    const token = `${b64({ alg: "HS256" })}.${b64({ sub: "u1", iss: "https://dev.example.test" })}.sig`;
+    writeFileSync(credentialsPath, JSON.stringify({ token }), { mode: 0o600 });
+    const requests: { path: string; authorization: string | null }[] = [];
+    const captureRequest: typeof fetch = Object.assign(
+      async (...[input, init]: Parameters<typeof fetch>) => {
+        const url = input instanceof Request ? input.url : input;
+        const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+        requests.push({ path: new URL(url).pathname, authorization: headers.get("authorization") });
+        return Response.json({ min: CLI_VERSION, latest: CLI_VERSION });
+      },
+      { preconnect: fetch.preconnect },
+    );
+    const fetchStub = spyOn(globalThis, "fetch").mockImplementation(captureRequest);
+    const logs: string[] = [];
+
+    try {
+      const code = await run(baseDeps({
+        baseUrl: DEFAULT_BASE_URL,
+        agentDir: dir,
+        credentialsPath,
+        checkClientVersion: (url, version, jwt) => checkClientVersion(url, version, fetch, jwt),
+        log: (message) => logs.push(message),
+      }), []);
+
+      expect(code).toBe(1);
+      expect(requests).toEqual([]); // exits on the issuer check before any request can carry the token out
+      // No stamp: the file still reads exactly like a 0.6.23 credential, iss claim and all.
+      expect(JSON.parse(readFileSync(credentialsPath, "utf8"))).toEqual({ token });
+      expect(logs.join("\n")).toContain("belongs to a different free-pi server");
+      expect(logs.join("\n")).toContain("dev.example.test");
+    } finally {
+      fetchStub.mockRestore();
+    }
+  });
+});
+
+describe("a rejected stored login on a scripted run", () => {
+  test.each([
+    ["a positional prompt", ["node", "free-pi-cli", "fix the bug"]],
+    ["print mode", ["node", "free-pi-cli", "--print"]],
+  ])(
+    "%s exits with the sign-in message instead of minting a guest over the stored credential",
+    async (_label, argv) => {
+      const stub = startStub({ meStatus: 401 });
+      const dir = tempDir();
+      const credentialsPath = join(dir, "credentials.json");
+      const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+      const token = `${b64({ alg: "HS256" })}.${b64({ sub: "u1", iss: stub.url })}.sig`;
+      await saveJwt(credentialsPath, token, { issuer: stub.url });
+      const logs: string[] = [];
+
+      try {
+        const code = await run(baseDeps({
+          baseUrl: stub.url,
+          agentDir: dir,
+          credentialsPath,
+          stdinIsTTY: true,
+          promptConsent: async () => true,
+          log: (message) => logs.push(message),
+        }), argv);
+
+        expect(code).toBe(1);
+        expect(logs.join("\n")).toContain("interactively");
+        expect(stub.requests.filter((r) => r.path === "/auth/guest")).toHaveLength(0);
+        // The rejected sign-in stays on disk so the interactive run can replace it.
+        expect(await loadJwt(credentialsPath)).toBe(token);
+      } finally {
+        stub.stop();
+      }
+    },
+  );
+});
+
 describe("401 handling", () => {
-  test("a 401 on token validation clears the JWT and re-enters login", async () => {
+  test("a 401 on a scripted run keeps the rejected credential and asks for an interactive sign-in", async () => {
     const stub = startStub({ meStatus: 401, tokenSequence: ["issued"] });
     const dir = tempDir();
     const credentialsPath = join(dir, "credentials.json");
-    await saveJwt(credentialsPath, "stale-jwt");
+    await saveJwt(credentialsPath, "stale-jwt", { issuer: stub.url });
+    const logs: string[] = [];
 
     let promptCalled = false;
     let launchedJwt: string | undefined;
@@ -598,14 +1031,75 @@ describe("401 handling", () => {
         launchPi: async (opts) => {
           launchedJwt = opts.jwt;
         },
+        log: (m) => logs.push(m),
       }),
     );
 
-    expect(code).toBe(0);
-    expect(promptCalled).toBe(true);
-    expect(launchedJwt).toBe(ISSUED_TOKEN);
-    expect(launchedJwt).not.toBe("stale-jwt");
+    // A run that cannot prompt must not mint a guest over the rejected sign-in.
+    expect(code).toBe(1);
+    expect(promptCalled).toBe(false);
+    expect(launchedJwt).toBeUndefined();
+    expect(await loadJwt(credentialsPath)).toBe("stale-jwt");
+    expect(logs.join("\n")).toContain("interactively");
+    expect(stub.requests.filter((r) => r.path === "/auth/guest")).toHaveLength(0);
     stub.stop();
+  });
+
+  test("a replacement sign-in survives a stale startup token being rejected", async () => {
+    const stub = startStub({ meStatus: 401 });
+    const dir = tempDir();
+    const credentialsPath = join(dir, "credentials.json");
+    await saveJwt(credentialsPath, "stale-jwt", { issuer: stub.url });
+    const logs: string[] = [];
+
+    try {
+      const code = await run(baseDeps({
+        baseUrl: stub.url,
+        agentDir: dir,
+        credentialsPath,
+        checkClientVersion: async () => {
+          await saveJwt(credentialsPath, "concurrent-sign-in", { issuer: stub.url });
+          return { action: "ok" };
+        },
+        promptConsent: async () => {
+          throw new Error("startup must stop before onboarding");
+        },
+        log: (message) => logs.push(message),
+      }), []);
+
+      expect(code).toBe(1);
+      expect(await loadJwt(credentialsPath)).toBe("concurrent-sign-in");
+      expect(logs.join("\n")).toContain("another terminal signed in");
+      expect(stub.requests.some(({ path }) => path === "/auth/guest")).toBe(false);
+    } finally {
+      stub.stop();
+    }
+  });
+
+  test("first-run startup cannot overwrite credentials created while prompting", async () => {
+    const stub = startStub();
+    const dir = tempDir();
+    const credentialsPath = join(dir, "credentials.json");
+    const logs: string[] = [];
+
+    try {
+      const code = await run(baseDeps({
+        baseUrl: stub.url,
+        agentDir: dir,
+        credentialsPath,
+        promptConsent: async () => {
+          await saveJwt(credentialsPath, "concurrent-sign-in", { issuer: stub.url });
+          return true;
+        },
+        log: (message) => logs.push(message),
+      }), []);
+
+      expect(code).toBe(1);
+      expect(await loadJwt(credentialsPath)).toBe("concurrent-sign-in");
+      expect(logs.join("\n")).toContain("another terminal signed in");
+    } finally {
+      stub.stop();
+    }
   });
 });
 
@@ -614,6 +1108,7 @@ describe("consent re-prompt for existing users", () => {
     meConsentVersion: string | null | undefined,
     answer: boolean,
     consentPostStatus?: number,
+    tty = true,
   ) {
     const stub = startStub({ meConsentVersion, consentPostStatus });
     const promptTexts: Array<string | undefined> = [];
@@ -622,7 +1117,7 @@ describe("consent re-prompt for existing users", () => {
     let launchedJwt: string | undefined;
     const dir = tempDir();
     const credentialsPath = join(dir, "credentials.json");
-    await saveJwt(credentialsPath, "good-jwt");
+    await saveJwt(credentialsPath, "good-jwt", { issuer: stub.url });
     let prompted = 0;
     let launched = false;
     const logs: string[] = [];
@@ -631,6 +1126,7 @@ describe("consent re-prompt for existing users", () => {
         baseUrl: stub.url,
         agentDir: dir,
         credentialsPath,
+        stdinIsTTY: tty,
         promptConsent: async (text) => {
           prompted++;
           promptTexts.push(text);
@@ -672,26 +1168,33 @@ describe("consent re-prompt for existing users", () => {
 
   test("outdated version + decline -> same decline exit, no POST, pi not launched", async () => {
     const r = await runWith("1", false);
-    expect(r.code).toBe(1);
-    expect(r.logs).toContain("Declined. free-pi needs you to accept the updated terms to continue; you will be asked again next time.");
+    expect(r.code).toBe(0);
+    expect(r.logs).toContain("OK, free-pi won't start. Run it again if you change your mind.");
+    expect(r.logs.join("\n")).not.toContain("Declined");
     expect(r.posted).toBe(false);
     expect(r.launched).toBe(false);
-    expect(r.versionChecks).toBe(0);
+    expect(r.versionChecks).toBe(1);
     expect(r.selfUpdates).toBe(0);
+  });
+
+  test("no TTY: a non-interactive re-consent run exits 1 and never says 'Declined' or 'won't start'", async () => {
+    const r = await runWith("1", false, undefined, false);
+    expect(r.code).toBe(1);
+    expect(r.logs.join("\n")).not.toMatch(/Declined|won't start/);
+    expect(r.launched).toBe(false);
   });
 
   test("re-prompt passes the re-prompt text variant", async () => {
     const r = await runWith("1", true);
     expect(r.promptTexts).toEqual([REPROMPT_CONSENT_TEXT]);
-    expect(REPROMPT_CONSENT_TEXT).not.toContain("nothing is sent to the free-pi server");
-    expect(REPROMPT_CONSENT_TEXT).toContain("you will be asked again next time");
-  });
+    expect(REPROMPT_CONSENT_TEXT.startsWith(CONSENT_TEXT)).toBe(true);
+    expect(REPROMPT_CONSENT_TEXT).toContain("asks again next time");  });
 
   test("401 from POST /me/consent clears the JWT and re-enters login (not a launch with a dead token)", async () => {
     const r = await runWith("1", true, 401);
     expect(r.prompted).toBe(2); // re-prompt, then the first-run prompt
     expect(r.promptTexts[1]).toBeUndefined();
-    expect(r.launchedJwt).toBe(ISSUED_TOKEN);
+    expect(r.launchedJwt).toBe(GUEST_TOKEN);
   });
 
   test("5xx from POST /me/consent is ignored and the session continues", async () => {
@@ -708,6 +1211,49 @@ describe("consent re-prompt for existing users", () => {
     expect(r.posted).toBe(false);
   });
 
+  test("startup fetches /me once, hands it to the TUI, and a blocked update never fetches it (#1912)", async () => {
+    const stub = startStub({ meConsentVersion: CONSENT_VERSION });
+    const dir = tempDir();
+    const credentialsPath = join(dir, "credentials.json");
+    await saveJwt(credentialsPath, "good-jwt", { issuer: stub.url });
+    let meBeforeLaunch = 0;
+    let startupMe: { me: object; jwt: string; at: number } | undefined;
+    await run(
+      baseDeps({
+        baseUrl: stub.url,
+        agentDir: dir,
+        credentialsPath,
+        stdinIsTTY: true,
+        launchPi: async (o) => {
+          startupMe = o.startupMe;
+          meBeforeLaunch = stub.requests.filter((r) => r.method === "GET" && r.path === "/me").length;
+        },
+        log: () => {},
+      }),
+    );
+    expect(meBeforeLaunch).toBe(1);
+    expect(startupMe?.jwt).toBe("good-jwt");
+    expect(startupMe?.me).toMatchObject({ consent_version: CONSENT_VERSION });
+
+    // GET /me records return_bonus_card_shown server-side, so an update block must exit before asking for it.
+    const blockedDir = tempDir();
+    const blockedCreds = join(blockedDir, "credentials.json");
+    await saveJwt(blockedCreds, "good-jwt", { issuer: stub.url });
+    const before = stub.requests.filter((r) => r.path === "/me").length;
+    const code = await run(
+      baseDeps({
+        baseUrl: stub.url,
+        agentDir: blockedDir,
+        credentialsPath: blockedCreds,
+        checkClientVersion: async () => ({ action: "block" }),
+        log: () => {},
+      }),
+    );
+    stub.stop();
+    expect(code).toBe(1);
+    expect(stub.requests.filter((r) => r.path === "/me").length).toBe(before);
+  });
+
   test("field missing (old server) -> no prompt", async () => {
     const r = await runWith(undefined, false);
     expect(r.prompted).toBe(0);
@@ -716,12 +1262,14 @@ describe("consent re-prompt for existing users", () => {
 });
 
 describe("required-update relaunch wiring in run.ts", () => {
-  const BELOW_MIN_MSG = "free-pi-cli is below the required minimum version; update with: npx free-pi-cli@latest";
+  const UPDATE_MSG =
+    `free-pi-cli ${CLI_VERSION} is below the required minimum (0.9.0). From a trusted folder (for example: cd ~), run:\n  npx --yes free-pi-cli@latest\nor, for a global install: npm i -g free-pi-cli@latest`;
 
-  async function runBlocked(opts: {
-    relaunch?: RunDeps["relaunchLatest"];
-    check?: Awaited<ReturnType<RunDeps["checkClientVersion"]>>;
-  }) {
+  async function runBlocked(
+    check?: Awaited<ReturnType<RunDeps["checkClientVersion"]>>,
+    relaunch?: RunDeps["relaunchLatest"],
+    installMethod?: RunDeps["installMethod"],
+  ) {
     const stub = startStub();
     const dir = tempDir();
     let piLaunched = false;
@@ -734,8 +1282,9 @@ describe("required-update relaunch wiring in run.ts", () => {
         launchPi: async () => {
           piLaunched = true;
         },
-        checkClientVersion: async () => opts.check ?? { action: "block", latest: "0.9.0" },
-        relaunchLatest: opts.relaunch,
+        checkClientVersion: async () => check ?? { action: "block", latest: "0.9.0" },
+        relaunchLatest: relaunch,
+        installMethod,
         log: (m) => logs.push(m),
       }),
     );
@@ -743,73 +1292,84 @@ describe("required-update relaunch wiring in run.ts", () => {
     return { code, piLaunched, logs };
   }
 
-  test("below-min + relaunch ran -> returns the relaunched process's exit code, no pi launch, no fallback message", async () => {
-    let seenLatest: string | undefined;
-    const r = await runBlocked({
-      relaunch: async (latest) => {
-        seenLatest = latest;
-        return 0;
-      },
+  test("below-min + relaunch ran -> returns the child's exit code, passes the server version, no pi, no message", async () => {
+    let seen: string | undefined;
+    const r = await runBlocked(undefined, async (latest) => {
+      seen = latest;
+      return 3;
     });
-    expect(seenLatest).toBe("0.9.0");
-    expect(r.code).toBe(0);
-    expect(r.piLaunched).toBe(false);
-    expect(r.logs).not.toContain(BELOW_MIN_MSG);
-  });
-
-  test("below-min + relaunched child exits 3 -> run() exits 3", async () => {
-    const r = await runBlocked({ relaunch: async () => 3 });
+    expect(seen).toBe("0.9.0");
     expect(r.code).toBe(3);
+    expect(r.piLaunched).toBe(false);
+    expect(r.logs).not.toContain(UPDATE_MSG);
   });
 
-  test("below-min + relaunch declined/failed (undefined) -> today's message and exit 1", async () => {
-    const r = await runBlocked({ relaunch: async () => undefined });
+  test("below-min + relaunch declined (undefined) -> manual message, exit 1", async () => {
+    const r = await runBlocked(undefined, async () => undefined);
     expect(r.code).toBe(1);
     expect(r.piLaunched).toBe(false);
-    expect(r.logs).toContain(BELOW_MIN_MSG);
+    expect(r.logs).toContain(UPDATE_MSG);
+  });
+
+  test("below-min + relaunch reports a skip message -> that message replaces the generic one, exit 1", async () => {
+    const r = await runBlocked(undefined, async (_l, onSkip) => (onSkip?.("npm is broken"), undefined));
+    expect(r.code).toBe(1);
+    expect(r.logs).toContain("npm is broken");
+    expect(r.logs).not.toContain(UPDATE_MSG);
+  });
+
+  test("below-min with no relaunch dep -> manual message, exit 1", async () => {
+    const r = await runBlocked();
+    expect(r.code).toBe(1);
+    expect(r.logs).toContain(UPDATE_MSG);
+  });
+
+  test("below-min on an npx run -> the npx update line plus the stale-cache hint", async () => {
+    const r = await runBlocked({ action: "block", latest: "0.9.0", min: "0.9.0" }, async () => undefined, () => "npx");
+    expect(r.code).toBe(1);
+    const msg = r.logs.find((l) => l.includes("below the required minimum")) ?? "";
+    expect(msg).toContain(`free-pi-cli ${CLI_VERSION} is below the required minimum (0.9.0)`);
+    expect(msg).toContain("npx --yes free-pi-cli@latest");
+    expect(msg).toContain("npm cache clean --force");
+    expect(msg).not.toContain("npm i -g");
+  });
+
+  test("below-min on a global install -> the npm i -g update line", async () => {
+    const r = await runBlocked({ action: "block", latest: "0.9.0", min: "0.9.0" }, async () => undefined, () => "global");
+    expect(r.code).toBe(1);
+    const msg = r.logs.find((l) => l.includes("below the required minimum")) ?? "";
+    expect(msg).toContain(`free-pi-cli ${CLI_VERSION} is below the required minimum (0.9.0)`);
+    expect(msg).toContain("npm i -g free-pi-cli@latest");
+    expect(msg).not.toContain("npx --yes");
+  });
+
+  test("below-min names the server minimum, not just latest", async () => {
+    const r = await runBlocked({ action: "block", latest: "1.2.3", min: "0.9.9" }, async () => undefined, () => "global");
+    const msg = r.logs.find((l) => l.includes("below the required minimum")) ?? "";
+    expect(msg).toContain("(0.9.9)");
+    expect(msg).not.toContain("1.2.3");
   });
 
   test("optional update (notice) never relaunches", async () => {
     let relaunched = false;
-    const r = await runBlocked({
-      check: { action: "notice", latest: "0.9.0" },
-      relaunch: async () => {
-        relaunched = true;
-        return 0;
-      },
-    });
+    const r = await runBlocked({ action: "notice", latest: "0.9.0" }, async () => ((relaunched = true), 0));
     expect(relaunched).toBe(false);
     expect(r.piLaunched).toBe(true);
   });
 
-  test("a declined first-run consent still makes zero server calls and never relaunches", async () => {
-    const stub = startStub();
-    const dir = tempDir();
-    let relaunched = false;
-    const code = await run(
-      baseDeps({
-        baseUrl: stub.url,
-        agentDir: dir,
-        credentialsPath: join(dir, "credentials.json"),
-        promptConsent: async () => false,
-        relaunchLatest: async () => {
-          relaunched = true;
-          return 0;
-        },
-      }),
-    );
-    expect(code).not.toBe(0);
-    expect(relaunched).toBe(false);
-    expect(stub.requests.length).toBe(0);
-    stub.stop();
+  test("below-min does not launch pi", async () => {
+    const r = await runBlocked();
+    expect(r.code).toBe(1);
+    expect(r.piLaunched).toBe(false);
   });
+
 });
 
 describe("trial: server-reported model + notice (run.ts)", () => {
   test("prints the notice once and passes the model to launchPi", async () => {
     const dir = tempDir();
     const credentialsPath = join(dir, "credentials.json");
-    await saveJwt(credentialsPath, "test-jwt"); // returning user: skip login
+    await saveJwt(credentialsPath, "test-jwt", { issuer: "http://127.0.0.1:1" }); // returning user: skip login
     const logs: string[] = [];
     let launchedModel: string | undefined = "unset";
 
@@ -842,7 +1402,7 @@ describe("trial: server-reported model + notice (run.ts)", () => {
   test("no notice line when the server sends none", async () => {
     const dir = tempDir();
     const credentialsPath = join(dir, "credentials.json");
-    await saveJwt(credentialsPath, "test-jwt");
+    await saveJwt(credentialsPath, "test-jwt", { issuer: "http://127.0.0.1:1" });
     const logs: string[] = [];
 
     await run(
@@ -873,18 +1433,18 @@ describe("provider registration", () => {
     expect(config.models?.[0]?.id).toBe(MODEL_ID);
     const model = config.models?.[0];
     // ProviderModelConfig is a union; only chat models carry contextWindow.
-    expect(model && "contextWindow" in model ? model.contextWindow : undefined).toBe(1_048_576);
+    expect(model && "contextWindow" in model ? model.contextWindow : undefined).toBe(420_000);
     expect(config.models?.[0]?.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
   });
 
-  test("#28 R19/KTD-3: threads sessionId through as a static x-session-id header", () => {
+  test("threads sessionId through as a static x-session-id header", () => {
     const a = buildProviderConfig("http://example.test:4321", "jwt-abc", "session-a", [{ id: MODEL_ID, name: "DeepSeek V4 Flash" }]);
-    // #37: x-client-version rides alongside x-session-id on every completion.
+    // The x-client-version header rides alongside x-session-id on every completion.
     expect(a.headers).toEqual({ "x-session-id": "session-a", "x-client-version": CLI_VERSION });
 
     // Stable across repeated calls with the same sessionId, different across
     // two different sessionIds — a process's identity is fixed for its
-    // lifetime (KTD-3: generated once per launchPi() call).
+    // lifetime (generated once per launchPi() call).
     const aAgain = buildProviderConfig("http://example.test:4321", "jwt-abc", "session-a", [{ id: MODEL_ID, name: "DeepSeek V4 Flash" }]);
     expect(aAgain.headers).toEqual(a.headers);
 
@@ -998,7 +1558,7 @@ describe("pollForToken network resilience", () => {
       pollForToken(closedUrl, "sess-x", 0, async () => {
         slept++;
       }),
-    ).rejects.toThrow(/network unreachable after 6 attempts/);
+    ).rejects.toThrow(/Can't reach free-pi/);
     expect(slept).toBe(5);
     server.stop(true);
   });
@@ -1010,8 +1570,126 @@ describe("startDeviceFlow network resilience", () => {
     const deadUrl = `http://localhost:${dead.port}`;
     dead.stop(true);
     const started = Date.now();
-    await expect(startDeviceFlow(deadUrl)).rejects.toThrow(/network unreachable after 4 attempts/);
+    await expect(startDeviceFlow(deadUrl)).rejects.toThrow(/Can't reach free-pi/);
     // 3 backoff sleeps of 1.5s/3s/4.5s = 9s minimum wall time proves retries ran.
     expect(Date.now() - started).toBeGreaterThan(8_000);
   }, 30_000);
+});
+
+describe("retain.first_task first-run hint", () => {
+  async function firstRun(firstTask: "control" | "treatment" | undefined, argv?: string[]) {
+    const stub = startStub({ firstTask });
+    const dir = tempDir();
+    const logs: string[] = [];
+    let exposures = 0;
+    await run(
+      baseDeps({
+        baseUrl: stub.url,
+        agentDir: dir,
+        credentialsPath: join(dir, "credentials.json"),
+        log: (m) => logs.push(m),
+        reportFirstTaskExposure: () => exposures++,
+      }),
+      argv,
+    );
+    stub.stop();
+    return { out: logs.join("\n"), exposures };
+  }
+
+  test("treatment shows the hint once and records one exposure", async () => {
+    const { out, exposures } = await firstRun("treatment");
+    expect(out).toContain("Tell free-pi what to build");
+    expect(out.split("Explain how this project is organized").length + out.split("doesn't look like a project").length).toBe(3);
+    expect(exposures).toBe(1);
+  });
+
+  test("control and experiment-off show nothing and record no exposure", async () => {
+    for (const v of ["control", undefined] as const) {
+      const { out, exposures } = await firstRun(v);
+      expect(out).not.toContain("Explain how this project is organized");
+      expect(out).not.toContain("doesn't look like a project");
+      expect(exposures).toBe(0);
+    }
+  });
+
+  test("a launch with a prompt on the command line skips the hint", async () => {
+    const { exposures } = await firstRun("treatment", ["node", "free-pi-cli", "fix the bug"]);
+    expect(exposures).toBe(0);
+  });
+
+  test("a returning user (JWT on disk) never sees it", async () => {
+    const dir = tempDir();
+    const credentialsPath = join(dir, "credentials.json");
+    await saveJwt(credentialsPath, "test-jwt", { issuer: "http://127.0.0.1:1" });
+    const logs: string[] = [];
+    await run(
+      baseDeps({ baseUrl: "http://127.0.0.1:1", agentDir: dir, credentialsPath, log: (m) => logs.push(m) }),
+      ["node", "free-pi-cli"],
+    );
+    expect(logs.join("\n")).not.toContain("Explain how this project is organized");
+  });
+
+  test("project detection: markers, solution files, empty folder, home", () => {
+    const home = tempDir();
+    const empty = tempDir();
+    expect(looksLikeProject(empty, home)).toBe(false);
+    for (const marker of ["package.json", "pyproject.toml", "Cargo.toml", "go.mod", ".git", "App.sln"]) {
+      const d = tempDir();
+      writeFileSync(join(d, marker), "");
+      expect(looksLikeProject(d, home)).toBe(true);
+    }
+    writeFileSync(join(home, "package.json"), "");
+    expect(looksLikeProject(home, home)).toBe(false);
+    expect(looksLikeProject(join(empty, "missing"), home)).toBe(false);
+  });
+
+  test("showFirstTaskHint picks the text for the directory", () => {
+    const home = tempDir();
+    const proj = tempDir();
+    writeFileSync(join(proj, "go.mod"), "");
+    const logs: string[] = [];
+    expect(showFirstTaskHint((m) => logs.push(m), proj, home)).toBe(FIRST_TASK_PROJECT_TEXT);
+    expect(showFirstTaskHint((m) => logs.push(m), home, home)).toBe(FIRST_TASK_EMPTY_TEXT);
+  });
+});
+
+describe("ad context consent gate", () => {
+  const launchOpts = async (env: string | undefined) => {
+    const stub = startStub();
+    const dir = tempDir();
+    const prev = process.env.FREEPI_NO_GRAVITY_PIXEL;
+    if (env === undefined) delete process.env.FREEPI_NO_GRAVITY_PIXEL;
+    else process.env.FREEPI_NO_GRAVITY_PIXEL = env;
+    let seen: Parameters<RunDeps["launchPi"]>[0] | undefined;
+    try {
+      await run(baseDeps({ baseUrl: stub.url, agentDir: dir, credentialsPath: join(dir, "credentials.json"), launchPi: async (o) => { seen = o; } }));
+    } finally {
+      if (prev === undefined) delete process.env.FREEPI_NO_GRAVITY_PIXEL;
+      else process.env.FREEPI_NO_GRAVITY_PIXEL = prev;
+      stub.stop();
+    }
+    return seen;
+  };
+
+  test("after consent, launchPi gets adContext with a redactor; FREEPI_NO_GRAVITY_PIXEL=1 turns it off", async () => {
+    const on = await launchOpts(undefined);
+    expect(on!.adContext).toBeDefined();
+    expect(on!.adContext!.redact("key sk-or-v1-" + "a1b2c3d4".repeat(8))).not.toContain("a1b2c3d4");
+    expect((await launchOpts("1"))!.adContext).toBeUndefined();
+  });
+
+  test("opted out: completions carry x-ad-context: none; consented: no such header", async () => {
+    const { adOptOutHeaders } = await import("../src/provider");
+    expect(adOptOutHeaders((await launchOpts("1"))!.adContext)).toEqual({ "x-ad-context": "none" });
+    expect(adOptOutHeaders((await launchOpts(undefined))!.adContext)).toEqual({});
+  });
+
+  test("declining consent never launches pi, so no ad context can be sent", async () => {
+    const stub = startStub();
+    const dir = tempDir();
+    let launched = false;
+    await run(baseDeps({ baseUrl: stub.url, agentDir: dir, credentialsPath: join(dir, "credentials.json"), promptConsent: async () => false, launchPi: async () => { launched = true; } }));
+    stub.stop();
+    expect(launched).toBe(false);
+  });
 });

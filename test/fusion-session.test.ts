@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -126,7 +126,7 @@ async function createFusionSession(baseUrl: string, cwd: string, sessionId: stri
 }
 
 describe("Fusion production session routing", () => {
-  test("selects Fusion, hands off after a successful write, then replans on the next user message", async () => {
+  test("explores on the executor, plans once on the planner, builds on the executor, then explores again on the next user message", async () => {
     let openStreams = 0;
     let maxOpenStreams = 0;
     const requestModels: string[] = [];
@@ -149,9 +149,14 @@ describe("Fusion production session routing", () => {
           const body = await req.json() as { model?: string };
           const model = body.model ?? "";
           requestModels.push(model);
-          const responseBody = requestModels.length === 1
-            ? toolCallSse(model, "fusion-write", "write", { path: filePath, content: "written by Fusion\n" })
-            : finalTextSse(model, `fusion-response-${requestModels.length}`);
+          const n = requestModels.length;
+          const responseBody = n === 1
+            ? toolCallSse(model, "fusion-handoff", "fusion_plan", { summary: "need a file written" })
+            : n === 2
+              ? toolCallSse(model, "fusion-todo", "todo", { action: "add", text: "write the file" })
+              : n === 3
+                ? toolCallSse(model, "fusion-write", "write", { path: filePath, content: "written by Fusion\n" })
+                : finalTextSse(model, `fusion-response-${n}`);
           return trackedResponse(responseBody, closeStream);
         } catch (error) {
           closeStream();
@@ -178,14 +183,12 @@ describe("Fusion production session routing", () => {
       await session.waitForIdle();
 
       expect(readFileSync(filePath, "utf8")).toBe("written by Fusion\n");
-      expect(requestModels).toEqual([
-        FUSION_PLANNER_ID,
-        FUSION_EXECUTOR_ID,
-        FUSION_PLANNER_ID,
-      ]);
+      // explore (executor) -> exactly one planner request -> build (executor); the next user message explores again.
+      const expected = [FUSION_EXECUTOR_ID, FUSION_PLANNER_ID, FUSION_EXECUTOR_ID, FUSION_EXECUTOR_ID, FUSION_EXECUTOR_ID];
+      expect(requestModels).toEqual(expected);
       expect(
         session.state.messages.flatMap((message) => message.role === "assistant" ? [message.model] : []),
-      ).toEqual([FUSION_PLANNER_ID, FUSION_EXECUTOR_ID, FUSION_PLANNER_ID]);
+      ).toEqual(expected);
       expect(session.model?.id).toBe(FUSION_PICKER_ID);
       expect(maxOpenStreams).toBe(1);
       expect(openStreams).toBe(0);
@@ -220,6 +223,9 @@ describe("Fusion production session routing", () => {
           const model = body.model ?? "";
           requestModels.push(model);
           if (requestModels.length === 1) {
+            return trackedResponse(toolCallSse(model, "fusion-handoff", "fusion_plan", { summary: "s" }), closeStream);
+          }
+          if (requestModels.length === 2) {
             const errorEnvelope = JSON.stringify({
               code: "upstream_error",
               message: "upstream responded 503",
@@ -255,12 +261,12 @@ describe("Fusion production session routing", () => {
       await session.prompt("Ask the planner to make a small plan.");
       await session.waitForIdle();
 
-      expect(requestModels).toEqual([FUSION_PLANNER_ID, FUSION_EXECUTOR_ID]);
+      expect(requestModels).toEqual([FUSION_EXECUTOR_ID, FUSION_PLANNER_ID, FUSION_EXECUTOR_ID]);
       expect(retryStarts).toEqual([1]);
       expect(retryEnds).toEqual([true]);
       expect(
         session.state.messages.flatMap((message) => message.role === "assistant" ? [message.model] : []),
-      ).toEqual([FUSION_EXECUTOR_ID]);
+      ).toEqual([FUSION_EXECUTOR_ID, FUSION_EXECUTOR_ID]);
       expect(session.model?.id).toBe(FUSION_PICKER_ID);
       expect(maxOpenStreams).toBe(1);
       expect(openStreams).toBe(0);
@@ -269,4 +275,72 @@ describe("Fusion production session routing", () => {
       stub.stop(true);
     }
   }, 20_000);
+
+  test("a text-only planner response continues once on the executor", async () => {
+    const requestModels: string[] = [];
+    const cwd = tempDir("free-pi-fusion-stall-cwd-");
+    const stub = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        if (req.method !== "POST" || new URL(req.url).pathname !== "/v1/chat/completions") return new Response("not found", { status: 404 });
+        const body = await req.json() as { model?: string };
+        const model = body.model ?? "";
+        requestModels.push(model);
+        const n = requestModels.length;
+        const text = n === 1
+          ? toolCallSse(model, "fusion-handoff", "fusion_plan", { summary: "s" })
+          : finalTextSse(model, `fusion-stall-${n}`);
+        return trackedResponse(text, () => {});
+      },
+    });
+    let disposeSession: (() => void) | undefined;
+    try {
+      const { session, fusionModel } = await createFusionSession(stub.url.toString().replace(/\/$/, ""), cwd, "session-fusion-stall");
+      disposeSession = () => session.dispose();
+      await session.setModel(fusionModel);
+      await session.prompt("Plan something.");
+      await session.waitForIdle();
+      // explore -> planner (text only) -> one continuation on the executor, then the turn ends.
+      expect(requestModels).toEqual([FUSION_EXECUTOR_ID, FUSION_PLANNER_ID, FUSION_EXECUTOR_ID]);
+    } finally {
+      disposeSession?.();
+      stub.stop(true);
+    }
+  }, 20_000);
+
+  test("an edit attempted by the planner is blocked in a real session", async () => {
+    const requestModels: string[] = [];
+    const cwd = tempDir("free-pi-fusion-planner-edit-cwd-");
+    const filePath = join(cwd, "planner-wrote.txt");
+    const stub = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        if (req.method !== "POST" || new URL(req.url).pathname !== "/v1/chat/completions") return new Response("not found", { status: 404 });
+        const body = await req.json() as { model?: string };
+        const model = body.model ?? "";
+        requestModels.push(model);
+        const n = requestModels.length;
+        const text = n === 1
+          ? toolCallSse(model, "fusion-handoff", "fusion_plan", { summary: "s" })
+          : n === 2
+            ? toolCallSse(model, "planner-write", "write", { path: filePath, content: "planner wrote\n" })
+            : finalTextSse(model, `done-${n}`);
+        return trackedResponse(text, () => {});
+      },
+    });
+    let disposeSession: (() => void) | undefined;
+    try {
+      const { session, fusionModel } = await createFusionSession(stub.url.toString().replace(/\/$/, ""), cwd, "session-fusion-planner-edit");
+      disposeSession = () => session.dispose();
+      await session.setModel(fusionModel);
+      await session.prompt("Do a task.");
+      await session.waitForIdle();
+      expect(requestModels.slice(0, 2)).toEqual([FUSION_EXECUTOR_ID, FUSION_PLANNER_ID]);
+      expect(existsSync(filePath)).toBe(false);
+    } finally {
+      disposeSession?.();
+      stub.stop(true);
+    }
+  }, 20_000);
 });
+

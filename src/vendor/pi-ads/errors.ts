@@ -40,7 +40,7 @@ export function mapErrorCode(code: ErrorCode): string {
     case "concurrent":
       return "only one request at a time on the free tier — wait for the current one to finish";
     case "concurrent_session":
-      return "another free-pi session for your account is already active";
+      return "this account is already at its session limit — run /close-other-session or wait for a slot";
     case "context_ceiling":
       return "this conversation is too large for free-pi's context limit";
     case "upstream_error":
@@ -52,11 +52,57 @@ export function mapErrorCode(code: ErrorCode): string {
     case "upgrade_required":
       return "your free-pi-cli is out of date — run `npx free-pi-cli@latest`";
     case "hourly_ceiling":
-      return "too many requests this hour on the free tier — wait for the Retry-After window";
+      return "daily allowance still applies — it refills at midnight UTC";
     case "account_review":
       return "this account is under review — contact support";
     case "ads_required":
-      return "ads aren't displaying for this account, so free completions are paused — run free-pi through `npx free-pi-cli`, then retry";
+      return "ads aren't displaying for this account, so free completions are paused — run free-pi through `npx free-pi-cli@latest`, then retry";
+    case "guest_allowance":
+      return "guest trial used up — run /login to sign in (GitHub recommended for the larger daily allowance)";
+    case "guest_unavailable":
+    case "guest_login_required":
+      return "this needs a sign-in — run /login (GitHub recommended for the larger daily allowance)";
+    case "region_unavailable":
+      return "free-pi is not available in your region";
+    case "model_requires_credits":
+      return "this model needs purchased credits in your region — run /buy-credits, or switch to the default model";
+    case "premium_allowance":
+      return "premium allowance used up today — switch to the default model with /model, or run /buy-credits";
+    case "model_at_capacity":
+      return "this model is busy right now — try again in a few minutes, or switch models with /model";
+    case "context_too_long_for_fallback":
+      return "this conversation is too long for this model right now — run /compact, or switch to a cheaper model with /model";
+    case "context_too_long":
+      return "this conversation is too long — run /compact or start a new session with /new";
+    case "reward_required":
+      return "This model is only for reward holders. Finish an EARN task from your terminal to unlock it, or switch models with /model.";
+    case "subagents_unavailable":
+      return "Subagents run on the free Particle model, or with credits. Switch with /model or run /buy-credits.";
+    case "first_prompt_too_long":
+      return "new and guest accounts can send only short messages until they are verified — shorten your message, or sign in with GitHub to lift the limit";
+    // Codes the server sends outside the limit vocabulary. This meter never maps them (it only infers daily_cap, see
+    // inferErrorFromRemainingBudget), and before they were declared they also fell through to the throw below.
+    case "bad_request":
+    case "payload_too_large":
+    case "rate_limited":
+    case "unauthorized":
+    case "denied":
+    case "expired":
+    case "account_ceiling":
+    case "access_denied":
+    case "expired_token":
+    case "failed":
+    case "install_in_use":
+    case "misconfigured":
+    case "bug_report_limit":
+    case "ip_blocked":
+    case "request_aborted":
+    case "insufficient_credits":
+    case "upstream_rate_limited":
+    case "video_unavailable_for_account":
+    case "not_found":
+    case "already_used":
+      throw new Error(`unhandled error code: ${code}`);
     default:
       return assertExhaustiveErrorCode(code);
   }

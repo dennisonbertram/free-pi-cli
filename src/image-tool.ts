@@ -11,6 +11,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { getCapabilities, Image, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { friendlyStatus, friendlyThrown } from "./friendly-error";
 
 export const IMAGE_TOOL_NAME = "generate_image";
 
@@ -34,6 +35,8 @@ export const IMAGE_GUIDELINES = [
 ];
 
 const ERROR_TEXT: Record<string, string> = {
+  guest_login_required: "This tool needs a sign-in; the guest trial cannot use it. Do not retry or work around it; tell the user to run /login (it also gives a free daily allowance), and continue without this tool.",
+  guest_unavailable: "The guest trial is not available right now. Do not retry; tell the user to run /login to sign in, and continue without this tool.",
   daily_cap: "The user's free allowance for today is used up. Do not retry. Tell the user they can get credits at freepi.ai/extra-credits, and continue without this tool.",
   rolling_cap: "The user's short-term usage limit is reached. Do not retry; continue without this tool.",
   rate_limited: "Too many image requests right now. Do not call generate_image again in this turn unless the user asks.",
@@ -59,10 +62,9 @@ async function post(opts: CreateImageToolOptions, body: unknown, signal: AbortSi
     const code = j.error?.code ?? j.code ?? "";
     const mapped = ERROR_TEXT[code];
     if (mapped) return { ok: false, text: mapped };
-    return { ok: false, text: `Request failed (HTTP ${res.status}): ${j.error?.message ?? j.message ?? "no message"}` };
+    return { ok: false, text: friendlyStatus(res.status, "model", j.error?.message ?? j.message) };
   } catch (e) {
-    if (e instanceof Error && e.name === "TimeoutError") return { ok: false, text: "Image generation timed out after 120 seconds." };
-    return { ok: false, text: `Request failed: ${String(e)}` };
+    return { ok: false, text: friendlyThrown(e) };
   }
 }
 
@@ -146,7 +148,8 @@ export function createImageToolExtension(opts: CreateImageToolOptions): InlineEx
             const fh = await open(join(opts.cwd ?? process.cwd(), rel), "wx");
             try { await fh.writeFile(buf); } finally { await fh.close(); }
           } catch (e) {
-            return fail(`Could not save the image: ${String(e)}`);
+            const why = ({ EACCES: "permission denied", EPERM: "permission denied", ENOSPC: "the disk is full", ENOENT: "the folder does not exist" } as Record<string, string>)[(e as NodeJS.ErrnoException).code ?? ""] ?? "it could not be written";
+            return fail(`Couldn't save the image to images: ${why}.`);
           }
           return done(
             `Saved image to ${rel} (${ext}, ${buf.length} bytes). You cannot see the image; reference this path in your answer or code, and tell the user you could not check how it looks.`,

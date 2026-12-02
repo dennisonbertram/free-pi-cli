@@ -5,14 +5,15 @@ function fakeFetch(handler: () => Response | Promise<Response>): typeof fetch {
   return (async () => handler()) as unknown as typeof fetch;
 }
 
-describe("checkClientVersion (#37)", () => {
+describe("checkClientVersion", () => {
   test("block: cli version below min", async () => {
     const fetchImpl = fakeFetch(() => Response.json({ min: "0.2.0", latest: "0.3.0" }));
-    // #37 codex fix: block now carries `latest` too, so the auto-update
-    // message downstream can name the version.
+    // The block carries `min` and `latest`, so the update
+    // message downstream can name the running and required versions.
     expect(await checkClientVersion("https://api.test", "0.1.0", fetchImpl)).toEqual({
       action: "block",
       latest: "0.3.0",
+      min: "0.2.0",
     });
   });
 
@@ -94,5 +95,22 @@ describe("checkClientVersion (#37)", () => {
       const fetchImpl = fakeFetch(() => Response.json({ min: "0.1.0", latest: "0.3.0" }));
       expect(await checkClientVersion("https://api.test", "0.3.0", fetchImpl)).toEqual({ action: "ok" });
     });
+  });
+
+  test("threads experiments and sends the JWT when given", async () => {
+    let auth = "";
+    const fetchImpl = (async (_url: URL, init?: RequestInit) => {
+      auth = new Headers(init?.headers).get("authorization") ?? "";
+      return Response.json({
+        min: "0.1.0",
+        latest: "0.3.0",
+        experiments: { resume_on_launch: { variant: "treatment", recent_hours: 36 } },
+      });
+    }) as unknown as typeof fetch;
+    expect(await checkClientVersion("https://api.test", "0.3.0", fetchImpl, "jwt-1")).toEqual({
+      action: "ok",
+      experiments: { resume_on_launch: { variant: "treatment", recent_hours: 36 } },
+    });
+    expect(auth).toBe("Bearer jwt-1");
   });
 });

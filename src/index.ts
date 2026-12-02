@@ -15,11 +15,23 @@
 // which is when undici finally loads, on a runtime we've confirmed can handle it.
 import * as zlib from "node:zlib";
 import { zstdSupportError } from "./node-check";
+import { brandProcessTitle } from "./resume-line";
+
+brandProcessTitle();
 
 const err = zstdSupportError(zlib, process.versions.node);
 if (err) {
   console.error(err);
   process.exit(1);
+}
+
+// Fast path (#1913): bare --version / --help print without loading the main chunk (~2 s).
+// Runs only AFTER the guard above. Anything else (extra args, other flags) goes to main().
+const argv = process.argv.slice(2);
+if (argv.length === 1 && ["--version", "-v", "--help", "-h", "help"].includes(argv[0] as string)) {
+  const { HELP_TEXT, versionLine } = await import("./cli-text");
+  console.log(argv[0] === "--version" || argv[0] === "-v" ? versionLine() : HELP_TEXT);
+  process.exit(0);
 }
 
 // Guard passed: load the real CLI (this is where undici gets pulled in).

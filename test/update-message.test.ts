@@ -1,0 +1,75 @@
+import { describe, expect, test } from "bun:test";
+import { blockUpdateMessage, detectInstallMethod } from "../src/update-message";
+
+describe("detectInstallMethod", () => {
+  test("npm_command=exec means an npx/npm exec run", () => {
+    expect(detectInstallMethod({ npm_command: "exec" }, "")).toBe("npx");
+  });
+
+  test("a user agent alone (npm run script, local bin) is ambiguous, so unknown", () => {
+    expect(detectInstallMethod({ npm_config_user_agent: "npm/10.9.0 node/v22.0.0", npm_command: "run-script" }, "")).toBe("unknown");
+  });
+
+  test("a project-local node_modules install is ambiguous, so unknown", () => {
+    expect(detectInstallMethod({}, "/repo/node_modules/free-pi-cli/dist/index.js")).toBe("unknown");
+  });
+
+  test("npm_lifecycle_event === npx means an npx run", () => {
+    expect(detectInstallMethod({ npm_lifecycle_event: "npx" }, "")).toBe("npx");
+  });
+
+  test("a script inside node_modules/free-pi-cli is a package install", () => {
+    expect(detectInstallMethod({}, "/usr/local/lib/node_modules/free-pi-cli/dist/index.js")).toBe("global");
+    expect(detectInstallMethod({}, "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\free-pi-cli\\dist\\index.js")).toBe("global");
+    expect(detectInstallMethod({}, "/home/u/.bun/install/global/node_modules/free-pi-cli/dist/index.js")).toBe("global");
+  });
+
+  test("the env markers win over the path (a local install run through npx)", () => {
+    expect(detectInstallMethod({ npm_lifecycle_event: "npx" }, "/repo/node_modules/free-pi-cli/dist/index.js")).toBe("npx");
+  });
+
+  test("no markers and no package path is unknown", () => {
+    expect(detectInstallMethod({}, "")).toBe("unknown");
+    expect(detectInstallMethod({}, "/home/u/develop/free-pi/packages/cli/dist/main.js")).toBe("unknown");
+  });
+});
+
+describe("blockUpdateMessage", () => {
+  const base = { running: "0.6.20", required: "0.6.21", latest: "0.6.26" };
+
+  test("npx installs get the npx command plus a stale-cache hint", () => {
+    const msg = blockUpdateMessage({ ...base, method: "npx" });
+    expect(msg).toContain("free-pi-cli 0.6.20 is below the required minimum (0.6.21).");
+    expect(msg).toContain("npx --yes free-pi-cli@latest");
+    expect(msg).toContain("npm cache clean --force");
+    expect(msg).not.toContain("clear-npx-cache");
+    expect(msg).not.toContain("npm i -g");
+  });
+
+  test("global installs get the npm i -g command (which clears the gate)", () => {
+    const msg = blockUpdateMessage({ ...base, method: "global" });
+    expect(msg).toContain("free-pi-cli 0.6.20 is below the required minimum (0.6.21).");
+    expect(msg).toContain("npm i -g free-pi-cli@latest");
+    expect(msg).not.toContain("npx --yes");
+  });
+
+  test("unknown installs get both commands", () => {
+    const msg = blockUpdateMessage({ ...base, method: "unknown" });
+    expect(msg).toContain("npx --yes free-pi-cli@latest");
+    expect(msg).toContain("npm i -g free-pi-cli@latest");
+  });
+
+  test("a missing minimum falls back to latest; neither drops the parenthetical", () => {
+    expect(blockUpdateMessage({ running: "0.6.20", latest: "0.6.26", method: "npx" })).toContain(
+      "required minimum (0.6.26)",
+    );
+    expect(blockUpdateMessage({ running: "0.6.20", method: "npx" })).toContain(
+      "free-pi-cli 0.6.20 is below the required minimum.",
+    );
+  });
+
+  test("a failed automatic update is called out", () => {
+    const msg = blockUpdateMessage({ ...base, method: "npx", autoUpdatedTo: "0.6.26" });
+    expect(msg).toContain("The automatic update to 0.6.26 did not take.");
+  });
+});

@@ -1,4 +1,4 @@
-// #28 R20/R20a: the explicit, tested no-subagent / no-second-concurrent-
+// The explicit, tested no-subagent / no-second-concurrent-
 // model-call guarantee. Two describe blocks:
 //
 //   SB1 (structural): buildRuntimeOptions()'s own output — the extension
@@ -15,7 +15,7 @@
 // What this does NOT prove: that a user hasn't hand-edited their own local
 // `~/.free-pi/agent/extensions/` directory (see the plan's Gap Analysis) —
 // that is a client-machine trust boundary this project doesn't claim to
-// close. R19 (the session lease, apps/server/src/agent-sessions.ts) is the
+// close. R19 (the server-side session lease) is the
 // server-side backstop for that residual case, not this test.
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -32,9 +32,16 @@ import { MODEL_ID, SAFE_TOOLS } from "../src/provider";
 import { USAGE_TOOL_NAME } from "../src/usage-tool";
 import { DOCS_LOOKUP_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from "../src/web-tools";
 import { IMAGE_TOOL_NAME } from "../src/image-tool";
+import { ARTIFACT_TOOL_NAME } from "../src/artifact-tool";
+import { CREATE_WEBSITE_TOOL_NAME, MANAGE_WEBSITES_TOOL_NAME } from "../src/sites-tool";
+import { VISION_TOOL_NAME } from "../src/vision-tool";
 import { BUY_TOOL_NAME } from "../src/buy-tool";
 import { DOCS_TOOL_NAME } from "../src/docs-tool";
 import { TODO_TOOL_NAME } from "../src/todo-tool";
+import { FUSION_PLAN_TOOL } from "../src/fusion";
+import { SEND_MESSAGE_TOOL, SUBAGENT_TOOL } from "../src/subagents";
+import { STACK_TOOL_NAME } from "../src/stack-tool";
+import { resetAllowanceCache } from "../src/allowance-counter";
 
 function tempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -44,39 +51,60 @@ function baseOpts(baseUrl: string): LaunchOptions {
   return { baseUrl, jwt: "test-jwt", agentDir: tempDir("free-pi-agentdir-") };
 }
 
-describe("closed extension list (#28 R20, SB1)", () => {
+describe("closed extension list", () => {
   test("pi's install telemetry (pi.dev/api/report-install) is disabled", () => {
     const opts = buildRuntimeOptions(baseOpts("http://example.test"), "session-a");
     expect(opts.settingsManager.getEnableInstallTelemetry()).toBe(false);
     expect(process.env.PI_TELEMETRY).toBe("0");
-    // pi 1.2.0 default changes we pin back to 0.84 behavior.
-    expect(opts.settingsManager.getTuiMode()).toBe("regular");
+    // pi 1.2.0 default we keep: fullscreen, so a plain click on an ad opens it.
+    expect(opts.settingsManager.getTuiMode()).toBe("fullscreen");
+    expect(opts.settingsManager.getFullscreenCopyOnSelect()).toBe(true);
+    // pi 1.2.0 default we pin back to 0.84 behavior.
     expect(opts.settingsManager.getThemeSetting()).toBe("light/dark");
   });
 
-  test("buildRuntimeOptions registers exactly the seventeen known extensions — no more, no less", () => {
+  test("buildRuntimeOptions registers exactly the thirty-two known extensions — no more, no less", () => {
     const opts = buildRuntimeOptions(baseOpts("http://example.test"), "session-a");
-    // #226: the closed set deliberately grew to six with free-pi-buy-tool;
+    // The closed set deliberately grew to six with free-pi-buy-tool;
     // 2026-09-01: to seven with free-pi-error-notice (one readable line on a
     // 429); 2026-09-03: to eight with free-pi-header (the startup header,
     // U1/U2); 2026-09-03: to nine with free-pi-docs-tool (the free_pi_docs
     // tool, U2). Any further addition must be a reviewed, deliberate edit —
-    // never accidental. 2026-10-20: to sixteen with free-pi-web-tools (web_search, docs_lookup); to seventeen with free-pi-image-tool (generate_image).
+    // never accidental. 2026-10-17: free-pi-hive (hive mode; its tool_call gate only
+    // acts after a guest prompt). 2026-10-20: free-pi-web-tools (web_search, docs_lookup)
+    // and free-pi-image-tool (generate_image), reaching eighteen; 2026-10-25: free-pi-output-limit (clearer tool error when a call is cut off by the output limit); 2026-10-26: free-pi-vision-tool (look_at_image), twenty; free-pi-upgrade-notice (restart notice + slow-server hint, UI only), twenty-one; 2026-10-29: free-pi-tool-outcomes (reports failed tool-call ids in a request header for traces), twenty-two; 2026-11-02: free-pi-cost-experiment (cost A/B arms, inert without a server-assigned arm), twenty-three; 2026-11-05: free-pi-subagents (the `subagent` and `send_message` tools, in-process subagents; active only on Particle or with purchased credit), twenty-four; 2026-11-12: free-pi-remote (the Telegram remote; its command is always shown and its tool_call gate only acts in a turn started from Telegram), twenty-five; 2026-11-18: free-pi-ads-tool-gate (part of the ads extension: registered last, so its tool_call handler sees only calls every guard let through; a BYO run becomes an ad run there), twenty-six, and it must stay last; 2026-11-20: free-pi-artifact-tool (create_artifact, publishes a page to here.now), twenty-seven; free-pi-docs-section (replaces pi's <docs> prompt section, whose docs/mcp.md pointer taught the model `pi mcp login`, #1928), twenty-eight; 2026-11-23: free-pi-stack-tool (freepi_stack, the paid GEO report tools through POST /tools/stack), twenty-nine; 2026-11-25: free-pi-compact-fallback (recovery continues when the compaction summary itself hits the output token cap, #1943), thirty; 2026-11-24: free-pi-sites-tool (free_pi_sites, FreePi Sites publish and manage through the server), thirty-one — and that same day the list of tool names inside it was split into create_website + manage_websites (one extension still registers both, so the extension count is unchanged); create_artifact became a local-only artifact writer and here.now was dropped entirely; 2026-11-22: free-pi-herdr (native Herdr pane reports; no-op outside Herdr), thirty-two.
+    expect(opts.extensionNames.at(-1)).toBe("free-pi-ads-tool-gate");
     expect([...opts.extensionNames].sort()).toEqual(
       [
         "free-pi-ads",
+        "free-pi-ads-tool-gate",
+        "free-pi-cost-experiment",
         "free-pi-buy-tool",
         "free-pi-commands",
+        "free-pi-compact-fallback",
+        "free-pi-docs-section",
         "free-pi-docs-tool",
         "free-pi-error-notice",
+        "free-pi-upgrade-notice",
         "free-pi-fusion",
         "free-pi-header",
+        "free-pi-herdr",
+        "free-pi-hive",
+        "free-pi-remote",
         "free-pi-image-tool",
+        "free-pi-artifact-tool",
+        "free-pi-sites-tool",
+        "free-pi-stack-tool",
+        "free-pi-subagents",
+        "free-pi-svg-tool",
+        "free-pi-output-limit",
+        "free-pi-tool-outcomes",
         "free-pi-provider",
         "free-pi-tool-aliases",
         "free-pi-todo",
         "free-pi-tool-guard",
         "free-pi-usage-tool",
+        "free-pi-vision-tool",
         "free-pi-web-tools",
         "pi-codemode",
         "pi-mcp",
@@ -92,7 +120,7 @@ describe("closed extension list (#28 R20, SB1)", () => {
     expect([...(settings.defaultTools ?? [])].sort()).toEqual([...SAFE_TOOLS, TODO_TOOL_NAME].sort());
   });
 
-  test("settings carry quietStartup: true (KTD1, hides pi's own header)", () => {
+  test("settings carry quietStartup: true (hides pi's own header)", () => {
     const opts = buildRuntimeOptions(baseOpts("http://example.test"), "session-quiet");
     const settings = opts.settingsManager.getGlobalSettings();
     expect(settings.quietStartup).toBe(true);
@@ -106,10 +134,18 @@ describe("closed extension list (#28 R20, SB1)", () => {
         USAGE_TOOL_NAME,
         BUY_TOOL_NAME,
         DOCS_TOOL_NAME,
+        STACK_TOOL_NAME,
         WEB_SEARCH_TOOL_NAME,
         DOCS_LOOKUP_TOOL_NAME,
         IMAGE_TOOL_NAME,
+        VISION_TOOL_NAME,
+        ARTIFACT_TOOL_NAME,
+        CREATE_WEBSITE_TOOL_NAME,
+        MANAGE_WEBSITES_TOOL_NAME,
         TODO_TOOL_NAME,
+        FUSION_PLAN_TOOL,
+        SUBAGENT_TOOL,
+        SEND_MESSAGE_TOOL,
         "codemode",
         "tool_search",
         // MCP patterns, so direct-exposure user servers are declared (2026-10-14).
@@ -119,12 +155,12 @@ describe("closed extension list (#28 R20, SB1)", () => {
         "read_mcp_resource",
       ].sort(),
     );
-    for (const name of ["subagent", "background_bash", "task", "agent", "sub_agent", "spawn_agent"]) {
+    for (const name of ["background_bash", "task", "agent", "sub_agent", "spawn_agent"]) {
       expect(opts.tools).not.toContain(name);
     }
   });
 
-  test("resolveModelName (KTD6): catalog name, then model id, then MODEL_ID", () => {
+  test("resolveModelName: catalog name, then model id, then MODEL_ID", () => {
     expect(
       resolveModelName({
         baseUrl: "http://example.test",
@@ -151,8 +187,8 @@ describe("closed extension list (#28 R20, SB1)", () => {
     ).toBe(MODEL_ID);
   });
 
-  test("SAFE_TOOLS / ALLOWED_TOOL_NAMES never contain a subagent/background-execution tool name", () => {
-    const forbidden = ["subagent", "background_bash", "task", "agent", "sub_agent", "spawn_agent"];
+  test("SAFE_TOOLS / ALLOWED_TOOL_NAMES never contain a background-execution or foreign subagent tool name", () => {
+    const forbidden = ["background_bash", "task", "agent", "sub_agent", "spawn_agent"];
     for (const name of forbidden) {
       expect(SAFE_TOOLS as readonly string[]).not.toContain(name);
       expect(ALLOWED_TOOL_NAMES).not.toContain(name);
@@ -160,7 +196,7 @@ describe("closed extension list (#28 R20, SB1)", () => {
   });
 
   test("codemode and tool_search are the only new non-MCP names beyond the 2026-10-13 todo tool", () => {
-    const known = [...SAFE_TOOLS, USAGE_TOOL_NAME, BUY_TOOL_NAME, DOCS_TOOL_NAME, WEB_SEARCH_TOOL_NAME, DOCS_LOOKUP_TOOL_NAME, IMAGE_TOOL_NAME, TODO_TOOL_NAME];
+    const known = [...SAFE_TOOLS, USAGE_TOOL_NAME, BUY_TOOL_NAME, DOCS_TOOL_NAME, STACK_TOOL_NAME, WEB_SEARCH_TOOL_NAME, DOCS_LOOKUP_TOOL_NAME, IMAGE_TOOL_NAME, VISION_TOOL_NAME, ARTIFACT_TOOL_NAME, CREATE_WEBSITE_TOOL_NAME, MANAGE_WEBSITES_TOOL_NAME, TODO_TOOL_NAME, FUSION_PLAN_TOOL, SUBAGENT_TOOL, SEND_MESSAGE_TOOL];
     expect(ALLOWED_TOOL_NAMES.filter((n) => !known.includes(n)).sort()).toEqual(["codemode", "tool_search"]);
     expect(ALLOWED_TOOL_NAMES.some((n) => n.startsWith("mcp__"))).toBe(false);
   });
@@ -232,7 +268,7 @@ function finalTextSse(): string {
   return sseFrame(start) + sseFrame(end) + "data: [DONE]\n\n";
 }
 
-describe("dynamic: a real multi-turn tool-calling AgentSession never opens a 2nd concurrent completion (#28 R20, SB2)", () => {
+describe("dynamic: a real multi-turn tool-calling AgentSession never opens a 2nd concurrent completion", () => {
   test("drives buildRuntimeOptions()'s real production wiring against a stub upstream", async () => {
     let openCount = 0;
     let maxOpen = 0;
@@ -416,4 +452,24 @@ describe("dynamic: codemode calling a user-added MCP server stays one request at
       stub.stop(true);
     }
   }, 30_000);
+});
+
+describe("the subagent tool (2026-11-05: deliberate change to the old no-subagent rule)", () => {
+  test("is model-only and not active for a non-Particle session without credit", async () => {
+    resetAllowanceCache();
+    const opts: LaunchOptions = { ...baseOpts("http://example.test"), models: [{ id: "deepseek-v4-flash", name: "Flash" }] };
+    const cwd = tempDir("free-pi-cwd-");
+    const { settingsManager, resourceLoaderOptions, tools } = buildRuntimeOptions(opts, "session-sub-off");
+    const services = await createAgentSessionServices({ cwd, agentDir: opts.agentDir, settingsManager, resourceLoaderOptions });
+    const { session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory(cwd), tools: [...tools] });
+    try {
+      await session.bindExtensions({});
+      const info = session.getAllTools().find((t) => t.name === SUBAGENT_TOOL) as { exposure?: string } | undefined;
+      expect(info?.exposure).toBe("model-only");
+      expect(session.getActiveToolNames()).not.toContain(SUBAGENT_TOOL);
+      expect(session.getActiveToolNames()).not.toContain(SEND_MESSAGE_TOOL);
+    } finally {
+      session.dispose();
+    }
+  });
 });

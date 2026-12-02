@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import pkg from "../package.json";
-import { highlightsFor } from "../src/changelog";
+import { CHANGELOG_HIGHLIGHTS, highlightsFor } from "../src/changelog";
 
 describe("changelog", () => {
   test("highlightsFor returns entries for a known version, undefined for an unknown one", () => {
@@ -11,5 +11,26 @@ describe("changelog", () => {
   test("the changelog has an entry matching package.json version (bump + changelog stay in sync)", () => {
     const version = (pkg as { version: string }).version;
     expect((highlightsFor(version) ?? []).length).toBeGreaterThan(0);
+    expect(CHANGELOG_HIGHLIGHTS[0]?.version).toBe(version);
+  });
+
+  test("0.6.19 announces ads changing per message", () => {
+    expect(highlightsFor("0.6.19")).toEqual(["The ad banner now refreshes when you send a message, not on a timer."]);
+  });
+
+  test("0.6.18 announces the ad loading fix", () => {
+    expect(highlightsFor("0.6.18")?.length).toBe(1);
+  });
+
+  test("0.6.17 announces fullscreen ad clicks and colored prompts", () => {
+    expect(highlightsFor("0.6.17")?.length).toBe(2);
+  });
+
+  test("0.6.16 announces Ultrafast as a premium-credit model", () => {
+    expect(highlightsFor("0.6.16")).toEqual([
+      "New premium model: DeepSeek V4.1 Flash Ultrafast. Find it in /model as 🔥🔥🔥 ultrafast. It uses premium credits only.",
+      "Subagents now need credits: they use premium credit, and up to 4 run at once.",
+      "Fusion plans with DeepSeek Flash, since the Claude models are retired.",
+    ]);
   });
 });

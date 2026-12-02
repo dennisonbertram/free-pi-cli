@@ -29,6 +29,7 @@ describe("buildBugRequest / mapBugFailure", () => {
       session_id: "s",
       cli_version: CLI_VERSION,
       model: "m",
+      client: "cli",
     });
   });
   test("maps statuses to distinct messages", () => {

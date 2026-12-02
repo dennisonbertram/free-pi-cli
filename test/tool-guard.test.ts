@@ -1,7 +1,6 @@
-// #28 R20a: unit test for the tool-guard extension's handler. Same
-// fake-ExtensionAPI technique packages/pi-ads/src/sandbox.test.ts already
-// uses (a Proxy recording `.on()` registrations) — this file only needs the
-// "tool_call" hook, not the full sandbox surface.
+// Unit test for the tool-guard extension's handler. Same
+// fake-ExtensionAPI technique (a Proxy recording `.on()` registrations) —
+// this file only needs the "tool_call" hook.
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { createToolGuardExtension } from "../src/tool-guard";
@@ -32,7 +31,7 @@ function toolCallEvent(toolName: string): ToolCallEvent {
   return { type: "tool_call", toolCallId: "call-1", toolName, input: {} } as unknown as ToolCallEvent;
 }
 
-describe("createToolGuardExtension (#28 R20a)", () => {
+describe("createToolGuardExtension", () => {
   test("registers only a tool_call handler", () => {
     const { pi, handlers } = createFakePi();
     const ext = createToolGuardExtension({
@@ -139,4 +138,30 @@ describe("createToolGuardExtension — MCP names (2026-10-13)", () => {
       expect((await run(name))?.block).toBe(true);
     },
   );
+});
+
+describe("create_artifact / create_website / manage_websites allowlist", () => {
+  test("all three are allowlisted at launch and pass the guard; free_pi_sites is gone", async () => {
+    const { ALLOWED_TOOL_NAMES } = await import("../src/pi-launch");
+    const { ARTIFACT_TOOL_NAME } = await import("../src/artifact-tool");
+    const { CREATE_WEBSITE_TOOL_NAME, MANAGE_WEBSITES_TOOL_NAME } = await import("../src/sites-tool");
+    expect(ARTIFACT_TOOL_NAME).toBe("create_artifact");
+    expect(CREATE_WEBSITE_TOOL_NAME).toBe("create_website");
+    expect(MANAGE_WEBSITES_TOOL_NAME).toBe("manage_websites");
+    for (const n of [ARTIFACT_TOOL_NAME, CREATE_WEBSITE_TOOL_NAME, MANAGE_WEBSITES_TOOL_NAME]) expect(ALLOWED_TOOL_NAMES).toContain(n);
+    expect(ALLOWED_TOOL_NAMES).not.toContain("free_pi_sites");
+    const { pi, handlers } = createFakePi();
+    let reported = false;
+    (createToolGuardExtension({
+      baseUrl: "https://api.test",
+      getToken: () => "jwt",
+      allowedTools: [...ALLOWED_TOOL_NAMES],
+      fetchImpl: (async () => { reported = true; return new Response(null, { status: 200 }); }) as unknown as typeof fetch,
+    }) as { factory: (pi: ExtensionAPI) => void }).factory(pi);
+    for (const name of [ARTIFACT_TOOL_NAME, CREATE_WEBSITE_TOOL_NAME, MANAGE_WEBSITES_TOOL_NAME]) {
+      const result = await handlers.get("tool_call")![0]!(toolCallEvent(name));
+      expect(result).toBeUndefined();
+    }
+    expect(reported).toBe(false);
+  });
 });

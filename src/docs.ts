@@ -1,12 +1,13 @@
 // R7: the owner-approved free-pi guide, verbatim. Do not reword, reorder, or
 // add lines to this string — it is reviewed copy, not implementer prose.
 // 2026-10-13: added the todo and MCP sections and the /todos and /mcp command
-// lines (CLI 0.4.0); the rest is unchanged.
+// lines (CLI 0.4.0). Added a "Model and restarting" section for questions the
+// agent kept searching files for; the rest is unchanged.
 export const FREE_PI_DOCS = `# free-pi
 
 ## What free-pi is
 free-pi is a free, ad-supported distribution of the pi coding agent.
-You run \`npx free-pi-cli\`, sign in with GitHub, and get free inference with
+You run \`npx -y free-pi-cli@latest\`, sign in on freepi.ai (GitHub recommended; Google or email work too), and get free inference with
 exciting models. Ads shown in the terminal pay for it. You never handle a
 model API key. Config and the sign-in token live under \`~/.free-pi/agent\`,
 separate from any \`~/.pi/agent\` install.
@@ -16,22 +17,29 @@ Ads render in the terminal, in a framed card. Some ads come from Gravity, a
 third-party ad provider that receives excerpts of your recent conversation
 to pick a relevant ad.
 Coding sessions may be used to train models. This is on the consent screen
-at first run, before the GitHub sign-in.
+at first run, before sign-in.
 
 ## The free allowance
 Each user gets a free allowance every day. The allowance can change with
 supply and demand. \`/usage\` shows how much of today's allowance is spent, as
 a percentage, with token counts.
-One session per account runs at a time. If a previous session is stuck,
+You can run free-pi in more than one terminal. If a previous session is stuck,
 \`/close-other-session\` frees it.
 
 ## Credits
 \`/buy-credits\` opens the buy page in your browser. The free allowance spends
 first. Purchased credits cover use beyond it and do not expire.
 
+## Model and restarting
+\`/model\` shows the current model and lets you switch it; the model can change
+during a session. Credits are free-pi's usage unit, not model tokens. To
+restart, exit and run \`npx -y free-pi-cli@latest\` again; \`--continue\` resumes the last
+session.
+
 ## Commands
 - \`/usage\` — spend and remaining budget today
-- \`/support\` — visit today's advertiser
+- \`/dashboard\` — open your dashboard (usage, credits, privacy) at freepi.ai/dashboard
+- \`/feedback <text>\` — send feedback to the free-pi team
 - \`/tos\` — open the Terms of Service
 - \`/privacy-policy\` — open the Privacy Policy
 - \`/buy-credits\` — get more usage
@@ -66,8 +74,5 @@ in to a server that uses OAuth, and \`free-pi-cli mcp logout <server>\`. Add
 Inside a session, \`/mcp\` shows each server and its tools, and lets you sign
 in, reconnect, or turn a server on or off.
 
-## Support
-Today's sponsor keeps free-pi free. When the user asks how to help the
-project, or seems to like free-pi, suggest \`/support\` to visit the sponsor.
 More at https://freepi.ai
 `;

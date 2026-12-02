@@ -3,7 +3,7 @@
 // else") is meaningful rather than trivially true.
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createDocsToolExtension, DOCS_TOOL_NAME } from "../src/docs-tool";
+import { createDocsSectionExtension, createDocsToolExtension, DOCS_TOOL_NAME, FREE_PI_DOCS_SECTION } from "../src/docs-tool";
 import { FREE_PI_DOCS } from "../src/docs";
 import { ALLOWED_TOOL_NAMES } from "../src/pi-launch";
 
@@ -85,6 +85,68 @@ describe("createDocsToolExtension", () => {
   });
 });
 
+// #1928: pi's built-in <docs> prompt section points the model at the pi
+// package's bundled docs/, where docs/mcp.md teaches `pi mcp login` — a binary
+// free-pi users do not have. free-pi-docs-section replaces that section on
+// every before_agent_start so the rendered MCP login hint names free-pi-cli.
+describe("createDocsSectionExtension", () => {
+  function registerAndFire(systemPromptOptions: { customPrompt?: string; sections: Record<string, string> }) {
+    const handlers = new Map<string, (event: { systemPromptOptions: unknown }) => unknown>();
+    const calls: Array<{ method: string }> = [];
+    const pi = new Proxy(
+      {},
+      {
+        get(_target, prop: string) {
+          if (prop === "on") {
+            return (event: string, handler: (e: never) => unknown) => {
+              handlers.set(event, handler as (e: { systemPromptOptions: unknown }) => unknown);
+            };
+          }
+          return () => calls.push({ method: prop });
+        },
+      },
+    ) as unknown as ExtensionAPI;
+
+    const ext = createDocsSectionExtension() as { name: string; factory: (pi: ExtensionAPI) => void };
+    expect(ext.name).toBe("free-pi-docs-section");
+    ext.factory(pi);
+    expect([...handlers.keys()]).toEqual(["before_agent_start"]);
+    expect(calls).toEqual([]);
+
+    handlers.get("before_agent_start")!({ systemPromptOptions });
+    return systemPromptOptions;
+  }
+
+  const PI_DOCS = "Pi documentation: Main documentation: /x/README.md; MCP servers (docs/mcp.md) `pi mcp login <server>`.";
+
+  test("appends the free-pi login correction and keeps pi's doc pointers", () => {
+    const options = registerAndFire({ sections: { docs: PI_DOCS } });
+    expect(options.sections.docs.startsWith(PI_DOCS)).toBe(true);
+    expect(options.sections.docs).toContain("npx -y free-pi-cli mcp login <server>");
+    expect(options.sections.docs).toContain("/mcp login");
+    expect(options.sections.docs).toContain(DOCS_TOOL_NAME);
+    expect(options.sections.docs).not.toContain("no `pi` binary");
+  });
+
+  test("does nothing when a custom prompt is set", () => {
+    const options = registerAndFire({ customPrompt: "my SYSTEM.md", sections: { docs: PI_DOCS } });
+    expect(options.sections.docs).toBe(PI_DOCS);
+  });
+
+  test("does nothing when pi built no docs section", () => {
+    const options = registerAndFire({ sections: {} });
+    expect(options.sections.docs).toBeUndefined();
+  });
+
+  test("leaves every other prompt section untouched", () => {
+    const options = registerAndFire({
+      sections: { docs: "pi docs pointer", tools: "custom tools", rules: "custom rules" },
+    });
+    expect(options.sections.tools).toBe("custom tools");
+    expect(options.sections.rules).toBe("custom rules");
+  });
+});
+
 describe("FREE_PI_DOCS content (R7, R9)", () => {
   test("contains the six headings", () => {
     for (const heading of [
@@ -94,16 +156,14 @@ describe("FREE_PI_DOCS content (R7, R9)", () => {
       "## The free allowance",
       "## Credits",
       "## Commands",
-      "## Support",
     ]) {
       expect(FREE_PI_DOCS).toContain(heading);
     }
   });
 
-  test("contains the eight command names", () => {
+  test("contains the seven command names", () => {
     for (const cmd of [
       "/usage",
-      "/support",
       "/tos",
       "/privacy-policy",
       "/buy-credits",
@@ -113,6 +173,12 @@ describe("FREE_PI_DOCS content (R7, R9)", () => {
     ]) {
       expect(FREE_PI_DOCS).toContain(cmd);
     }
+  });
+
+  test("never tells the model to suggest /support or visiting the sponsor", () => {
+    expect(FREE_PI_DOCS).not.toContain("/support");
+    expect(FREE_PI_DOCS.toLowerCase()).not.toContain("sponsor");
+    expect(FREE_PI_DOCS).not.toContain("## Support");
   });
 
   test("documents the todo list and MCP servers", () => {
@@ -134,4 +200,10 @@ describe("ALLOWED_TOOL_NAMES includes free_pi_docs (R8)", () => {
     expect(ALLOWED_TOOL_NAMES).toContain("free_pi_docs");
     expect(ALLOWED_TOOL_NAMES).toContain(DOCS_TOOL_NAME);
   });
+});
+
+test("guide answers which model, how to change it, credits vs tokens, and restart", () => {
+  expect(FREE_PI_DOCS).toContain("/model");
+  expect(FREE_PI_DOCS).toContain("not model tokens");
+  expect(FREE_PI_DOCS).toContain("npx -y free-pi-cli@latest");
 });

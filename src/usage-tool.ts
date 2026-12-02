@@ -1,13 +1,10 @@
-// U5 (#17 client side): a read-only pi tool that reports the caller's own
+// A read-only pi tool that reports the caller's own
 // free-pi usage (spend, remaining budget, token counts, account tier) by
 // calling GET /me/stats with the CLI's own JWT.
 //
-// Deliberately a new module in packages/cli, never added to packages/pi-ads
-// (KTD5): packages/pi-ads/src/sandbox.test.ts structurally asserts the ads
-// extension never calls registerTool (its "message surface" is off-limits —
-// see that file's own comment on KTD9/R5), and this tool must never be
-// reachable from ad content even in principle. A separate module keeps that
-// invariant intact and needs no new workspace package.
+// Deliberately a new module in packages/cli, never added to packages/pi-ads:
+// the ads extension registers no tools, so this tool lives in its
+// own module and needs no new workspace package.
 //
 // R9: read-only (GET only; parameters is an empty schema, so no argument
 // exists that could mutate anything), scoped to the caller's own JWT (the
@@ -16,7 +13,8 @@
 // in this file.
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { formatCreditsLeftLine, SLOW_LANE_METER_LINE, type MeStatsResponse } from "@freepi/shared";
+import { friendlyStatus, friendlyThrown } from "./friendly-error";
+import { formatCreditsLeftLine, formatTieredUsageLines, SLOW_LANE_NOTICE, type MeStatsResponse } from "@freepi/shared";
 
 export interface CreateUsageToolOptions {
   baseUrl: string;
@@ -27,7 +25,7 @@ export interface CreateUsageToolOptions {
 
 type UsageToolDetails = MeStatsResponse | { ok: false };
 
-// #28 R20a: the one legitimate custom tool name outside SAFE_TOOLS — needed
+// The one legitimate custom tool name outside SAFE_TOOLS — needed
 // by pi-launch.ts's tool-guard allowlist (tool-guard.ts) and the SDK's own
 // strict `tools` allowlist so this tool isn't blocked as if it were rogue.
 export const USAGE_TOOL_NAME = "free_pi_usage";
@@ -54,20 +52,53 @@ export function formatStats(stats: MeStatsResponse): string {
   const allowance = (stats as Partial<MeStatsResponse>).allowance_credits;
   const refillAt = (stats as Partial<MeStatsResponse>).refill_at;
   const lane = (stats as Partial<MeStatsResponse>).lane;
+  // Promo wallet (web-claim, return, guest sign-in bonuses). Optional: older servers omit it.
+  const bonus = (stats as Partial<MeStatsResponse>).bonus_wallet_credits;
   const todayLine =
     typeof remaining === "number" && typeof allowance === "number" && typeof refillAt === "string"
       ? formatCreditsLeftLine(remaining, allowance, new Date(refillAt))
       : `today: ${percentUsed(stats.spent_usd_today, stats.cap_usd_today)}% of your free daily allowance used`;
+  // Credit tiers (server flag; absent = unchanged): credits and premium credits replace the credit/bonus lines.
+  const t = stats as Partial<MeStatsResponse>;
+  const tiered =
+    t.credit_tiers === true && typeof t.premium_credits === "number" && typeof remaining === "number" && typeof allowance === "number" && typeof refillAt === "string";
+  const tieredLines = tiered
+    ? [
+        ...formatTieredUsageLines({
+          remaining: remaining as number,
+          regularWallet: t.regular_wallet_credits,
+          allowance: allowance as number,
+          refillAt: new Date(refillAt as string),
+          premium: t.premium_credits as number,
+          bought: t.premium_bought_credits ?? 0,
+          gifted: t.premium_gifted_credits ?? 0,
+          expiring: t.premium_expiring_credits,
+          expiresAt: t.premium_expires_at,
+        }),
+        `Premium credits do not reset.${t.premium_get_line ? ` ${t.premium_get_line}` : ""}`,
+      ]
+    : undefined;
   // Request counts are omitted on purpose (#credits): a count next to the
   // percentage would let a user back into per-request cost. Tokens stay.
   return [
     `tier: ${stats.tier}`,
-    todayLine,
-    ...(lane === "fallback" ? [SLOW_LANE_METER_LINE] : []),
-    ...(typeof credits === "number" ? [`credit: ${credits.toLocaleString("en-US")} credits remaining`] : []),
+    ...(tieredLines ? [tieredLines[0]!] : [todayLine]),
+    ...(lane === "fallback" ? [SLOW_LANE_NOTICE] : []),
+    ...(tieredLines
+      ? tieredLines.slice(1)
+      : [
+          ...(typeof credits === "number" ? [`credit: ${credits.toLocaleString("en-US")} credits remaining`] : []),
+          ...(typeof bonus === "number" && bonus > 0 ? [`bonus: ${bonus.toLocaleString("en-US")} credits remaining`] : []),
+        ]),
+    // Streaks: the server writes the whole line (and omits it for ineligible accounts), so the copy changes without a CLI release.
+    ...(typeof stats.streak?.message === "string" && stats.streak.message ? [stats.streak.message] : []),
     `today tokens: ${stats.prompt_tokens_today} prompt / ${stats.completion_tokens_today} completion`,
     `lifetime: ${stats.lifetime.prompt_tokens} prompt / ${stats.lifetime.completion_tokens} completion tokens`,
-    "buy more credits: /buy-credits",
+    ...(tieredLines ? [] : ["buy more credits: /buy-credits"]),
+    ...((stats as { guest?: boolean }).guest
+      ? ["guest trial: sign in (/login) for a free daily allowance"]
+      : []),
+    "see details at freepi.ai/dashboard",
   ].join("\n");
 }
 
@@ -80,11 +111,11 @@ export async function fetchUsageText(opts: CreateUsageToolOptions): Promise<{ ok
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(5_000),
     });
-    if (!res.ok) return { ok: false, text: `Could not fetch usage (HTTP ${res.status}).` };
+    if (!res.ok) return { ok: false, text: friendlyStatus(res.status) };
     const stats = (await res.json()) as MeStatsResponse;
     return { ok: true, text: formatStats(stats), stats };
   } catch (err) {
-    return { ok: false, text: `Could not fetch usage: ${String(err)}` };
+    return { ok: false, text: friendlyThrown(err) };
   }
 }
 

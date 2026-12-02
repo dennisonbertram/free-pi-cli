@@ -1,11 +1,11 @@
-// R4/R6: persistent ad banner above the editor. Refreshed on session start,
-// on turn_end (at most once a minute), and every 10 minutes while idle
-// (index.ts owns the cadence). Empty slot (204) or a
+// R4/R6: persistent ad banner above the editor. Refreshed on session start and on each new
+// user message (index.ts owns the cadence). Empty slot (204) or a
 // fetch failure both clear the widget outright — never a stale or half-drawn
 // frame, never anything that blocks the chat turn.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Config } from "@freepi/shared";
-import type { AdsDeps } from "./api";
+import type { Config } from "./config";
+import type { AdsDeps, AdTrigger } from "./api";
+import { noteRenderedAd } from "./turn";
 import { fetchAdNext, fireGravityImpression, postImpression } from "./api";
 import type { AdScreen } from "./screen";
 import { adWidget } from "./style";
@@ -13,7 +13,7 @@ import { adWidget } from "./style";
 export const BANNER_WIDGET_ID = "freepi-ad";
 
 export interface BannerRendererOptions {
-  /** KTD7: mirrors the currently-shown banner's click URL out to /support.
+  /** Mirrors the currently-shown banner's click URL to the caller.
    * Called with the ad's click_url after a successful fetch, and with
    * `undefined` when no ad is shown (204 or fetch failure). */
   onBannerAd?: (clickUrl: string | undefined) => void;
@@ -25,7 +25,7 @@ export interface BannerRendererOptions {
 
 export interface BannerRenderer {
   /** Fetch + show the banner slot. The widget lays itself out at the width pi renders it at. */
-  render(deps: AdsDeps, ctx: ExtensionContext, config: Config): Promise<void>;
+  render(deps: AdsDeps, ctx: ExtensionContext, config: Config, trigger?: AdTrigger, prompt?: string, opts?: { noContext?: boolean; isCurrent?: () => boolean }): Promise<void>;
 }
 
 /**
@@ -40,11 +40,14 @@ export function createBannerRenderer(opts: BannerRendererOptions = {}): BannerRe
   const screen = opts.screen ?? {};
 
   return {
-    async render(deps, ctx, config) {
-      const ad = await fetchAdNext(deps, "banner");
+    async render(deps, ctx, config, trigger, prompt, per) {
+      const ad = await fetchAdNext(deps, "banner", trigger, ctx, prompt, per?.noContext);
       if (opts.isActive && !opts.isActive()) return;
+      // A response for an earlier turn (the user has since moved to a BYO-only turn) is dropped, not painted.
+      if (per?.isCurrent && !per.isCurrent()) return;
       if (!ad) {
         screen.banner = undefined;
+        screen.bannerAdId = undefined;
         ctx.ui.setWidget(BANNER_WIDGET_ID, undefined);
         opts.onBannerAd?.(undefined);
         return;
@@ -61,13 +64,15 @@ export function createBannerRenderer(opts: BannerRendererOptions = {}): BannerRe
       }
       if (isGravity && screen.inline) screen.clearInline?.();
       screen.banner = isGravity ? "gravity" : "own";
+      screen.bannerAdId = ad.ad_id;
       screen.clearBanner = () => {
         screen.banner = undefined;
+        screen.bannerAdId = undefined;
         ctx.ui.setWidget(BANNER_WIDGET_ID, undefined);
         opts.onBannerAd?.(undefined);
       };
 
-      ctx.ui.setWidget(BANNER_WIDGET_ID, adWidget(ad.creative, ad.click_url, config.adMinColumns));
+      ctx.ui.setWidget(BANNER_WIDGET_ID, adWidget(ad.creative, ad.click_url, config.adMinColumns, () => noteRenderedAd(ad.click_token)));
       opts.onBannerAd?.(ad.click_url);
 
       if (lastPostedToken !== ad.click_token) {

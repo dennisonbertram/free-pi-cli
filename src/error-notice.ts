@@ -1,25 +1,61 @@
-// 2026-09-01 (epic #221 follow-up): one clean, server-owned line when the
+// 2026-09-01: one clean, server-owned line when the
 // server rejects a request. pi itself prints the raw error envelope as JSON
-// and retries a 429 three times; an extension cannot suppress either. What it
-// can do is read the same error where pi records it — `turn_end` fires for a
+// and retries a 429 three times; an extension cannot suppress the print, but
+// the message_end rewrite below decides whether the error text still looks
+// retryable to pi, so a wall that cannot clear in time is retried zero times.
+// What it can also do is read the same error where pi records it — `turn_end` fires for a
 // failed turn too, with `message.stopReason === "error"` and
 // `message.errorMessage` = `"<status>: <JSON envelope>"` (verified against
 // pi 0.84.4 with a live 429 on 2026-09-01; `after_provider_response` does NOT
 // fire on this path) — and notify the envelope's `message` once. The text is
-// the server's (apps/server/src/http-error.ts), so wording changes with a
+// the server's, so wording changes with a
 // deploy, never a CLI release.
 //
 // Lives in packages/cli, not packages/pi-ads: the ads package's structural
 // gate pins its hook surface; this is a separate, closed-listed extension.
+import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { formatLimitNotice } from "@freepi/shared";
-import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
+import { FUSION_ID, FUSION_PICKER_ID } from "./fusion";
+import { DEFENSE_PROVIDER_NAME, PROVIDER_NAME } from "./provider";
+import { isByoProvider } from "@freepi/pi-ads";
+import { byoProviderLabel } from "./byo";
 
 export interface CreateErrorNoticeOptions {
   /** Injected clock for the dedupe window; defaults to Date.now. */
   now?: () => number;
   /** Timezone for long-wait "back at" clocks. Unset = the process local zone. */
   timeZone?: string;
+  /** Extra first-session refill card when remaining credits run low. */
+  extraNotice?: (env: ParsedEnvelope) => string | undefined;
+  /** Free models from the catalog, best first. Setting it turns on the switch-and-resend offer. */
+  freeModels?: () => Array<{ provider: string; id: string }>;
+  /** True only when stdin and stdout are both a terminal. The offer needs it: launchPi always builds the interactive mode, so a pipe would otherwise block on the selector. */
+  terminal?: boolean;
 }
+
+/** Message of the error frame the server writes into an already-started stream; the SDK drops its code, so match the text. */
+export const UPSTREAM_ERROR_FRAME_MESSAGE = "upstream returned an error frame";
+
+/** Shown when a free account picks a model that needs premium credits. */
+export const PREMIUM_MODEL_NOTICE = "This model needs premium credits. Get some with /buy-credits, or switch to another model with /model. Check your balance at freepi.ai/dashboard.";
+
+/** Shown for upstream_error (the model's provider failed); the server's own text is a bare status. */
+export const PROVIDER_FAILING_NOTICE = "This model's provider is failing right now. Try again in a moment, or switch models with /model.";
+
+/** Shown for a 401 envelope: the stored token is no longer valid. */
+export const SIGNIN_EXPIRED_NOTICE = "Your free-pi sign-in has expired. Run /login, or restart free-pi-cli.";
+
+export const CONNECTION_NOTICE = "Can't reach free-pi right now (connection error). Check your internet connection.";
+/** Shown for an empty-body 499 (the openai SDK text "499 status code (no body)"). No automatic resend: the server may already have reached the model, and output or tool calls may have happened. */
+export const INTERRUPTED_NOTICE = "The request was interrupted before it finished. You can send your message again.";
+export const CONTENT_FILTER_NOTICE = "The model's reply was blocked by a content filter. Try rephrasing your request.";
+
+/** Copy for the one-time offer after a limit refusal. */
+export const FREE_OFFER_TITLE = "Switch to the free model and resend this prompt?";
+export const FREE_OFFER_ACCEPT = "Switch and resend";
+export const FREE_OFFER_DECLINE = "Stay on this model";
+export const FREE_OFFER_SWITCHED = "Switched to the free model. Sending your prompt again.";
 
 /** pi retries a 429 up to 3 times within seconds; one notice per code per window is enough. */
 export const NOTICE_DEDUPE_MS = 15_000;
@@ -35,6 +71,9 @@ export interface ParsedEnvelope {
   allowance_credits?: number;
   lane?: "slow";
   hourly_ceiling?: number;
+  /** Keep the server message (GitHub sign-in prompt) instead of the generic hourly line. */
+  prompt?: "github_signin";
+  copy_variant?: "control" | "treatment";
 }
 
 function optionalNumber(value: unknown): number | undefined {
@@ -61,6 +100,8 @@ export function parseErrorEnvelope(errorMessage: unknown): ParsedEnvelope | unde
       allowance_credits?: unknown;
       lane?: unknown;
       hourly_ceiling?: unknown;
+      prompt?: unknown;
+      copy_variant?: unknown;
       error?: { message?: unknown; code?: unknown };
     };
     const message = body.message ?? body.error?.message;
@@ -84,6 +125,10 @@ export function parseErrorEnvelope(errorMessage: unknown): ParsedEnvelope | unde
     const ceiling = optionalNumber(body.hourly_ceiling);
     if (body.lane === "slow") parsed.lane = "slow";
     if (ceiling !== undefined) parsed.hourly_ceiling = ceiling;
+    if (body.prompt === "github_signin") parsed.prompt = "github_signin";
+    if (body.copy_variant === "control" || body.copy_variant === "treatment") {
+      parsed.copy_variant = body.copy_variant;
+    }
     return parsed;
   } catch {
     return undefined;
@@ -92,8 +137,19 @@ export function parseErrorEnvelope(errorMessage: unknown): ParsedEnvelope | unde
 
 /** Plain limit line from structured extras; falls back to the server's message. */
 export function formatLimitEnvelope(env: ParsedEnvelope, opts?: { timeZone?: string }): string {
+  // The credit-only wall says "credit users"; say which credits and how to get them, unless the server already does.
+  if (env.code === "model_requires_credits" && !/premium credit/i.test(env.message)) return PREMIUM_MODEL_NOTICE;
   // concurrent_session carries a recovery hint (/close-other-session) that the generic line would drop.
-  if (env.code === "concurrent_session" || typeof env.remaining_credits_today !== "number") return env.message;
+  // Guest hourly_ceiling carries the GitHub sign-in prompt the same way.
+  if (
+    env.code === "concurrent_session" ||
+    SERVER_MESSAGE_CODES.has(env.code) ||
+    env.prompt === "github_signin" ||
+    env.copy_variant === "treatment" ||
+    typeof env.remaining_credits_today !== "number"
+  ) {
+    return env.message;
+  }
   return formatLimitNotice(
     {
       limit: env.limit ?? env.code,
@@ -104,26 +160,252 @@ export function formatLimitEnvelope(env: ParsedEnvelope, opts?: { timeZone?: str
       lane: env.lane,
       hourly_ceiling: env.hourly_ceiling,
     },
-    { localTime: true, timeZone: opts?.timeZone },
+    { localTime: true, timeZone: opts?.timeZone, copyStyle: env.copy_variant },
   );
+}
+
+/** Expected walls (wait, buy, sign in): information with a next step, not a warning or error. */
+const LIMIT_CODES = new Set([
+  "guest_allowance", "daily_cap", "queue_wait", "rolling_cap", "hourly_ceiling", "concurrent",
+  "concurrent_session", "model_requires_credits", "global_cap", "upgrade_required", "guest_unavailable",
+  "account_review", "ads_required", "region_unavailable", "premium_allowance", "model_at_capacity",
+  "context_too_long_for_fallback", "context_too_long", "reward_required",
+]);
+
+/** Codes whose text is owned by the spend_rules table (edited without a CLI release): show the server's message as is. */
+const SERVER_MESSAGE_CODES = new Set(["concurrent", "reward_required", "premium_allowance", "model_at_capacity", "context_too_long_for_fallback", "context_too_long"]);
+
+/**
+ * Walls that cannot clear inside pi's retry backoff (the hourly completion-start ceiling), so an
+ * auto-retry only re-prints the refusal and ends in a gave-up line (#1959). Their message_end rewrite
+ * must classify NON-retryable to pi — the opposite of every other envelope, which keeps the status
+ * suffix to preserve pi's retry decision.
+ */
+const NON_RETRYABLE_LIMIT_CODES = new Set(["hourly_ceiling"]);
+
+/** Fixed non-retryable line for a NON_RETRYABLE_LIMIT_CODES wall whose server wording itself ever looks transient to pi's matcher. */
+export const HOURLY_LIMIT_FALLBACK = "This account hit its hourly limit; try again after it resets.";
+
+/**
+ * Limits the free model is not subject to, so a switch-and-resend can succeed:
+ * daily_cap and queue_wait are raised only inside the wall branches that a free model skips (`else if (particleFree)`, l.932, comes
+ * first); rolling_cap is `rollingCapHit && !particleFree` (l.1032); premium_allowance's spend rules treat a
+ * free model as the default model (l.1138) and the tier wall only applies to premium models (l.1168); model_at_capacity is about
+ * the requested model's own route (l.737, 1953); model_requires_credits is waived for a free model (`particleStrict`, l.799).
+ * Account codes (ads_required, account_review, region_unavailable, concurrent_session, guest walls) and global_cap bind every model.
+ */
+export const FREE_OFFER_CODES = new Set(["daily_cap", "queue_wait", "rolling_cap", "premium_allowance", "model_at_capacity", "model_requires_credits"]);
+
+const isFusion = (model: { provider: string; id: string } | undefined): boolean =>
+  model?.provider === PROVIDER_NAME && (model.id === FUSION_ID || model.id === FUSION_PICKER_ID);
+
+/** Id of the newest user message on the branch: the prompt this refusal belongs to (pi's retries of it share the id). */
+function lastUserEntryId(ctx: ExtensionContext): string {
+  const branch = ctx.sessionManager.getBranch() as Array<{ id: string; type: string; message?: { role?: string } }>;
+  for (let i = branch.length - 1; i >= 0; i--) {
+    if (branch[i]!.type === "message" && branch[i]!.message?.role === "user") return branch[i]!.id;
+  }
+  return "";
+}
+
+/** Field on a rewritten error message holding the original `"<status>: {json}"` text. pi copies the final message_end replacement onto its own message object (and persists it), so an enumerable field survives where object identity does not. pi-ai's provider serializers build requests from role/content only, so it is never sent to the API. */
+export const RAW_ERROR_FIELD = "freePiRawError";
+
+/** The error text as pi recorded it, before the inline rewrite. Readers that parse the envelope use this. */
+export function rawErrorMessage(msg: object | undefined): string | undefined {
+  if (!msg) return undefined;
+  const m = msg as { [RAW_ERROR_FIELD]?: unknown; errorMessage?: string };
+  return typeof m[RAW_ERROR_FIELD] === "string" ? (m[RAW_ERROR_FIELD] as string) : m.errorMessage;
+}
+
+function envelopeOf(raw: unknown): ParsedEnvelope | undefined {
+  return raw === UPSTREAM_ERROR_FRAME_MESSAGE
+    ? { status: 502, code: "upstream_error", message: UPSTREAM_ERROR_FRAME_MESSAGE }
+    : parseErrorEnvelope(raw);
+}
+
+// The server's overloaded text (a free request with no paid fallback, outside US/CA/AU/NZ) is shown as sent; other upstream_error text stays generic.
+const friendlyText = (env: ParsedEnvelope, timeZone?: string): string =>
+  env.code === "upstream_error" ? (/\boverloaded\b/i.test(env.message) ? env.message : PROVIDER_FAILING_NOTICE)
+    : env.code === "unauthorized" ? SIGNIN_EXPIRED_NOTICE
+    : formatLimitEnvelope(env, { timeZone });
+
+/** True for the providers that talk to the free-pi server; another provider's errors (FREEPI_KEEP_ENV_PROVIDERS) stay raw. */
+export const isFreePiProvider = (provider: unknown): boolean => provider === PROVIDER_NAME || provider === DEFENSE_PROVIDER_NAME;
+
+/** Friendly text for the known non-envelope shapes (openai SDK transport errors, bare or HTML 5xx, pi-ai finish reasons). Unknown text returns undefined. */
+export function friendlyRawText(raw: string): string | undefined {
+  const text = raw.trim();
+  if (/^(?:connection error\.?|request timed out\.?|terminated|fetch failed)$/i.test(text)) return CONNECTION_NOTICE;
+  if (/^499 status code \(no body\)$/i.test(text)) return INTERRUPTED_NOTICE;
+  const http = /^(5\d\d)(?: status code \(no body\)$|\s*<(?:!doctype html|html)\b)/i.exec(text);
+  if (http) return `${PROVIDER_FAILING_NOTICE} (HTTP ${http[1]})`;
+  const finish = /^Provider finish_reason: (\w+)$/.exec(text);
+  if (finish) return finish[1] === "content_filter" ? CONTENT_FILTER_NOTICE : `${PROVIDER_FAILING_NOTICE} (${finish[1]!.replace(/_/g, " ")})`;
+  return undefined;
+}
+
+/** Friendly text for any recorded error text: the server envelope or a known raw shape. */
+export function friendlyError(raw: string | undefined, timeZone?: string): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const env = envelopeOf(raw);
+  return env ? friendlyText(env, timeZone) : friendlyRawText(raw);
+}
+
+/**
+ * One line for an error from a provider on the user's own key: which provider, what it means, and the next step. Undefined for any
+ * other provider or an error shape not recognised here (pi's own text is then shown unchanged).
+ */
+export function byoErrorText(provider: unknown, raw: string): string | undefined {
+  if (typeof provider !== "string" || !isByoProvider(provider)) return undefined;
+  const name = byoProviderLabel(provider);
+  const text = raw.trim();
+  const status = /^(\d{3})\b/.exec(text)?.[1] ?? /\b(?:status code|HTTP)\s*(\d{3})\b/i.exec(text)?.[1];
+  const switchBack = "/model to switch to a free-pi model.";
+  if (status === "401" || status === "403") return `${name} did not accept your API key (HTTP ${status}). Run /connect to replace it, or ${switchBack}`;
+  if (status === "402") return `${name} says your account is out of credit (HTTP 402). Add credit at ${name}, or ${switchBack}`;
+  if (status === "429") return `${name} is rate-limiting your key (HTTP 429). Wait a minute, or ${switchBack}`;
+  if (status?.startsWith("5")) return `${name} is not responding (HTTP ${status}). Try again, or ${switchBack}`;
+  if (!status && /^(?:connection error\.?|request timed out\.?|terminated|fetch failed)$/i.test(text)) return `${name} is not responding. Try again, or ${switchBack}`;
+  return undefined;
+}
+
+/**
+ * The replacement text for a NON_RETRYABLE_LIMIT_CODES wall (#1959): the friendly line, or HOURLY_LIMIT_FALLBACK
+ * when that still reads transient to pi's retry matcher. Undefined when the resulting text is not both
+ * non-retryable and isContextOverflow-identical — the raw error is then left as pi recorded it.
+ * Shared by the lead's message_end rewrite and the subagent free-pi-hourly-no-retry extension (#2100).
+ * Context window 0 = the text check only.
+ */
+function nonRetryableErrorText(msg: { errorMessage?: unknown }, friendly: string): string | undefined {
+  const text = isRetryableAssistantError({ ...msg, errorMessage: friendly } as never) ? HOURLY_LIMIT_FALLBACK : friendly;
+  const next = { ...msg, errorMessage: text } as never;
+  return !isRetryableAssistantError(next) && isContextOverflow(next, 0) === isContextOverflow(msg as never, 0) ? text : undefined;
 }
 
 export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}): InlineExtension {
   const lastAt = new Map<string, number>();
   const now = opts.now ?? Date.now;
   const timeZone = opts.timeZone;
+  // Offer state. `offered`: prompts already asked about (at most one offer per refused prompt, however often pi retries it).
+  // `lastTurnEntryId`: the newest turn's assistant entry. `acceptedEntryId`: the refusal the user chose to resend.
+  const offered = new Set<string>();
+  let lastTurnEntryId: string | undefined;
+  let acceptedEntryId: string | undefined;
+
+  /** Ask once; on yes switch to the free model. The prompt is then sent again either by pi's own retry (a 429, which uses the new model) or by one continuation from agent_before_settle. pi's normal retries still apply to the resent request. */
+  async function offerFreeModel(pi: ExtensionAPI, env: ParsedEnvelope, entryId: string | undefined, ctx: ExtensionContext): Promise<void> {
+    if (!opts.freeModels || opts.terminal !== true || !FREE_OFFER_CODES.has(env.code) || ctx.mode !== "tui" || !ctx.hasUI || isFusion(ctx.model)) return;
+    const free = opts.freeModels();
+    const target = free[0];
+    if (!target || free.some((m) => m.provider === ctx.model?.provider && m.id === ctx.model?.id)) return;
+    const prompt = lastUserEntryId(ctx);
+    if (offered.has(prompt)) return;
+    offered.add(prompt);
+    const choice = await ctx.ui.select(FREE_OFFER_TITLE, [FREE_OFFER_ACCEPT, FREE_OFFER_DECLINE]).catch(() => undefined);
+    if (choice !== FREE_OFFER_ACCEPT) return;
+    const model = ctx.modelRegistry.find(target.provider, target.id);
+    if (!model || !(await pi.setModel(model))) return;
+    ctx.ui.notify(FREE_OFFER_SWITCHED, "info");
+    acceptedEntryId = entryId;
+  }
+
   return {
     name: "free-pi-error-notice",
     factory(pi: ExtensionAPI) {
-      pi.on("turn_end", (event, ctx) => {
-        const msg = event.message as { stopReason?: string; errorMessage?: unknown } | undefined;
+      // pi prints `Error: ${errorMessage}` inline; swap the raw JSON for the friendly text. The original rides on the
+      // replacement message as RAW_ERROR_FIELD for turn_end readers (rawErrorMessage).
+      pi.on("message_end", (event) => {
+        const msg = event.message as { role?: string; provider?: unknown; stopReason?: string; errorMessage?: unknown };
+        if (msg.role !== "assistant" || msg.stopReason !== "error" || typeof msg.errorMessage !== "string") return;
+        if (isByoProvider(msg.provider as string)) {
+          // The user's own provider: name it and the next step, never raw JSON. pi's retry and overflow decisions must not change;
+          // when the short text would change them, the provider's own text rides along in brackets.
+          const friendly = byoErrorText(msg.provider, msg.errorMessage);
+          if (!friendly) return;
+          const keeps = (text: string) => {
+            const next = { ...msg, errorMessage: text } as never;
+            return isRetryableAssistantError(next) === isRetryableAssistantError(msg as never) && isContextOverflow(next, 0) === isContextOverflow(msg as never, 0);
+          };
+          const text = keeps(friendly) ? friendly : `${friendly} (${msg.errorMessage.split("\n")[0]!.slice(0, 160)})`;
+          if (!keeps(text)) return;
+          return { message: { ...msg, errorMessage: text, [RAW_ERROR_FIELD]: msg.errorMessage } as unknown as typeof event.message };
+        }
+        if (!isFreePiProvider(msg.provider)) return;
+        const env = envelopeOf(msg.errorMessage);
+        const friendly = env ? friendlyText(env, timeZone) : friendlyRawText(msg.errorMessage);
+        if (friendly === undefined) return;
+        // pi retries (regex over errorMessage: 429, 5xx, rate limit...) and compacts on context overflow (also a regex
+        // over errorMessage); the rewrite must not change either decision. Context window 0 = the text check only.
+        if (env !== undefined && env.status === 429 && NON_RETRYABLE_LIMIT_CODES.has(env.code)) {
+          // A NON_RETRYABLE_LIMIT_CODES wall cannot clear inside pi's backoff: the rewrite must flip retryable to
+          // false so pi prints the line once and stops (#1959). The shared pick is also what a subagent applies.
+          const text = nonRetryableErrorText(msg, friendly);
+          if (text === undefined) return;
+          return { message: { ...msg, errorMessage: text, [RAW_ERROR_FIELD]: msg.errorMessage } as unknown as typeof event.message };
+        }
+        const retryable = isRetryableAssistantError(msg as never);
+        const overflow = isContextOverflow(msg as never, 0);
+        let text = friendly;
+        if (env && retryable && !isRetryableAssistantError({ ...msg, errorMessage: text } as never)) text += ` (HTTP ${env.status})`;
+        const next = { ...msg, errorMessage: text } as never;
+        if (isRetryableAssistantError(next) !== retryable || isContextOverflow(next, 0) !== overflow) return;
+        return { message: { ...msg, errorMessage: text, [RAW_ERROR_FIELD]: msg.errorMessage } as unknown as typeof event.message };
+      });
+      pi.on("turn_end", async (event, ctx) => {
+        lastTurnEntryId = event.messageEntryId;
+        const msg = event.message as { stopReason?: string; errorMessage?: unknown; provider?: string } | undefined;
         if (!msg || msg.stopReason !== "error") return;
-        const env = parseErrorEnvelope(msg.errorMessage);
+        // The user's own provider: its error is already shown inline (message_end); no second notice, no free-pi offer.
+        if (isByoProvider(msg.provider)) return;
+        const env = envelopeOf(rawErrorMessage(msg));
         if (!env) return;
         const t = now();
-        if (t - (lastAt.get(env.code) ?? -Infinity) < NOTICE_DEDUPE_MS) return;
-        lastAt.set(env.code, t);
-        ctx.ui.notify(formatLimitEnvelope(env, { timeZone }), env.status >= 500 ? "error" : "warning");
+        if (t - (lastAt.get(env.code) ?? -Infinity) >= NOTICE_DEDUPE_MS) {
+          lastAt.set(env.code, t);
+          // pi's info status replaces the previous info line, so the refill card rides in the same notify.
+          const extra = opts.extraNotice?.(env);
+          // A rewritten message already shows the friendly text inline: notify only the extra card then.
+          const shown = (msg as { [RAW_ERROR_FIELD]?: unknown })[RAW_ERROR_FIELD] !== undefined;
+          const text = shown ? extra : friendlyText(env, timeZone) + (extra ? `\n${extra}` : "");
+          if (text) ctx.ui.notify(text, LIMIT_CODES.has(env.code) ? "info" : env.status >= 500 ? "error" : "warning");
+        }
+        await offerFreeModel(pi, env, event.messageEntryId, ctx);
+      });
+      if (!opts.freeModels) return;
+      // pi does not retry a 409/403 refusal (and stops retrying a 429 after three tries), so the run ends on the error.
+      // Drop that failed reply from the context (what pi's own retry does) and continue: the same user message goes to the
+      // model chosen above. Only when no newer turn ran since the offer, so a pi retry or a failed resend is never resent again.
+      pi.on("agent_before_settle", (event) => {
+        const entryId = acceptedEntryId;
+        acceptedEntryId = undefined;
+        if (!entryId || event.outcome !== "error" || entryId !== lastTurnEntryId) return;
+        return { entries: [{ type: "context_edit" as const, targetId: entryId, replacement: null }], continue: true };
+      });
+    },
+  };
+}
+
+/**
+ * A subagent session loads no error-notice extension — it has no UI to notify and no offer to make — so without
+ * this its FreePi 429 envelopes hit pi's retry decision on the raw text: a wall that cannot clear inside pi's
+ * backoff (NON_RETRYABLE_LIMIT_CODES, the hourly ceiling) was sent 4 times (1 + 3 retries, #2100). One message_end
+ * handler does the lead's terminal rewrite only: the same friendly non-retryable text, the raw error kept on
+ * RAW_ERROR_FIELD for rawErrorMessage readers (lastAssistant in subagents.ts). Everything else is untouched.
+ */
+export function createHourlyNoRetryExtension(): InlineExtension {
+  return {
+    name: "free-pi-hourly-no-retry",
+    factory(pi: ExtensionAPI) {
+      pi.on("message_end", (event) => {
+        const msg = event.message as { role?: string; provider?: unknown; stopReason?: string; errorMessage?: unknown };
+        if (msg.role !== "assistant" || msg.stopReason !== "error" || typeof msg.errorMessage !== "string") return;
+        if (!isFreePiProvider(msg.provider)) return;
+        const env = envelopeOf(msg.errorMessage);
+        if (env === undefined || env.status !== 429 || !NON_RETRYABLE_LIMIT_CODES.has(env.code)) return;
+        const text = nonRetryableErrorText(msg, friendlyText(env));
+        if (text === undefined) return;
+        return { message: { ...msg, errorMessage: text, [RAW_ERROR_FIELD]: msg.errorMessage } as unknown as typeof event.message };
       });
     },
   };

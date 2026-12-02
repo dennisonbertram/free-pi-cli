@@ -5,8 +5,9 @@
 // cadence check runs, which is "visible for one turn" without adding a
 // second hook to the extension's registered surface.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Config } from "@freepi/shared";
+import type { Config } from "./config";
 import type { AdsDeps } from "./api";
+import { noteRenderedAd } from "./turn";
 import { fetchAdNext, fireGravityImpression, postImpression } from "./api";
 import type { AdScreen } from "./screen";
 import { adWidget } from "./style";
@@ -40,14 +41,16 @@ export function createInlineRenderer(screen: AdScreen = {}): InlineRenderer {
       // A Gravity banner is on screen: no other ad (of any source) may appear beside it.
       if (screen.banner === "gravity") return;
 
-      const ad = await fetchAdNext(deps, "inline");
+      const ad = await fetchAdNext(deps, "inline", undefined, ctx);
       if (!ad) return;
       const isGravity = ad.source === "gravity";
       // The banner may have turned into a Gravity ad while this fetch was in flight.
       if ((screen as AdScreen).banner === "gravity") return;
+      // Never show the same ad twice (the server can serve one creative, e.g. Earn, to both slots).
+      if (!isGravity && screen.banner && screen.bannerAdId === ad.ad_id) return;
       if (isGravity && screen.banner) screen.clearBanner?.();
 
-      ctx.ui.setWidget(INLINE_WIDGET_ID, adWidget(ad.creative, ad.click_url, config.adMinColumns), { placement: "belowEditor" });
+      ctx.ui.setWidget(INLINE_WIDGET_ID, adWidget(ad.creative, ad.click_url, config.adMinColumns, () => noteRenderedAd(ad.click_token)), { placement: "belowEditor" });
       inlineVisible = true;
       screen.inline = isGravity ? "gravity" : "own";
       screen.clearInline = () => clearInline(ctx);

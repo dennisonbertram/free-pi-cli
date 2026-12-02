@@ -1,8 +1,9 @@
 // Gravity SDK integration: context header, client-fired impression, and the
 // "no other ad beside a Gravity ad" rule across banner and inline widgets.
+import { arch } from "node:os";
 import { describe, expect, test } from "bun:test";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { loadConfig } from "@freepi/shared";
+import { loadConfig } from "./config";
 import type { AdsDeps } from "./api";
 import { createBannerRenderer } from "./banner";
 import { createInlineRenderer } from "./inline";
@@ -11,7 +12,7 @@ import type { AdScreen } from "./screen";
 const config = loadConfig({});
 const IMP = "https://api.trygravity.ai/imp?x=1";
 
-type Ad = { source?: string; imp_url?: string };
+type Ad = { source?: string; imp_url?: string; ad_id?: string };
 let n = 0;
 function ad(extra: Ad = {}) {
   return {
@@ -54,6 +55,20 @@ function net(ads: Partial<Record<"banner" | "inline", ReturnType<typeof ad>>>, i
   const impFetches = () => calls.filter((c) => c.url.startsWith("https://api.trygravity"));
   return { calls, deps, impressionBodies, impFetches };
 }
+
+describe("device headers on /ads/next", () => {
+  test("sends x-client-version, x-client-os and x-client-arch on /ads/next only", async () => {
+    const t = net({ banner: ad() });
+    await createBannerRenderer().render(t.deps({ clientVersion: "0.6.18" }), ctx().c, config);
+    const h = t.calls.find((c) => c.url.includes("/ads/next"))!.headers;
+    expect(h["x-client-version"]).toBe("0.6.18");
+    expect(h["x-client-os"]).toBe(process.platform);
+    expect(h["x-client-arch"]).toBe(arch());
+    expect(h["x-client-timezone"]).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    expect(h["x-client-locale"]).toBeString();
+    expect("x-client-os" in t.calls.find((c) => c.url.endsWith("/ads/impression"))!.headers).toBe(false);
+  });
+});
 
 describe("x-gravity-context header", () => {
   test("sent on /ads/next when the getter returns a value", async () => {
@@ -244,10 +259,127 @@ describe("no other ad beside a Gravity ad", () => {
 
   test("own banner beside own inline is unchanged", async () => {
     const screen: AdScreen = {};
-    const t = net({ banner: ad({ source: "own" }), inline: ad({ source: "own" }) });
+    const t = net({ banner: ad({ source: "own" }), inline: ad({ source: "own", ad_id: "ad-2" }) });
     const { c, widgets } = ctx();
     await createBannerRenderer({ screen }).render(t.deps(), c, config);
     await turns(createInlineRenderer(screen), t, c);
     expect([...widgets.keys()].sort()).toEqual(["freepi-ad", "freepi-ad-inline"]);
+  });
+});
+
+describe("x-ad-context header", () => {
+  const entry = (role: string, content: unknown) => ({ type: "message", message: { role, content } });
+  const withBranch = (branch: unknown[]) => {
+    const { c } = ctx();
+    (c as unknown as { sessionManager: unknown }).sessionManager = { getBranch: () => branch };
+    return c;
+  };
+  const sentPair = async (adContext: AdsDeps["adContext"], branch: unknown[]) => {
+    const t = net({ banner: ad() });
+    await createBannerRenderer().render(t.deps({ adContext }), withBranch(branch), config);
+    const h = t.calls.find((x) => x.url.includes("/ads/next"))!.headers["x-ad-context"];
+    return h === undefined ? undefined : (JSON.parse(Buffer.from(h, "base64url").toString("utf8")) as Record<string, string>);
+  };
+  const redact = (s: string) => s.replace(/sk-[a-z0-9-]+/g, "[redacted]");
+
+  test("sends latest user + assistant text only: no tool calls, tool results, thinking; redacted; capped at 1000", async () => {
+    const pair = await sentPair({ redact }, [
+      entry("user", "old question"),
+      entry("assistant", [{ type: "text", text: "old answer" }]),
+      entry("user", [{ type: "text", text: `deploy with sk-abc-123 ${"u ".repeat(1000)}` }]),
+      entry("assistant", [{ type: "thinking", thinking: "SECRET THOUGHT" }, { type: "toolCall", name: "read", arguments: { path: "/etc/passwd" } }, { type: "text", text: "Running it now" }]),
+      entry("toolResult", [{ type: "text", text: "FILE CONTENTS" }]),
+      { type: "custom", customType: "x", data: "nope" },
+    ]);
+    expect(pair!.assistant).toBe("Running it now");
+    expect(pair!.user!.startsWith("deploy with [redacted] u u")).toBe(true);
+    expect(pair!.user!.length).toBeLessThanOrEqual(1000);
+    expect(JSON.stringify(pair)).not.toMatch(/FILE CONTENTS|SECRET THOUGHT|passwd|old question/);
+  });
+
+  test("not sent without consent (no adContext dep), with an empty session, or when reading the session throws", async () => {
+    expect(await sentPair({ redact }, [])).toBeUndefined();
+    expect(await sentPair({ redact }, [entry("toolResult", "x")])).toBeUndefined();
+    const t = net({ banner: ad() });
+    const c = ctx().c; // no sessionManager: getBranch throws
+    await createBannerRenderer().render(t.deps({ adContext: { redact } }), c, config);
+    expect("x-ad-context" in t.calls.find((x) => x.url.includes("/ads/next"))!.headers).toBe(false);
+  });
+
+  test("without adContext (opt-out or no consent) /ads/next sends x-ad-context: none and no text", async () => {
+    const t = net({ banner: ad() });
+    await createBannerRenderer().render(t.deps({ adContext: undefined }), withBranch([entry("user", "secret words")]), config);
+    expect(t.calls.find((x) => x.url.includes("/ads/next"))!.headers["x-ad-context"]).toBe("none");
+  });
+
+  test("astral text stays under the server's header limit", async () => {
+    const t = net({ banner: ad() });
+    await createBannerRenderer().render(t.deps({ adContext: { redact: (s) => s } }), withBranch([entry("user", "😀 ".repeat(700)), entry("assistant", "😀 ".repeat(700))]), config);
+    expect(t.calls.find((x) => x.url.includes("/ads/next"))!.headers["x-ad-context"]!.length).toBeLessThanOrEqual(4096);
+  });
+
+  test("never sent on /ads/impression", async () => {
+    const t = net({ banner: ad() });
+    await createBannerRenderer().render(t.deps({ adContext: { redact } }), withBranch([entry("user", "hi")]), config);
+    expect("x-ad-context" in t.calls.find((x) => x.url.endsWith("/ads/impression"))!.headers).toBe(false);
+  });
+});
+
+describe("x-ad-context: new prompt and cut secrets", () => {
+  const withBranch = (branch: unknown[]) => {
+    const { c } = ctx();
+    (c as unknown as { sessionManager: unknown }).sessionManager = { getBranch: () => branch };
+    return c;
+  };
+  const sent = async (prompt: string | undefined, branch: unknown[], redact = (s: string) => s) => {
+    const t = net({ banner: ad() });
+    await createBannerRenderer().render(t.deps({ adContext: { redact } }), withBranch(branch), config, "user_message", prompt);
+    const h = t.calls.find((x) => x.url.includes("/ads/next"))!.headers["x-ad-context"]!;
+    return JSON.parse(Buffer.from(h, "base64url").toString("utf8")) as Record<string, string>;
+  };
+
+  test("the triggering prompt is the user text; the assistant text comes from the session (it is not stored yet at hook time)", async () => {
+    const p = await sent("NEW PROMPT", [
+      { type: "message", message: { role: "user", content: "OLD PROMPT" } },
+      { type: "message", message: { role: "assistant", content: [{ type: "text", text: "old reply" }] } },
+    ]);
+    expect(p).toEqual({ user: "NEW PROMPT", assistant: "old reply" });
+  });
+
+  test("a secret straddling the 1000 char cut is dropped, not sent in half", async () => {
+    const text = `${"a ".repeat(490)}DATABASE_URL=postgres://alice:secretpass@db.example/app`; // the cut falls inside the URL
+    const p = await sent(text, []);
+    expect(p.user!.length).toBeLessThanOrEqual(1000);
+    expect(p.user).not.toContain("DATABASE_URL");
+    expect(p.user).not.toContain("secretpass");
+  });
+});
+
+describe("worst-case request headers", () => {
+  test("max x-gravity-context + non-ASCII x-ad-context + JWT-size auth is accepted by a real Bun.serve (16 KB header limit)", async () => {
+    const srv = Bun.serve({ port: 0, fetch: () => new Response(null, { status: 204 }) });
+    try {
+      const gravity = Buffer.from("g".repeat(8192)).toString("base64url"); // GRAVITY_CONTEXT_MAX_BYTES, the largest the pixel returns
+      const seen: string[] = [];
+      const deps: AdsDeps = {
+        baseUrl: `http://localhost:${srv.port}`,
+        getToken: () => "j".repeat(600),
+        sessionId: "s".repeat(36),
+        clientVersion: "0.7.0",
+        getGravityContext: () => gravity,
+        adContext: { redact: (s) => s },
+        fetchImpl: ((u: string, init: RequestInit) => (seen.push(String((init.headers as Record<string, string>)["x-ad-context"]?.length)), fetch(u, init))) as unknown as typeof fetch,
+      };
+      const c = ctx().c;
+      (c as unknown as { sessionManager: unknown }).sessionManager = { getBranch: () => [{ type: "message", message: { role: "assistant", content: "😀 ".repeat(700) } }] };
+      const { fetchAdNext } = await import("./api");
+      const res = await fetch(`http://localhost:${srv.port}/ads/next`, { headers: { "x-gravity-context": gravity, "x-ad-context": "A".repeat(4096), authorization: "Bearer " + "j".repeat(600) } });
+      expect(res.status).toBe(204); // the largest combination the client can build
+      // and through the real client path with the worst-case text (the stub server answers 204 -> undefined, but must not be rejected)
+      expect(await fetchAdNext(deps, "banner", "user_message", c, "😀 ".repeat(700))).toBeUndefined();
+      expect(Number(seen[0])).toBeLessThanOrEqual(4096);
+    } finally {
+      srv.stop(true);
+    }
   });
 });

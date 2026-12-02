@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { resolveFreePiScope } from "../src/provider-lock";
 import { FUSION_PICKER_ID as FUSION_ID } from "../src/fusion";
+import { ULTRAFAST_CATALOG_ID, ULTRAFAST_PICKER_ID } from "../src/ultrafast";
 
 const FREE_PI_MODEL = { provider: "free-pi", id: "deepseek/deepseek-v4-flash" };
 
@@ -32,12 +33,55 @@ describe("resolveFreePiScope", () => {
     expect(scope).toEqual([{ model: FREE_PI_MODEL as never }]);
   });
 
+  test("replaces the Ultrafast catalog id with its picker id when the virtual model is registered", () => {
+    const fusion = { provider: "free-pi", id: FUSION_ID };
+    const ultrafast = { provider: "free-pi", id: ULTRAFAST_PICKER_ID };
+    const runtime = {
+      getModel: (provider: string, id: string) => {
+        if (provider !== "free-pi") return undefined;
+        if (id === FUSION_ID) return fusion as never;
+        if (id === ULTRAFAST_PICKER_ID) return ultrafast as never;
+        if (id === FREE_PI_MODEL.id) return FREE_PI_MODEL as never;
+        if (id === ULTRAFAST_CATALOG_ID) return { provider, id: ULTRAFAST_CATALOG_ID } as never;
+        return undefined;
+      },
+    };
+    const scope = resolveFreePiScope(runtime, "free-pi", [FREE_PI_MODEL.id, ULTRAFAST_CATALOG_ID], {});
+    expect(scope.map(({ model }) => model.id)).toEqual([FUSION_ID, FREE_PI_MODEL.id, ULTRAFAST_PICKER_ID]);
+  });
+
+  test("leaves the scope unchanged when the Ultrafast catalog id is absent", () => {
+    const scope = resolveFreePiScope(finder(), "free-pi", [FREE_PI_MODEL.id], {});
+    expect(scope.map(({ model }) => model.id)).toEqual([FREE_PI_MODEL.id]);
+    expect(scope.some(({ model }) => model.id === ULTRAFAST_PICKER_ID)).toBe(false);
+  });
+
   test("FREEPI_KEEP_ENV_PROVIDERS opts out — empty scope means the picker shows everything", () => {
     const scope = resolveFreePiScope(finder(), "free-pi", ["deepseek/deepseek-v4-flash"], {
       FREEPI_KEEP_ENV_PROVIDERS: "1",
     });
     expect(scope).toEqual([]);
   });
+
+  test.each([["0"], ["false"], ["no"], [""], ["FALSE"], ["No"], [" off "]])(
+    "FREEPI_KEEP_ENV_PROVIDERS=%p is a falsy value, not an opt-out — the picker stays scoped",
+    (value) => {
+      const scope = resolveFreePiScope(finder(), "free-pi", ["deepseek/deepseek-v4-flash"], {
+        FREEPI_KEEP_ENV_PROVIDERS: value,
+      });
+      expect(scope).toEqual([{ model: FREE_PI_MODEL as never }]);
+    },
+  );
+
+  test.each([["1"], ["yes"], ["true"], ["anything"]])(
+    "FREEPI_KEEP_ENV_PROVIDERS=%p opts out",
+    (value) => {
+      const scope = resolveFreePiScope(finder(), "free-pi", ["deepseek/deepseek-v4-flash"], {
+        FREEPI_KEEP_ENV_PROVIDERS: value,
+      });
+      expect(scope).toEqual([]);
+    },
+  );
 
   test("fails open (empty scope) if the free-pi model isn't registered yet", () => {
     const scope = resolveFreePiScope(finder(), "free-pi", ["some-other-model"], {});

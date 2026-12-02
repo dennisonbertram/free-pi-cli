@@ -28,7 +28,7 @@ describe("promptConsent — non-TTY stdin declines instead of hanging", () => {
   });
 
   test("the non-TTY message tells the user the interactive way forward", () => {
-    expect(NON_INTERACTIVE_CONSENT_TEXT).toContain("npx free-pi-cli");
+    expect(NON_INTERACTIVE_CONSENT_TEXT).toContain("npx -y free-pi-cli@latest");
     expect(NON_INTERACTIVE_CONSENT_TEXT).toContain("terminal");
   });
 });
@@ -46,23 +46,22 @@ describe("promptConsent — interactive path unchanged", () => {
   });
 });
 
-describe("CONSENT_VERSION and CONSENT_TEXT (v4: adds the Gravity pixel line)", () => {
+describe("CONSENT_VERSION and CONSENT_TEXT (short screen; version stays 4)", () => {
   test("version is 4", () => {
     expect(CONSENT_VERSION).toBe("4");
   });
 
-  test("text covers training, sharing/selling, no opt-out, alpha status, and links to the legal pages", () => {
-    for (const fragment of [
-      "used to train models",
-      "share or sell",
-      "no opt-out",
-      "alpha",
-      "https://freepi.ai/terms",
-      "https://freepi.ai/privacy",
-      "Gravity",
-    ]) {
-      expect(CONSENT_TEXT).toContain(fragment);
-    }
+  test("is the plain four-line screen: free in exchange for ads and training, accept or don't use it", () => {
+    expect(CONSENT_TEXT).toBe(
+      [
+        "free-pi is free. In exchange, we show you ads and may train on your data.",
+        "If you want to use free-pi, you accept that. If you don't, don't use it.",
+        "You must be at least 13 in the US, 16 in the EEA/UK, or 18 elsewhere.",
+        "Terms: https://freepi.ai/terms   Privacy: https://freepi.ai/privacy",
+      ].join("\n"),
+    );
+    // No promise about what a decline sends: the version check runs before consent.
+    expect(CONSENT_TEXT).not.toContain("nothing else is sent");
   });
 });
 

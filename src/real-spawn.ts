@@ -1,33 +1,30 @@
 // The real `spawn` dep for self-update.ts: sync + bounded timeout, never
 // sudo. Extracted from index.ts (which runs main() on import, so nothing in
-// it is unit-testable) as a test seam for the one branch that matters:
+// it is unit-testable) as a test seam for the boundary that matters:
 //
-// On Windows the npm CLI is `npm.cmd`, a batch file, not an executable.
-// spawnSync("npm", ...) without a shell cannot run it — since Node's
-// CVE-2024-27980 hardening it throws EINVAL rather than resolving the .cmd.
-// That error landed in `result.error`, which self-update.ts's gate (c)
-// treats as "not updatable" and silently falls back — so self-update never
-// once worked on Windows, on every launch, with no visible symptom.
-//
-// `shell: true` on win32 is safe here by construction: the only commands
-// self-update.ts ever issues are fixed literals ("npm root -g" /
-// "npm install -g free-pi-cli@latest") — no user input, no quoting surface.
+// self-update hands us the running Node (process.execPath) as `cmd` with
+// npm's own npm-cli.js as argv[0] — resolved beside the binary, never a bare
+// `npm` through PATH, where a project's node_modules/.bin/npm shim would win
+// even with cwd set to HOME (Astra finding). Because the command is a real
+// executable on every platform (not npm.cmd, a batch file Node refuses to
+// spawn without a shell since CVE-2024-27980), no shell is needed anywhere:
+// this file's old win32 shell:true path is gone, and so is the cmd.exe
+// cwd-before-PATH resolution it exposed.
 import { spawnSync } from "node:child_process";
-import type { SpawnResult } from "./self-update";
+import type { SelfUpdateSpawnOptions, SpawnResult } from "./self-update";
 
 export interface RealSpawnIO {
-  platform: NodeJS.Platform;
   spawnSyncImpl: typeof spawnSync;
 }
 
 export function createRealSpawn(
-  io: RealSpawnIO = { platform: process.platform, spawnSyncImpl: spawnSync },
-): (cmd: string, args: string[], opts: { timeout: number }) => SpawnResult {
+  io: RealSpawnIO = { spawnSyncImpl: spawnSync },
+): (cmd: string, args: string[], opts: SelfUpdateSpawnOptions) => SpawnResult {
   return (cmd, args, opts) => {
     const result = io.spawnSyncImpl(cmd, args, {
-      timeout: opts.timeout,
+      ...opts,
       encoding: "utf8",
-      shell: io.platform === "win32",
+      shell: false,
     });
     return { status: result.status, stdout: result.stdout ?? "", error: result.error };
   };

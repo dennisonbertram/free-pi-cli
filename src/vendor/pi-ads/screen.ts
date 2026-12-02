@@ -5,6 +5,8 @@
 export interface AdScreen {
   banner?: "gravity" | "own";
   inline?: "gravity" | "own";
+  /** ad_id of the banner card on screen, so the inline slot never repeats it. */
+  bannerAdId?: string;
   clearBanner?: () => void;
   clearInline?: () => void;
 }

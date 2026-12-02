@@ -68,7 +68,9 @@ describe("runFreePiMcp against a temp agent dir", () => {
 
     expect(await h.run(["remove", "stub"])).toBe(0);
     expect(JSON.parse(readFileSync(file, "utf8")).mcpServers).toEqual({});
-  });
+    // Each of add/list/list --json/remove loads pi's runner and list spawns a stub server twice. CI passes take
+    // ~0.7 s on macOS, but noisy hosted runners took 4.3-5.0 s (runs 42747492164, 42722076449); 20 s is headroom.
+  }, 20_000);
 
   test("an unknown subcommand fails with branded usage", async () => {
     const h = harness();
@@ -85,10 +87,21 @@ describe("runFreePiMcp against a temp agent dir", () => {
       log: () => {},
       error: (l) => err.push(l),
       loadRunner: async () => {
-        throw new Error("free-pi-cli mcp is unavailable: nope");
+        throw new Error("nope");
       },
     });
     expect(code).toBe(1);
-    expect(err.join("")).toContain("unavailable");
+    expect(err.join("")).toBe("free-pi-cli mcp failed: nope");
+  });
+
+  test("a runner failure drops the stack trace", async () => {
+    const h = harness();
+    const err: string[] = [];
+    const code = await runFreePiMcp(["list"], {
+      cwd: h.agentDir, agentDir: h.agentDir, log: () => {}, error: (l) => err.push(l),
+      loadRunner: async () => { throw new Error("boom\n    at foo (x.js:1:1)"); },
+    });
+    expect(code).toBe(1);
+    expect(err.join("")).toBe("free-pi-cli mcp failed: boom");
   });
 });

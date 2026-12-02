@@ -6,7 +6,8 @@ import { BANNER_WIDGET_ID, createBannerRenderer } from "./banner";
 import { inferErrorFromRemainingBudget, mapErrorCode } from "./errors";
 import { createInlineRenderer, INLINE_WIDGET_ID } from "./inline";
 import { CONFIRM_TURNS, LOW_CREDIT_FRACTION, creditAddedMessage, METER_STATUS_KEY, METER_WIDGET_ID, renderMeter, resetMeterState } from "./meter";
-import { renderAdCard, renderPlainAdLine, sanitizeText } from "./style";
+import { visibleWidth, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { AD_HOVER_COLOR, AD_HOVER_TTL_MS, adWidget, renderAdCard, renderPlainAdLine, sanitizeText } from "./style";
 
 const config = loadConfig({}); // defaults: adInlineTurnFrequency=5, adMinColumns=60
 
@@ -54,6 +55,27 @@ function deps(fetchImpl: typeof fetch): AdsDeps {
   return { baseUrl: "https://api.test", getToken: () => "jwt", sessionId: "session-test", fetchImpl };
 }
 
+describe("inline vs banner duplicate", () => {
+  test("inline card with the banner's ad_id is skipped and its impression not posted", async () => {
+    let impressions = 0;
+    const fetchImpl = (async (input: string) => {
+      if (String(input).includes("/ads/impression")) {
+        impressions += 1;
+        return jsonResponse({ ok: true });
+      }
+      return jsonResponse(AD_BODY);
+    }) as unknown as typeof fetch;
+    const screen = {};
+    const banner = createBannerRenderer({ screen });
+    const inline = createInlineRenderer(screen);
+    const { ctx, widgetCalls } = fakeCtx();
+    await banner.render(deps(fetchImpl), ctx, config);
+    for (let turn = 1; turn <= 5; turn++) await inline.onTurnEnd(deps(fetchImpl), ctx, config);
+    expect(widgetCalls.filter((w) => w.content !== undefined).map((w) => w.id)).toEqual([BANNER_WIDGET_ID]);
+    expect(impressions).toBe(1);
+  });
+});
+
 describe("session lease headers", () => {
   test("sends the stable session id on ad next and impression requests", async () => {
     const headers: Headers[] = [];
@@ -68,6 +90,20 @@ describe("session lease headers", () => {
     expect(headers).toHaveLength(2);
     expect(headers[0]?.get("x-session-id")).toBe("session-test");
     expect(headers[1]?.get("x-session-id")).toBe("session-test");
+  });
+
+  test("sends the card layout version on /ads/next so the server can pick the v2 placement", async () => {
+    const headers: Headers[] = [];
+    const fetchImpl = (async (_input: string, init?: RequestInit) => {
+      headers.push(new Headers(init?.headers));
+      return jsonResponse(AD_BODY);
+    }) as unknown as typeof fetch;
+
+    await fetchAdNext(deps(fetchImpl), "banner");
+    await postImpression(deps(fetchImpl), AD_BODY.ad_id, AD_BODY.click_token);
+
+    expect(headers[0]?.get("x-ad-layout")).toBe("2");
+    expect(headers[1]?.get("x-ad-layout")).toBeNull(); // /ads/impression carries no layout header
   });
 });
 
@@ -267,6 +303,12 @@ describe("mapErrorCode", () => {
       expect(mapErrorCode(code).length).toBeGreaterThan(0);
     }
   });
+
+  test("auth and install errors remain outside the meter mapping", () => {
+    for (const code of ["access_denied", "expired_token", "failed", "install_in_use"] as const) {
+      expect(() => mapErrorCode(code)).toThrow(`unhandled error code: ${code}`);
+    }
+  });
 });
 
 describe("inferErrorFromRemainingBudget", () => {
@@ -344,27 +386,27 @@ describe("U1: whole ad card is one clickable link", () => {
     expect(idA1).not.toBe(idB);
   });
 
-  test("visible text with escapes stripped is byte-identical to the pre-change output at 60, 80, 140 cols", () => {
+  test("visible text with escapes stripped at 60, 80, 140 cols: CTA right-aligned, everything else pinned", () => {
     const expected: Record<number, string[]> = {
       60: [
         "┌ AD ░▒▓ ────────────────────────────────────────────────┐",
         "│ Headline                                               │",
         "│ Body copy                                              │",
-        "│ ▸ Click here                                           │",
+        "│                                           ▸ Click here │",
         "└────────────────────────────────────────────────────────┘",
       ],
       80: [
         "┌ AD ░▒▓ ────────────────────────────────────────────────────────────────────┐",
         "│ Headline                                                                   │",
         "│ Body copy                                                                  │",
-        "│ ▸ Click here                                                               │",
+        "│                                                               ▸ Click here │",
         "└────────────────────────────────────────────────────────────────────────────┘",
       ],
       140: [
         "┌ AD ░▒▓ ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐",
         "│ Headline                                                                                                                               │",
         "│ Body copy                                                                                                                              │",
-        "│ ▸ Click here                                                                                                                           │",
+        "│                                                                                                                           ▸ Click here │",
         "└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘",
       ],
     };
@@ -395,6 +437,213 @@ describe("U1: whole ad card is one clickable link", () => {
     // exactly one distinct link target across the whole card: the click URL.
     const targets = new Set([...joined.matchAll(/\x1b\]8;[^;\x07]*;([^\x07]*)\x07/g)].map((m) => m[1]).filter((t) => t));
     expect(targets).toEqual(new Set([clickUrl]));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Layout 2: CTA sits at the bottom-right of the card (Gravity feedback 2026-11-24)
+// ---------------------------------------------------------------------------
+
+describe("layout 2: CTA right-aligned on the bottom row", () => {
+  const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
+  const creative = { headline: "Headline", body: "Body copy", cta: "Click here", accent: "#fff" };
+  const clickUrl = "https://api.freepi.ai/c/tok";
+  const stripOsc8 = (s: string) => s.replace(/\x1b\]8;[^;\x07]*;[^\x07]*\x07/g, "");
+
+  for (const columns of [80, 120]) {
+    test(`at ${columns} columns the third row ends with the CTA flush against the right border`, () => {
+      const lines = renderAdCard(creative, clickUrl, theme, columns);
+      const visible = lines.map(stripOsc8);
+
+      expect(visible.length).toBe(5);
+      // `│ ` + left pad + `▸ Click here` + ` │`: nothing between the CTA and the border.
+      expect(visible[3]).toMatch(/▸ Click here │$/);
+      expect(visible[3]!.endsWith("Click here  │")).toBe(false);
+      // borders and rows all share one width, inside columns - 2 (the card's existing width rule).
+      for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(columns - 2);
+      expect(new Set(lines.map(visibleWidth)).size).toBe(1);
+      // every line is still one OSC 8 link to the click URL.
+      for (const line of lines) {
+        expect(line).toContain(`;${clickUrl}\x07`);
+        expect(line).toContain("\x1b]8;;\x07");
+      }
+    });
+  }
+
+  test("an over-long CTA still fits the row and keeps the link", () => {
+    const long = { ...creative, cta: "Click here to get the skill @ slop.cash and keep going".repeat(4) };
+    const lines = renderAdCard(long, clickUrl, theme, 80);
+    expect(lines.length).toBe(5);
+    for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(78);
+    // truncateToWidth closes the ellipsis with an SGR reset before the border.
+    expect(stripOsc8(lines[3]!)).toMatch(/…(\x1b\[[0-9;]*m)* │$/);
+  });
+
+  test("house ads with 3-row logo art (headline prefixed with the art marker) keep the CTA left-aligned so the art lines up", () => {
+    const art = { headline: "░ █ █ headline", body: "░ █▀█ body", cta: "█▄█ honcho.dev", accent: "#fff" };
+    const visible = renderAdCard(art, clickUrl, theme, 80).map(stripOsc8);
+    expect(visible[3]).toMatch(/^│ ▸ █▄█ honcho\.dev +│$/);
+  });
+
+  test("headline and body keep their left alignment", () => {
+    const visible = renderAdCard(creative, clickUrl, theme, 80).map(stripOsc8);
+    expect(visible[1]).toMatch(/^│ Headline +│$/);
+    expect(visible[2]).toMatch(/^│ Body copy +│$/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Layout 2: hover highlight (pi-tui "move" events; timeout revert — no leave event exists)
+// ---------------------------------------------------------------------------
+
+describe("layout 2: hover highlight", () => {
+  const creative = { headline: "Headline", body: "Body copy", cta: "Click here", accent: "#fff" };
+  const clickUrl = "https://api.freepi.ai/c/tok";
+  // fg tags the colour name so a test can read exactly which theme colour each
+  // piece of the card was drawn in; inverse is marked too, so the tests can
+  // prove it is never used for the hover.
+  const theme = {
+    fg: (c: string, t: string) => `[${c}]${t}[/]`,
+    bold: (t: string) => `[b]${t}[/b]`,
+    inverse: (t: string) => `[inv]${t}[/inv]`,
+  };
+  const moveEvent: TuiMouseEvent = {
+    type: "move",
+    button: "none",
+    x: 2,
+    y: 1,
+    screenX: 3,
+    screenY: 2,
+    width: 78,
+    height: 5,
+    shift: false,
+    alt: false,
+    ctrl: false,
+  };
+
+  test("the normal render colours the side borders borderAccent and the text accent", () => {
+    const lines = renderAdCard(creative, clickUrl, theme, 80);
+    expect(lines[0]).toMatch(/^\[borderAccent\]/);
+    expect(lines[4]).toMatch(/^\[borderAccent\]/);
+    for (const line of lines.slice(1, 4)) {
+      expect(line).toContain("[borderAccent]│[/]");
+      expect(line).toContain("[accent]");
+      expect(line).not.toContain(`[${AD_HOVER_COLOR}]`);
+    }
+  });
+
+  test("the hovered render draws text and every frame piece in AD_HOVER_COLOR, with no inverse; un-hovered matches normal", () => {
+    const normal = renderAdCard(creative, clickUrl, theme, 80);
+    const hovered = renderAdCard(creative, clickUrl, theme, 80, true);
+    expect(hovered).not.toEqual(normal);
+
+    const joined = hovered.join("\n");
+    expect(joined).not.toContain("[inv]");
+    expect(joined).not.toContain("[accent]");
+    expect(joined).not.toContain("[borderAccent]");
+
+    // Top and bottom frame lines are drawn wholly in the hover colour.
+    expect(hovered[0]).toMatch(new RegExp(`^\\[${AD_HOVER_COLOR}\\]`));
+    expect(hovered[4]).toMatch(new RegExp(`^\\[${AD_HOVER_COLOR}\\]`));
+    // On the content rows both side `│` borders and the text carry it too.
+    for (const line of hovered.slice(1, 4)) {
+      expect(line).toContain(`[${AD_HOVER_COLOR}]│[/]`);
+      expect(line.match(new RegExp(`\\[${AD_HOVER_COLOR}\\]`, "g"))!.length).toBeGreaterThanOrEqual(3);
+    }
+
+    expect(renderAdCard(creative, clickUrl, theme, 80, false)).toEqual(normal);
+    expect(renderAdCard(creative, clickUrl, theme, 80)).toEqual(normal);
+  });
+
+  test("a move event over the widget highlights it; the hover expires and requests one repaint", async () => {
+    let repaints = 0;
+    const widget = adWidget(creative, clickUrl, 60)({ requestRender: () => repaints++ }, theme) as {
+      render(w: number): string[];
+      handleMouse(e: typeof moveEvent): { handled?: boolean; render?: boolean } | undefined;
+      invalidate(): void;
+      dispose(): void;
+    };
+    const normal = widget.render(80);
+
+    expect(widget.handleMouse(moveEvent)).toEqual({ handled: true, render: true });
+    const hovered = widget.render(80);
+    expect(hovered).not.toEqual(normal);
+    // Repeated moves stay highlighted without another repaint.
+    expect(widget.handleMouse(moveEvent)).toEqual({ handled: true });
+    expect(repaints).toBe(0);
+
+    await new Promise((r) => setTimeout(r, AD_HOVER_TTL_MS + 250));
+    expect(repaints).toBe(1);
+    expect(widget.render(80)).toEqual(normal);
+    widget.dispose();
+  });
+
+  test("press, click, drag and wheel events fall through so link clicks and selection still work", () => {
+    const widget = adWidget(creative, clickUrl, 60)(undefined, theme) as {
+      handleMouse(e: typeof moveEvent): { handled?: boolean } | undefined;
+      render(w: number): string[];
+      invalidate(): void;
+      dispose(): void;
+    };
+    for (const type of ["press", "release", "click", "drag", "wheel"] as const) {
+      expect(widget.handleMouse({ ...moveEvent, type, button: "left" })).toBeUndefined();
+    }
+    widget.dispose();
+  });
+
+  test("a left-button press clears the highlight and requests a repaint, but still falls through for selection", () => {
+    let repaints = 0;
+    const widget = adWidget(creative, clickUrl, 60)({ requestRender: () => repaints++ }, theme) as {
+      handleMouse(e: typeof moveEvent): { handled?: boolean; render?: boolean } | undefined;
+      render(w: number): string[];
+      invalidate(): void;
+      dispose(): void;
+    };
+    const normal = widget.render(80);
+    expect(widget.handleMouse(moveEvent)).toEqual({ handled: true, render: true });
+    expect(widget.render(80)).not.toEqual(normal);
+
+    expect(widget.handleMouse({ ...moveEvent, type: "press", button: "left" })).toBeUndefined();
+    expect(repaints).toBe(1);
+    expect(widget.render(80)).toEqual(normal);
+    widget.dispose();
+  });
+
+  test("the one-line fallback ignores hover: no highlight, no repaint, move falls through", () => {
+    let repaints = 0;
+    const widget = adWidget(creative, clickUrl, 60)({ requestRender: () => repaints++ }, theme) as {
+      handleMouse(e: typeof moveEvent): { handled?: boolean; render?: boolean } | undefined;
+      render(w: number): string[];
+      invalidate(): void;
+      dispose(): void;
+    };
+    const lines = widget.render(40); // below adMinColumns: the plain line
+    expect(lines.length).toBe(1);
+    expect(widget.handleMouse(moveEvent)).toBeUndefined();
+    expect(repaints).toBe(0);
+    widget.dispose();
+  });
+});
+
+describe("layout 2: hovered truncated rows keep the hover colour", () => {
+  const creative = { headline: "Headline", body: "Body copy ".repeat(20), cta: "Click here", accent: "#fff" };
+  const clickUrl = "https://api.freepi.ai/c/tok";
+  const theme = { fg: (c: string, t: string) => `[${c}]${t}[/]`, bold: (t: string) => t };
+  const plainTheme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
+  const stripOsc8 = (s: string) => s.replace(/\x1b\]8;[^;\x07]*;[^\x07]*\x07/g, "");
+
+  test("a truncated row at 60 columns still ends with a hover-coloured side border", () => {
+    const body = renderAdCard(creative, clickUrl, theme, 60, true)[2]!;
+    expect(body).toContain("…");
+    // The row is truncated, but the closing `│` is still drawn in AD_HOVER_COLOR.
+    expect(stripOsc8(body).endsWith(`[${AD_HOVER_COLOR}]│[/]`)).toBe(true);
+    // The ellipsis sits inside the same hover-coloured span: no reset between the colour and "…".
+    expect(body).not.toContain("\x1b[0m");
+    expect(stripOsc8(body)).toMatch(new RegExp(`\\[${AD_HOVER_COLOR}\\][^\\[]*…[^\\[]*\\[/\\]`));
+    // The visible layout is unchanged: every line still fits and shares one width.
+    const lines = renderAdCard(creative, clickUrl, plainTheme, 60, true);
+    for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(58);
+    expect(new Set(lines.map(visibleWidth)).size).toBe(1);
   });
 });
 
@@ -463,7 +712,7 @@ describe("meter: server-supplied notice (#225)", () => {
     expect(await run({})).toBe("14,613 credits");
   });
 
-  test("Phase 0: fallback lane shows '0 credits · slow lane' in the footer, no widget", async () => {
+  test("Phase 0: fallback lane shows '0 credits · spare capacity' in the footer plus the spare-capacity notice", async () => {
     const { ctx, widgetCalls, statusCalls } = fakeCtx();
     await renderMeter(
       deps(
@@ -477,8 +726,8 @@ describe("meter: server-supplied notice (#225)", () => {
       ),
       ctx,
     );
-    expect(statusCalls.at(-1)).toEqual({ key: METER_STATUS_KEY, text: "0 credits · slow lane" });
-    expect(widgetCalls.at(-1)!.content).toEqual(["Out of free credits — slow lane until refill"]);
+    expect(statusCalls.at(-1)).toEqual({ key: METER_STATUS_KEY, text: "0 credits · spare capacity" });
+    expect(widgetCalls.at(-1)!.content).toEqual(["You're out of free credits for today. You can keep working on our spare capacity while it lasts, or use /buy-credits to keep going at full speed."]);
   });
 
   test("old server without credit fields and a notice both leave the footer status cleared", async () => {
@@ -543,11 +792,33 @@ describe("meter: low-credit and slow-lane nudges", () => {
     expect(widgetCalls.at(-1)!.content).toEqual(["<warning>Low on credits: 1,200 left today</warning>"]);
   });
 
+  test("treatment: footer uses the visible allowance status and warning includes local reset", async () => {
+    const { ctx, widgetCalls, statusCalls } = colorCtx();
+    await renderMeter(deps(me(1_500, { visible_allowance: true })), ctx);
+    expect(statusCalls.at(-1)!.text).toMatch(/1,500 credits left today · resets /);
+    expect(String(widgetCalls.at(-1)!.content)).toMatch(
+      /Low on credits: 1,500 left today · resets .+ · Buy more:/,
+    );
+    expect(String(widgetCalls.at(-1)!.content)).toContain(link("freepi.ai/buy"));
+    const visible = String(widgetCalls.at(-1)!.content).replace(/\x1b\]8;;[^\x07]*\x07/g, "");
+    expect(visible).not.toMatch(/handoff|trace|session logging|training data/i);
+  });
+
+  test("treatment guest warning omits today and reset", async () => {
+    const { ctx, widgetCalls, statusCalls } = colorCtx();
+    await renderMeter(deps(me(40, { visible_allowance: true, guest: true, allowance_credits: 400 })), ctx);
+    expect(statusCalls.at(-1)!.text).toContain("40 credits left");
+    expect(statusCalls.at(-1)!.text).not.toMatch(/today|resets/i);
+    expect(widgetCalls.at(-1)!.content).toEqual([
+      `<warning>Low on credits: 40 left · Buy more: ${link("freepi.ai/buy")}</warning>`,
+    ]);
+  });
+
   test("slow lane: footer plus warning widget with link", async () => {
     const { ctx, widgetCalls, statusCalls } = colorCtx();
     await renderMeter(deps(me(0, { lane: "fallback" })), ctx);
-    expect(statusCalls.at(-1)!.text).toBe("<muted>0 credits · slow lane</muted>");
-    expect(widgetCalls.at(-1)!.content).toEqual([`<warning>Out of free credits — slow lane until refill · Buy more: ${link("freepi.ai/buy")}</warning>`]);
+    expect(statusCalls.at(-1)!.text).toBe("<muted>0 credits · spare capacity</muted>");
+    expect(widgetCalls.at(-1)!.content).toEqual([`<warning>You're out of free credits for today. You can keep working on our spare capacity while it lasts, or use /buy-credits to keep going at full speed. · Buy more: ${link("freepi.ai/buy")}</warning>`]);
   });
 });
 

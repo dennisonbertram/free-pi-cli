@@ -106,7 +106,7 @@
     "src/sites/publish.ts": "b50b58e50e626df8bbb846973f5198c07d8dc7316fe3d84e3c723b9814d47b86",
     "test/ad-mouse.test.ts": "949416e4d6f3675f1f8b74a6f27e1cf55d0e4fa576163021197c68c29375feb1",
     "test/agent-rules.test.ts": "12cc3da20027b29dcdf7647748bb68cf0a55995e0559f7f6f4eaab5d3b4f6432",
-    "test/allowance-copy.test.ts": "1d8811c85bf5538c4d27a1c6e3e52ef0c344c6a9366c6ce005f056c7716d4a4d",
+    "test/allowance-copy.test.ts": "a16180591ff422661737b38a9532daca5252682a30442916e5097e9dea2f16af",
     "test/allowance-counter.test.ts": "8e4d9196be445a14e22dd23d18448fe0856334e4180edd60c91581e869f57875",
     "test/artifact-tool.test.ts": "2b36c25318d8ce39644cfe738681d3a8153c916c7cdf024fc19dcc8f5c4de609",
     "test/attribution.test.ts": "061c1451da18b56356193351af7c61f2585bfdbd01e7ac63eb7ad408be8ffc60",

@@ -62,7 +62,7 @@ async function post(opts: CreateStackToolOptions, body: unknown, signal: AbortSi
       body: JSON.stringify(body),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
-    if (res.ok) return { ok: true, data: await res.json() };
+    if (res.ok) return { ok: true, data: (await res.json()) as { text?: string; is_error?: boolean; charged_usd?: string } };
     const j = (await res.json().catch(() => ({}))) as { code?: string; message?: string; error?: { code?: string; message?: string } | string };
     // 402's body is the flat plan shape ({ error: "insufficient_premium_credits", message, price_usd }):
     // the message is the refusal text, returned as the tool result, not a crash.

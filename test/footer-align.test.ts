@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { freeModelBase } from "../src/header";
-import { bottomPadding, installBottomPin, footerLines, shortModelName, installEditorPlaceholder, installFooterRightAlign, withPlaceholder } from "../src/footer-align";
+import { bottomPadding, installBottomPin, footerLines, shortModelName, installEditorPlaceholder, installFooterRightAlign, thinkingTag, withPlaceholder } from "../src/footer-align";
 
 const dim = (s: string) => `\x1b[2m${s}\x1b[22m`;
 const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
@@ -43,6 +43,35 @@ describe("footerLines", () => {
     const out = strip(footerLines([dim("~/p"), STATS, STATUS], 120, { model: "deepseek/deepseek-v4-flash", tag: "your OpenRouter key" })[0]!);
     expect(out).toStartWith("deepseek/deepseek-v4-flash · your OpenRouter key  ~/p");
     expect(out).not.toMatch(/· free|🔥/);
+  });
+
+  test("the thinking mode sits dim and bare after the model, like Codex's reasoning effort", () => {
+    const out = strip(footerLines([dim("~/develop"), STATS, STATUS], 100, { model: "Particle", free: true, thinking: "high" })[0]!);
+    expect(out).toStartWith("🔥 Particle · free · high  ~/develop");
+    // off is a mode too: shift+tab can leave it there, and nothing else on screen would say so
+    expect(strip(footerLines([dim("~/d"), STATS, STATUS], 100, { model: "Particle", free: true, thinking: "off" })[0]!)).toStartWith("🔥 Particle · free · off");
+    // a model on the user's key still shows its mode, after whose key it is
+    expect(strip(footerLines([dim("~/d"), STATS, STATUS], 120, { model: "deepseek/deepseek-v4-flash", tag: "your OpenRouter key", thinking: "medium" })[0]!)).toStartWith(
+      "deepseek/deepseek-v4-flash · your OpenRouter key · medium",
+    );
+    // no session mode yet: nothing is invented
+    expect(strip(footerLines([dim("~/d"), STATS, STATUS], 100, { model: "Particle", free: true })[0]!)).toStartWith("🔥 Particle · free  ~/d");
+  });
+
+  test("a junk thinking mode is dropped, never drawn", () => {
+    const first = (thinking: unknown) => strip(footerLines([dim("~/d"), STATS, STATUS], 100, { model: "Particle", free: true, thinking: thinking as string })[0]!);
+    // blank, not a string, a phrase, or something absurdly long says nothing about the mode: the footer says nothing either
+    for (const junk of [undefined, null, 42, "", "   ", "two words", "a whole sentence sits here", "x".repeat(40)]) expect(first(junk)).toStartWith("🔥 Particle · free  ~/d");
+    // styling in the value is stripped, not printed raw, and the word is kept as pi spells it
+    expect(first("HIGH\x1b[2m")).toStartWith("🔥 Particle · free · HIGH  ~/d");
+  });
+
+  test("thinkingTag keeps one plain mode name and nothing else", () => {
+    expect(thinkingTag("off")).toBe("off");
+    expect(thinkingTag("  xhigh ")).toBe("xhigh");
+    expect(thinkingTag("medium\x1b[0m")).toBe("medium");
+    expect(thinkingTag("high\u0007")).toBe("high");
+    for (const junk of [undefined, null, "", " ", "\x1b[2m", "high low", "minimal please", "x".repeat(17), 7, {}, ["high"]]) expect(thinkingTag(junk)).toBeUndefined();
   });
 
   test("no credits status yet: just the left side", () => {
@@ -98,7 +127,10 @@ describe("narrow terminals", () => {
   test("no footer line is ever wider than the terminal, with or without the free tag", () => {
     for (const width of [1, 5, 10, 20, 30, 40, 60]) {
       for (const free of [false, true]) {
-        for (const l of footerLines([dim("~/some/folder"), STATS, STATUS], width, { model: "Particle", free, contextPercent: 90 })) expect(visibleWidth(l)).toBeLessThanOrEqual(width);
+        for (const thinking of [undefined, "off", "xhigh"]) {
+          for (const l of footerLines([dim("~/some/folder"), STATS, STATUS], width, { model: "Particle", free, thinking, contextPercent: 90 }))
+            expect(visibleWidth(l)).toBeLessThanOrEqual(width);
+        }
       }
     }
   });

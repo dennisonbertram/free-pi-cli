@@ -21,6 +21,12 @@ import {
   KEY_CONFLICT_TEXT,
   SECOND_MACHINE_TEXT,
   type AgentDriveOptions,
+  NOT_SET_UP_TEXT,
+  OFFER_DECLINED_TEXT,
+  OFFER_TITLE,
+  USE_TITLE,
+  readOffer,
+  writeOffer,
 } from "../src/agent-drive-tool";
 import { startFakeAgentDrive, type FakeAgentDrive } from "./agent-drive-fake";
 
@@ -50,13 +56,27 @@ function machine(user = "uid-1", extra: Partial<AgentDriveOptions> | typeof fetc
   const opts: AgentDriveOptions = { baseUrl: fake.url, getToken: () => jwtFor(user), agentDir, ...more };
   const tools = new Map<string, Tool>();
   const notices: string[] = [];
-  (createAgentDriveToolExtension({ ...opts, cwd: () => project }) as unknown as { factory: (pi: unknown) => void }).factory({ registerTool: (t: Tool) => tools.set(t.name, t) } as never);
-  const ctx = { cwd: project, ui: { notify: (m: string) => notices.push(m) } };
+  const asked: string[] = [];
+  const answer = { yes: true };
+  const handlers: Record<string, (e: unknown, c: unknown) => void> = {};
+  (createAgentDriveToolExtension({ ...opts, cwd: () => project }) as unknown as { factory: (pi: unknown) => void }).factory({
+    registerTool: (t: Tool) => tools.set(t.name, t),
+    on: (ev: string, fn: (e: unknown, c: unknown) => void) => (handlers[ev] = fn),
+  } as never);
+  const ui = {
+    notify: (m: string) => notices.push(m),
+    confirm: async (title: string) => (asked.push(title), answer.yes),
+  };
+  const ctx = { cwd: project, hasUI: true, mode: "tui", ui };
   const run = async (name: string, params: Record<string, unknown>, signal?: AbortSignal) => {
     const r = await tools.get(name)!.execute("id", params, signal, undefined, ctx);
     return r.content[0]!.text;
   };
-  return { agentDir, project, opts, tools, notices, run };
+  const start = async (c: Record<string, unknown> = {}) => {
+    handlers.session_start?.({}, { ...ctx, ...c });
+    await new Promise((r) => setTimeout(r, 300));
+  };
+  return { agentDir, project, opts, tools, notices, run, asked, answer, start };
 }
 /** Every secret this machine holds: no tool or command text may contain one. */
 const secretsOf = (agentDir: string) => {
@@ -372,5 +392,75 @@ describe("timeouts and cancel", () => {
 
   test("a timeout reads as a plain sentence", () => {
     expect(driveErrorText(new DOMException("The operation timed out.", "TimeoutError"))).toBe("Agent Drive did not respond in time. Try again.");
+  });
+});
+
+describe("asking first (first-start offer and first tool use)", () => {
+  test("first interactive start asks once; no records it, says Freepi will ask before using it, and creates nothing", async () => {
+    const m = machine();
+    m.answer.yes = false;
+    await m.start();
+    expect(m.asked).toEqual([OFFER_TITLE]);
+    expect(await readOffer(m.agentDir)).toBe("no");
+    expect(m.notices).toEqual([OFFER_DECLINED_TEXT]);
+    expect(existsSync(agentDriveStatePath(m.agentDir))).toBe(false);
+    await m.start();
+    expect(m.asked).toEqual([OFFER_TITLE]); // never asked again at startup
+  });
+
+  test("yes at startup sets up the drive and shows the backup tip", async () => {
+    const m = machine();
+    await m.start();
+    expect(m.asked).toEqual([OFFER_TITLE]);
+    expect(await readOffer(m.agentDir)).toBe("yes");
+    expect(existsSync(agentDriveStatePath(m.agentDir))).toBe(true);
+    expect(m.notices).toEqual([AGENT_DRIVE_TIP]);
+  });
+
+  test("no offer for guests, print mode, or a computer that already has a drive", async () => {
+    const guest = machine("uid-g", { isGuest: () => true });
+    await guest.start();
+    const print = machine("uid-p");
+    await print.start({ mode: "print", hasUI: false });
+    expect(guest.asked).toEqual([]);
+    expect(print.asked).toEqual([]);
+    const m = machine("uid-3");
+    await m.run("agent_drive_list", {});
+    m.asked.length = 0;
+    await m.start();
+    expect(m.asked).toEqual([]);
+  });
+
+  test("after a no, the model's first tool call asks again; a second no is final for the session", async () => {
+    const m = machine();
+    await writeOffer(m.agentDir, "no");
+    m.answer.yes = false;
+    expect(await m.run("agent_drive_list", {})).toBe(NOT_SET_UP_TEXT);
+    expect(await m.run("agent_drive_list", {})).toBe(NOT_SET_UP_TEXT);
+    expect(m.asked).toEqual([USE_TITLE]);
+    expect(existsSync(agentDriveStatePath(m.agentDir))).toBe(false);
+  });
+
+  test("a yes to the tool's question sets up the drive and runs the call", async () => {
+    const m = machine();
+    await writeOffer(m.agentDir, "no");
+    writeFileSync(join(m.project, "plan.md"), "# plan\n");
+    expect(await m.run("agent_drive_save", { local_path: "plan.md" })).toContain("Saved plan.md");
+    expect(m.asked).toEqual([USE_TITLE]);
+    expect(await readOffer(m.agentDir)).toBe("yes");
+  });
+
+  test("with no screen to ask on, a tool never creates the drive", async () => {
+    const m = machine();
+    const r = await m.tools.get("agent_drive_list")!.execute("id", {}, undefined, undefined, { cwd: m.project, hasUI: false });
+    expect(r.content[0]!.text).toBe(NOT_SET_UP_TEXT);
+    expect(existsSync(agentDriveStatePath(m.agentDir))).toBe(false);
+  });
+
+  test("typing /drive counts as a yes", async () => {
+    const m = machine();
+    await writeOffer(m.agentDir, "no");
+    await driveCommand(m.opts, "");
+    expect(await readOffer(m.agentDir)).toBe("yes");
   });
 });

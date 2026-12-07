@@ -5,7 +5,7 @@
 // CLI and MCP. Local state is <agentDir>/agent-drive.json (0600). No key or token ever appears in tool output or a notice.
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, link, lstat, mkdir, open, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, open, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
@@ -21,6 +21,19 @@ export const AGENT_DRIVE_TOOL_NAMES = [AGENT_DRIVE_SAVE_TOOL, AGENT_DRIVE_GET_TO
 
 export const AGENT_DRIVE_TIP =
   "Your free Agent Drive is ready — encrypted storage for your work that follows you across machines. Its key lives only on this computer. Back it up now with: /drive backup ~/agent-drive-recovery.txt";
+
+/** First-start offer (once per computer, signed-in users without a drive). The prompt is the feature announcement. */
+export const OFFER_TITLE = "New: free Agent Drive";
+export const OFFER_BODY =
+  "Encrypted storage for your plans, reports and handoff notes, kept across sessions and computers. 5 GB free. Only this computer holds the key.\n\nSet it up now?";
+export const OFFER_DECLINED_TEXT =
+  "No problem. If Freepi wants to save something to Agent Drive later, it will ask you first. You can also set it up any time with /drive.";
+/** Asked before a tool would create the drive, when the user has not said yes yet. */
+export const USE_TITLE = "Set up Agent Drive?";
+export const USE_BODY =
+  "Freepi wants to use Agent Drive, your free encrypted storage (5 GB). Only this computer holds the key.\n\nSet it up now?";
+export const NOT_SET_UP_TEXT =
+  "Agent Drive is not set up, and the user has not agreed to set it up. Do not call Agent Drive tools again unless the user asks. They can set it up with /drive.";
 
 export const AGENT_DRIVE_GUIDELINES = [
   "Agent Drive is the user's free encrypted file storage, included with FreePi. Files saved there persist across sessions and machines.",
@@ -55,6 +68,8 @@ export type DriveState = {
 };
 
 export interface AgentDriveOptions {
+  /** True on a guest-trial session: no offer, no account. */
+  isGuest?: () => boolean;
   baseUrl: string;
   getToken: () => string | Promise<string>;
   agentDir: string;
@@ -77,6 +92,24 @@ const fail = (text: string): Fail => ({ ok: false, text });
 const errorCode = (e: unknown) => (typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : undefined);
 
 export const agentDriveStatePath = (agentDir: string) => join(agentDir, "agent-drive.json");
+/** The user's answer to the Agent Drive offer: "yes" or "no". Not a secret; absent until they answer. */
+export const agentDriveOfferPath = (agentDir: string) => join(agentDir, "agent-drive-offer.json");
+export async function readOffer(agentDir: string): Promise<"yes" | "no" | null> {
+  try {
+    const v = (JSON.parse(await readFile(agentDriveOfferPath(agentDir), "utf8")) as { answer?: unknown }).answer;
+    return v === "yes" || v === "no" ? v : null;
+  } catch {
+    return null;
+  }
+}
+export async function writeOffer(agentDir: string, answer: "yes" | "no"): Promise<void> {
+  await mkdir(agentDir, { recursive: true });
+  await writeFile(agentDriveOfferPath(agentDir), `${JSON.stringify({ answer, at: new Date().toISOString() })}\n`);
+}
+/** Whether this computer already has a drive key file (then no offer or question is needed). */
+export async function hasLocalDrive(agentDir: string): Promise<boolean> {
+  return (await readDriveState(agentDriveStatePath(agentDir)).catch(() => null)) !== null;
+}
 
 /** Written create-only with the drive key the moment a computer claims an empty drive: a second computer then sees a
  * non-empty drive and asks for /drive import instead of making a second key, and import checks a recovery key against it. */
@@ -498,9 +531,36 @@ export function createAgentDriveToolExtension(o: AgentDriveOptions & { cwd?: () 
     const text = r.created ? `${r.text}\n\n${AGENT_DRIVE_TIP}` : r.text;
     return { content: [{ type: "text" as const, text }], details: { ok: r.ok } };
   };
+  // "no" for the rest of this session once the user declines a tool's question, so the model cannot ask again and again.
+  let declinedThisSession = false;
+  type Ctx = { hasUI?: boolean; mode?: string; ui?: { confirm(title: string, message: string): Promise<boolean>; notify(m: string, t?: "info" | "warning" | "error"): void } } | undefined;
+  /** Before a tool would create the drive: ask, unless the user already said yes or a drive exists. Never creates one silently. */
+  const allowed = async (ctx: Ctx): Promise<boolean> => {
+    if (await hasLocalDrive(o.agentDir)) return true;
+    if ((await readOffer(o.agentDir)) === "yes") return true;
+    if (declinedThisSession || !ctx?.hasUI || !ctx.ui) return false;
+    const yes = (await ctx.ui.confirm(USE_TITLE, USE_BODY)) === true;
+    if (yes) await writeOffer(o.agentDir, "yes");
+    else declinedThisSession = true;
+    return yes;
+  };
+  const notSetUp = () => ({ content: [{ type: "text" as const, text: NOT_SET_UP_TEXT }], details: { ok: false } });
   return {
     name: "free-pi-agent-drive-tool",
     factory(pi: ExtensionAPI) {
+      // The announcement: on the first interactive start, a signed-in user without a drive is asked once whether to set it up.
+      pi.on("session_start", (_event, ctx) => {
+        if (ctx.mode !== "tui" || !ctx.hasUI || o.isGuest?.()) return;
+        void (async () => {
+          if ((await readOffer(o.agentDir)) !== null || (await hasLocalDrive(o.agentDir))) return;
+          if (!(await currentUser(o))) return;
+          const yes = (await ctx.ui.confirm(OFFER_TITLE, OFFER_BODY)) === true;
+          await writeOffer(o.agentDir, yes ? "yes" : "no");
+          if (!yes) return ctx.ui.notify(OFFER_DECLINED_TEXT, "info");
+          const d = await openDrive(o).catch((e: unknown) => fail(driveErrorText(e)));
+          ctx.ui.notify(d.ok ? AGENT_DRIVE_TIP : d.text, d.ok ? "info" : "warning");
+        })().catch(() => {});
+      });
       pi.registerTool({
         name: AGENT_DRIVE_SAVE_TOOL,
         label: "Save to Agent Drive",
@@ -509,6 +569,7 @@ export function createAgentDriveToolExtension(o: AgentDriveOptions & { cwd?: () 
         promptGuidelines: AGENT_DRIVE_GUIDELINES,
         parameters: SAVE_PARAMS,
         async execute(_id, params, signal, _onUpdate, ctx) {
+          if (!(await allowed(ctx as Ctx))) return notSetUp();
           return finish(await saveFile({ ...o, signal }, ctx?.cwd ?? cwd(), params), ctx);
         },
       });
@@ -519,6 +580,7 @@ export function createAgentDriveToolExtension(o: AgentDriveOptions & { cwd?: () 
         promptSnippet: "Download a file from the user's Agent Drive into the project",
         parameters: GET_PARAMS,
         async execute(_id, params, signal, _onUpdate, ctx) {
+          if (!(await allowed(ctx as Ctx))) return notSetUp();
           return finish(await getFile({ ...o, signal }, ctx?.cwd ?? cwd(), params), ctx);
         },
       });
@@ -529,6 +591,7 @@ export function createAgentDriveToolExtension(o: AgentDriveOptions & { cwd?: () 
         promptSnippet: "List the user's Agent Drive files (earlier notes, handoffs, saved work)",
         parameters: LIST_PARAMS,
         async execute(_id, params, signal, _onUpdate, ctx) {
+          if (!(await allowed(ctx as Ctx))) return notSetUp();
           return finish(await listFiles({ ...o, signal }, params.prefix), ctx);
         },
       });
@@ -695,6 +758,8 @@ export async function driveCommand(o: AgentDriveOptions, args: string, home = ho
   const [sub = "", ...rest] = args.trim().split(/\s+/).filter(Boolean);
   const arg = rest.join(" ");
   try {
+    // Typing /drive (status or ls) is the user choosing Agent Drive: record it so the tools never ask.
+    if (["", "status", "ls", "list"].includes(sub.toLowerCase())) await writeOffer(o.agentDir, "yes").catch(() => {});
     switch (sub.toLowerCase()) {
       case "":
       case "status":

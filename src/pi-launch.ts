@@ -493,8 +493,10 @@ export function buildRuntimeOptions(
   });
 
   // agent_drive_save/_get/_list: the user's free encrypted Agent Drive. The account is made on first use through
-  // POST /me/agent-drive; the drive key is generated and kept on this computer only.
+  // POST /me/agent-drive; the drive key is generated and kept on this computer only. Signed-in users are asked once at
+  // startup; a tool never creates the drive without a yes.
   const agentDriveToolExtension: InlineExtension = createAgentDriveToolExtension({
+    isGuest: () => auth.isGuest(),
     baseUrl: opts.baseUrl,
     getToken: () => auth.getJwt(),
     agentDir: opts.agentDir,

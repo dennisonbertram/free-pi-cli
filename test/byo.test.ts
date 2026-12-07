@@ -1851,3 +1851,62 @@ describe("release 24 re-cut: the guard never touches the network (Windows UNC pa
     expect(isNetworkPath("/home/u/x", "linux")).toBe(false);
   });
 });
+
+describe("the Agent Drive key file and recovery bundle (0.6.31 safety review)", () => {
+  function layout() {
+    const home = tmp("byo-guard-adkey-");
+    const agent = join(home, ".free-pi", "agent");
+    mkdirSync(agent, { recursive: true });
+    writeFileSync(join(agent, "credentials.json"), "{}");
+    writeFileSync(join(agent, "agent-drive.json"), "{}");
+    const proj = join(home, "proj");
+    mkdirSync(proj);
+    return { home, agent, proj };
+  }
+
+  posixOnly("write and edit may not replace agent-drive.json, however it is spelled; other writes are unchanged", () => {
+    const { home, agent, proj } = layout();
+    symlinkSync(join(agent, "agent-drive.json"), join(proj, "innocent.json"));
+    const reason = (tool: string, input: Record<string, unknown>) => credentialAccessReason(agent, tool, input, { cwd: proj, home });
+    for (const path of [join(agent, "agent-drive.json"), "~/.free-pi/agent/agent-drive.json", "../.free-pi/agent/agent-drive.json", "innocent.json", `file://${join(agent, "agent-drive.json")}`]) {
+      expect([path, reason("write", { path, content: "{}" })]).toEqual([path, expect.stringContaining("agent-drive.json")]);
+      expect([path, reason("edit", { path, oldText: "a", newText: "b" }) !== undefined]).toEqual([path, true]);
+    }
+    // Unchanged: other writes, including the session JWT file, which /login rewrites anyway.
+    expect(reason("write", { path: join(agent, "notes.md"), content: "x" })).toBeUndefined();
+    expect(reason("write", { path: join(agent, "credentials.json"), content: "{}" })).toBeUndefined();
+    expect(reason("write", { path: join(proj, "agent-drive.json"), content: "{}" })).toBeUndefined(); // a project's own file of that name
+  });
+
+  posixOnly("bash may not overwrite agent-drive.json through a redirect or a copy destination", () => {
+    const { home, agent, proj } = layout();
+    const denied = (command: string) => credentialAccessReason(agent, "bash", { command }, { cwd: proj, home }) !== undefined;
+    for (const command of [
+      "echo '{}' > ~/.free-pi/agent/agent-drive.json",
+      "echo x >> $PI_CODING_AGENT_DIR/agent-drive.json",
+      ": >| ~/.free-pi/agent/agent-drive.json",
+      "true &> ~/.free-pi/agent/agent-drive.json",
+      "cp /tmp/x ~/.free-pi/agent/agent-drive.json",
+      "mv x.json $HOME/.free-pi/agent/agent-drive.json",
+      "echo x>~/.free-pi/agent/agent-drive.json",
+      "cp agent-drive.json ~/.free-pi/agent/", // into the folder: the file keeps its source name
+      "cp -f backup/agent-drive.json $PI_CODING_AGENT_DIR",
+      "cd $PI_CODING_AGENT_DIR && echo x > agent-drive.json",
+    ]) {
+      expect([command, denied(command)]).toEqual([command, true]);
+    }
+    for (const command of ["echo done > ~/notes.txt", "cp README.md ~/", "cp agent-drive.json ~/", "echo x > agent-drive.json", "ls 2>/dev/null"]) {
+      expect([command, denied(command)]).toEqual([command, false]);
+    }
+  });
+
+  test("tool output: an adcred1 recovery bundle is redacted wherever it appears", async () => {
+    const { credentialOutputFilter } = await import("../src/tool-guard");
+    const { agent } = layout();
+    const bundle = `adcred1.${Buffer.from(JSON.stringify({ v: 1, apiKey: "adk_x", driveKeys: { d: "k" } })).toString("base64url")}`;
+    const filter = credentialOutputFilter(agent);
+    expect(filter(`${bundle}\n`)).toBe("[redacted]\n");
+    expect(filter(`     1\tAGENT_DRIVE_CREDENTIALS="${bundle}"`)).toBe(`     1\tAGENT_DRIVE_CREDENTIALS="[redacted]"`);
+    expect(filter("adcred1 is the bundle format")).toBe("adcred1 is the bundle format");
+  });
+});

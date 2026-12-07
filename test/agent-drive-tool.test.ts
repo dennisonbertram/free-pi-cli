@@ -11,7 +11,11 @@ import {
   createAgentDriveToolExtension,
   decodeRecovery,
   driveCommand,
+  driveErrorText,
+  getFile,
+  listFiles,
   readDriveState,
+  saveFile,
   KEY_CHECK_PATH,
   OTHER_ACCOUNT_TEXT,
   SECOND_MACHINE_TEXT,
@@ -37,17 +41,17 @@ afterEach(() => {
 
 type Tool = { name: string; execute: (...a: unknown[]) => Promise<{ content: Array<{ text: string }>; details: unknown }> };
 const jwtFor = (sub: string) => `h.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.sig`;
-function machine(user = "uid-1") {
+function machine(user = "uid-1", extra: Partial<AgentDriveOptions> = {}) {
   const agentDir = temp("ad-agent-");
   const project = join(temp("ad-proj-"), "my-proj");
   mkdirSync(project);
-  const opts: AgentDriveOptions = { baseUrl: fake.url, getToken: () => jwtFor(user), agentDir };
+  const opts: AgentDriveOptions = { baseUrl: fake.url, getToken: () => jwtFor(user), agentDir, ...extra };
   const tools = new Map<string, Tool>();
   const notices: string[] = [];
   (createAgentDriveToolExtension({ ...opts, cwd: () => project }) as unknown as { factory: (pi: unknown) => void }).factory({ registerTool: (t: Tool) => tools.set(t.name, t) } as never);
   const ctx = { cwd: project, ui: { notify: (m: string) => notices.push(m) } };
-  const run = async (name: string, params: Record<string, unknown>) => {
-    const r = await tools.get(name)!.execute("id", params, undefined, undefined, ctx);
+  const run = async (name: string, params: Record<string, unknown>, signal?: AbortSignal) => {
+    const r = await tools.get(name)!.execute("id", params, signal, undefined, ctx);
     return r.content[0]!.text;
   };
   return { agentDir, project, opts, tools, notices, run };
@@ -238,5 +242,47 @@ describe("/drive", () => {
     const m = machine();
     expect((await driveCommand(m.opts, "help")).text).toContain("/drive backup <file>");
     expect((await driveCommand(m.opts, "frobnicate")).type).toBe("error");
+  });
+});
+
+describe("timeouts and cancel", () => {
+  const pathOf = (input: unknown) => new URL(input instanceof Request ? input.url : String(input)).pathname;
+
+  test("every request carries an abort signal: the FreePi account call, list, put, get, usage and storage", async () => {
+    const seen: Array<[string, boolean]> = [];
+    const fetchImpl = ((input: Request | string | URL, init?: RequestInit) => {
+      seen.push([pathOf(input), init?.signal instanceof AbortSignal]);
+      return fetch(input, init);
+    }) as typeof fetch;
+    const m = machine("uid-1", { fetchImpl });
+    writeFileSync(join(m.project, "a.md"), "hello");
+    expect((await saveFile(m.opts, m.project, { local_path: "a.md" })).ok).toBe(true);
+    expect((await getFile(m.opts, m.project, { remote_path: "/my-proj/a.md", local_path: "b.md" })).ok).toBe(true);
+    expect((await listFiles(m.opts)).ok).toBe(true);
+    expect((await driveCommand(m.opts, "", temp("ad-home-"))).type).toBe("info");
+    const paths = new Set(seen.map(([p]) => p));
+    for (const p of ["/me/agent-drive", "/api/v1/usage"]) expect(paths.has(p)).toBe(true);
+    expect([...paths].some((p) => p.startsWith("/storage/"))).toBe(true);
+    expect(seen.filter(([, hasSignal]) => !hasSignal)).toEqual([]);
+  });
+
+  test("the tool's own abort signal cancels a call that hangs, with a plain message", async () => {
+    let hang = false;
+    const fetchImpl = ((input: Request | string | URL, init?: RequestInit) => {
+      if (!hang || !pathOf(input).endsWith("/list")) return fetch(input, init);
+      return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)));
+    }) as typeof fetch;
+    const m = machine("uid-1", { fetchImpl });
+    expect(await m.run("agent_drive_list", {})).toContain("Agent Drive is empty.");
+    hang = true;
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 50);
+    const text = await m.run("agent_drive_list", {}, controller.signal);
+    expect(text).toBe("Agent Drive call cancelled.");
+    expectNoSecrets(text, m.agentDir);
+  });
+
+  test("a timeout reads as a plain sentence", () => {
+    expect(driveErrorText(new DOMException("The operation timed out.", "TimeoutError"))).toBe("Agent Drive did not respond in time. Try again.");
   });
 });

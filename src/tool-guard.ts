@@ -102,6 +102,13 @@ function credentialTargets(agentDir: string, platform: NodeJS.Platform): string[
   return [...new Set(credentialFiles(agentDir, platform).flatMap((f) => [f, realish(f, platform)]))];
 }
 
+/** Both spellings of the Agent Drive key file (agent-drive.json), which no tool may overwrite. */
+function agentDriveKeyTargets(agentDir: string, platform: NodeJS.Platform): string[] {
+  const f = credentialFiles(agentDir, platform)[2]!;
+  return [...new Set([f, realish(f, platform)])];
+}
+const KEY_FILE_REASON = "agent-drive.json holds the only copy of the user's Agent Drive key; tools may not overwrite it";
+
 /** `target` names a credential file, or (`asRoot`: a search, listing or archive root) a folder that contains one. */
 function touchesCredential(target: string, creds: readonly string[], asRoot: boolean, platform: NodeJS.Platform): boolean {
   const fold = foldFor(platform);
@@ -182,34 +189,44 @@ function wordTargetsCredential(raw: string, agentDir: string, place: GuardPlace,
   }
 }
 
-function segmentReason(segment: string, agentDir: string, place: GuardPlace, creds: readonly string[]): boolean {
+// `> f`, `>> f`, `2> f`, `&> f`, `>| f`: the target is written, not read.
+const REDIRECT = /(?:\d*|&)>[>|]?\s*(\S+)/g;
+
+function segmentReason(segment: string, agentDir: string, place: GuardPlace, creds: readonly string[], keyFile: readonly string[]): boolean {
   if (KEYCHAIN_READ.test(segment)) return true;
+  // Writes are allowed except over the Agent Drive key file (a redirect target, or a cp/mv/... destination).
+  const dests = [...segment.matchAll(REDIRECT)].map((m) => m[1]!.replace(/^['"]|['"]$/g, ""));
   // `> file` and `>> file` write; they are not reads.
   const reads = segment.replace(/\d*>>?\s*\S+/g, " ");
   const words = reads.split(/[\s()<`]+/).map((t) => t.replace(/^['"]|['"]$/g, "")).filter(Boolean);
   // `--file=x` and `VAR=x`: the value is a word too.
-  let tokens = words.flatMap((w) => (w.includes("=") ? [w, w.slice(w.indexOf("=") + 1)] : [w])).filter((t) => t && !t.startsWith("-"));
-  if (WRITES_TO_LAST.test(segment) && tokens.length > 2) tokens = tokens.slice(0, -1); // cp a b ~/  : ~/ is written to
+  const tokens = words.flatMap((w) => (w.includes("=") ? [w, w.slice(w.indexOf("=") + 1)] : [w])).filter((t) => t && !t.startsWith("-"));
+  if (WRITES_TO_LAST.test(segment) && tokens.length > 2) {
+    // cp a b ~/  : ~/ is written to, and so is ~/a when ~/ is a folder (the file keeps its source name).
+    const dest = tokens.splice(-1)[0]!;
+    dests.push(dest, ...tokens.slice(1).map((src) => `${dest.replace(/[\\/]+$/, "")}/${src.split(/[\\/]/).filter(Boolean).pop() ?? ""}`));
+  }
+  if (dests.some((t) => wordTargetsCredential(t, agentDir, place, keyFile))) return true;
   return [...new Set(tokens)].some((t) => wordTargetsCredential(t, agentDir, place, creds));
 }
 
 /**
  * bash: refused only when it targets a credential: a word that resolves (session folder, ~, $HOME, $PI_CODING_AGENT_DIR, symlinks) to a
- * credential file, a glob that matches one, or a Keychain read by the `security` tool. Text that merely mentions a path or name, write
- * destinations, and searches of a folder that happens to contain the credentials are allowed: their output goes through
+ * credential file, a glob that matches one, a Keychain read by the `security` tool, or a write over agent-drive.json. Text that merely mentions
+ * a path or name, other write destinations, and searches of a folder that happens to contain the credentials are allowed: their output goes through
  * credentialOutputFilter.
  */
-function bashReason(cmd: string, agentDir: string, place: GuardPlace, creds: readonly string[]): boolean {
+function bashReason(cmd: string, agentDir: string, place: GuardPlace, creds: readonly string[], keyFile: readonly string[]): boolean {
   let at = place;
   for (const segment of cmd.split(/\n|;|&&|\|\||\||&/)) {
     // `cd ~ && rg x`: later segments run in the new folder.
     const cd = segment.match(/^\s*cd\s+(\S+)\s*$/);
     if (cd) {
-      const dir = cd[1]!.replace(/^['"]|['"]$/g, "").replace(/^\$\{?HOME\}?(?=[\\/]|$)/, "~");
+      const dir = cd[1]!.replace(/^['"]|['"]$/g, "").replace(/^\$\{?HOME\}?(?=[\\/]|$)/, "~").replace(/^\$\{?PI_CODING_AGENT_DIR\}?(?=[\\/]|$)/, agentDir);
       at = { ...at, cwd: resolveLikePi(dir, at.cwd, at.home, at.platform) };
       continue;
     }
-    if (segmentReason(segment, agentDir, at, creds)) return true;
+    if (segmentReason(segment, agentDir, at, creds, keyFile)) return true;
   }
   return false;
 }
@@ -228,12 +245,15 @@ export function credentialAccessReason(agentDir: string, toolName: string, input
     const args = (input ?? {}) as Record<string, unknown>;
     const reason = "Freepi's stored credentials are off limits to tools";
     const creds = credentialTargets(agentDir, at.platform);
+    const keyFile = agentDriveKeyTargets(agentDir, at.platform);
     if (toolName === "bash") {
       const cmd = typeof args.command === "string" ? args.command : "";
-      return bashReason(cmd, agentDir, at, creds) ? reason : undefined;
+      return bashReason(cmd, agentDir, at, creds, keyFile) ? reason : undefined;
     }
     // The write tool only writes; overwriting a credential file is not a read (pi's edit reads the file, so it stays refused).
-    if (toolName === "write") return undefined;
+    // The one exception is agent-drive.json: it holds the only copy of the drive key, so replacing it loses the user's files.
+    const checked = toolName === "write" ? keyFile : creds;
+    const why = toolName === "write" ? KEY_FILE_REASON : reason;
     const paths = PATH_KEYS.map((k) => args[k]).filter((v): v is string => typeof v === "string" && v.length > 0);
     for (const v of paths) {
       let abs: string;
@@ -242,7 +262,7 @@ export function credentialAccessReason(agentDir: string, toolName: string, input
       } catch {
         continue; // file://host/x and the like: pi cannot open it either, and it is not a credential path
       }
-      if (touchesCredential(abs, creds, false, at.platform)) return reason;
+      if (touchesCredential(abs, checked, false, at.platform)) return why;
     }
     return undefined;
   } catch {
@@ -303,7 +323,8 @@ export function credentialOutputFilter(agentDir: string): (text: string) => stri
     const kept = text.split("\n").filter((line) => !tailRe.test(line));
     let out = kept.join("\n");
     for (const v of secrets) out = out.split(v).join("[redacted]");
-    return out;
+    // An Agent Drive recovery bundle (/drive backup) holds the API key and drive key, base64url-encoded.
+    return out.replace(/adcred1\.[A-Za-z0-9_-]+/g, "[redacted]");
   };
 }
 

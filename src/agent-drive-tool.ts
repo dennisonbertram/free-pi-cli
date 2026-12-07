@@ -57,7 +57,18 @@ export interface AgentDriveOptions {
   getToken: () => string | Promise<string>;
   agentDir: string;
   fetchImpl?: typeof fetch;
+  /** The tool call's own abort signal (the user pressed Esc): cancels any Agent Drive request in flight. */
+  signal?: AbortSignal;
 }
+
+/** Each Agent Drive request is bounded: metadata calls (list, usage, the key check, the FreePi account call) and transfers. */
+const METADATA_TIMEOUT_MS = 30_000;
+const TRANSFER_TIMEOUT_MS = 5 * 60_000;
+const bounded = (o: AgentDriveOptions, ms: number, own?: AbortSignal | null) =>
+  AbortSignal.any([AbortSignal.timeout(ms), ...(o.signal ? [o.signal] : []), ...(own ? [own] : [])]);
+/** A fetch for the Agent Drive client in which every request has a timeout and follows the tool's abort signal. */
+const boundedFetch = (o: AgentDriveOptions, ms: number) => (input: Request | string | URL, init?: RequestInit) =>
+  (o.fetchImpl ?? fetch)(input, { ...init, signal: bounded(o, ms, init?.signal) });
 
 type Fail = { ok: false; text: string };
 const fail = (text: string): Fail => ({ ok: false, text });
@@ -180,10 +191,13 @@ export async function requestAccount(o: AgentDriveOptions): Promise<{ ok: true; 
     const res = await (o.fetchImpl ?? fetch)(`${o.baseUrl}/me/agent-drive`, {
       method: "POST",
       headers: { authorization: `Bearer ${await o.getToken()}` },
-      signal: AbortSignal.timeout(20_000),
+      signal: bounded(o, METADATA_TIMEOUT_MS),
     });
     if (res.status === 404) return fail("Agent Drive is not available on this FreePi server yet.");
-    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    const body = (await res.json().catch((e: unknown) => {
+      if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) throw e; // not "an unexpected reply"
+      return null;
+    })) as Record<string, unknown> | null;
     if (!res.ok) return fail(friendlyStatus(res.status, "user", typeof body?.message === "string" ? body.message : undefined));
     const str = (k: string) => typeof body?.[k] === "string" && (body[k] as string).length > 0;
     if (!str("api_url") || !str("api_key") || !str("account_id") || !str("drive_id")) return fail("FreePi sent an unexpected reply. Try again.");
@@ -193,8 +207,8 @@ export async function requestAccount(o: AgentDriveOptions): Promise<{ ok: true; 
   }
 }
 
-const clientFor = (s: Pick<DriveState, "api_url" | "api_key" | "drive_key">, o: AgentDriveOptions) =>
-  new AgentDriveClient({ apiUrl: s.api_url, apiKey: s.api_key, driveKey: s.drive_key, ...(o.fetchImpl ? { fetch: o.fetchImpl } : {}) });
+const clientFor = (s: Pick<DriveState, "api_url" | "api_key" | "drive_key">, o: AgentDriveOptions, timeoutMs = METADATA_TIMEOUT_MS) =>
+  new AgentDriveClient({ apiUrl: s.api_url, apiKey: s.api_key, driveKey: s.drive_key, fetch: boundedFetch(o, timeoutMs) });
 
 export type Drive = { ok: true; state: DriveState; client: AgentDriveClient; created: boolean };
 
@@ -210,7 +224,7 @@ export async function openDrive(o: AgentDriveOptions): Promise<Drive | Fail> {
   }
   const acc = await requestAccount(o);
   if (!acc.ok) return acc;
-  const probe = new AgentDriveClient({ apiUrl: acc.account.api_url, apiKey: acc.account.api_key, ...(o.fetchImpl ? { fetch: o.fetchImpl } : {}) });
+  const probe = new AgentDriveClient({ apiUrl: acc.account.api_url, apiKey: acc.account.api_key, fetch: boundedFetch(o, METADATA_TIMEOUT_MS) });
   if ((await probe.list(acc.account.drive_id, undefined, 1)).items.length > 0) return fail(SECOND_MACHINE_TEXT);
   const { plan: _plan, created: _created, ...rest } = acc.account;
   const state: DriveState = { ...rest, drive_key: generateDriveKey(), created_at: new Date().toISOString(), freepi_user_id: user };
@@ -224,7 +238,8 @@ export async function openDrive(o: AgentDriveOptions): Promise<Drive | Fail> {
   // 2. Claim the drive: a create-only write fails if another computer claimed it in the meantime.
   const client = clientFor(state, o);
   try {
-    await client.put(state.drive_id, KEY_CHECK_PATH, new TextEncoder().encode(KEY_CHECK_TEXT), { mode: "create" });
+    // Not cancelled with the tool call: a half-made claim would let another computer claim this drive with a second key.
+    await clientFor(state, { ...o, signal: undefined }).put(state.drive_id, KEY_CHECK_PATH, new TextEncoder().encode(KEY_CHECK_TEXT), { mode: "create" });
   } catch (e) {
     if (e instanceof AgentDriveApiError && e.status === 409) {
       // Lost the claim. This key encrypted nothing; keep it aside rather than delete it.
@@ -258,7 +273,9 @@ export function driveErrorText(e: unknown, state?: Partial<DriveState>): string 
   let text: string;
   if (e instanceof DriveCryptoError) text = "Could not decrypt that file with this computer's Agent Drive key.";
   else if (e instanceof AgentDriveApiError) text = `Agent Drive: ${e.message}${e.upgradeUrl ? ` (${e.upgradeUrl})` : ""}`;
-  else if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError" || /fetch failed|ECONNREFUSED|ENOTFOUND/i.test(e.message))) text = "Couldn't reach Agent Drive. Check your connection and try again.";
+  else if (e instanceof Error && e.name === "TimeoutError") text = "Agent Drive did not respond in time. Try again.";
+  else if (e instanceof Error && e.name === "AbortError") text = "Agent Drive call cancelled.";
+  else if (e instanceof Error && /fetch failed|ECONNREFUSED|ENOTFOUND/i.test(e.message)) text = "Couldn't reach Agent Drive. Check your connection and try again.";
   else text = e instanceof Error ? e.message : "Agent Drive failed.";
   for (const secret of [state?.api_key, state?.drive_key]) if (secret) text = text.split(secret).join("[redacted]");
   return text.replace(/adk_[A-Za-z0-9_-]+/g, "[redacted]");
@@ -324,7 +341,7 @@ export async function saveFile(o: AgentDriveOptions, cwd: string, p: { local_pat
   try {
     const r = await withDrive(o, async (d) => {
       state = d.state;
-      return d.client.put(d.state.drive_id, remote, bytes, { mode: "overwrite" });
+      return clientFor(d.state, o, TRANSFER_TIMEOUT_MS).put(d.state.drive_id, remote, bytes, { mode: "overwrite" });
     });
     if (!r.ok) return r;
     return { ok: true, created: r.drive.created, text: `Saved ${posix(relative(root, real))} to Agent Drive at ${remote} (${fmtBytes(bytes.byteLength)}, encrypted).` };
@@ -352,7 +369,7 @@ export async function getFile(o: AgentDriveOptions, cwd: string, p: { remote_pat
   try {
     const r = await withDrive(o, async (d) => {
       state = d.state;
-      return d.client.get(d.state.drive_id, remote, { maxPlaintextBytes: MAX_FILE_BYTES });
+      return clientFor(d.state, o, TRANSFER_TIMEOUT_MS).get(d.state.drive_id, remote, { maxPlaintextBytes: MAX_FILE_BYTES });
     });
     if (!r.ok) return r;
     await mkdir(dirname(target), { recursive: true });
@@ -438,8 +455,8 @@ export function createAgentDriveToolExtension(o: AgentDriveOptions & { cwd?: () 
         promptSnippet: "Save a file to the user's free encrypted Agent Drive (kept across sessions and machines)",
         promptGuidelines: AGENT_DRIVE_GUIDELINES,
         parameters: SAVE_PARAMS,
-        async execute(_id, params, _signal, _onUpdate, ctx) {
-          return finish(await saveFile(o, ctx?.cwd ?? cwd(), params), ctx);
+        async execute(_id, params, signal, _onUpdate, ctx) {
+          return finish(await saveFile({ ...o, signal }, ctx?.cwd ?? cwd(), params), ctx);
         },
       });
       pi.registerTool({
@@ -448,8 +465,8 @@ export function createAgentDriveToolExtension(o: AgentDriveOptions & { cwd?: () 
         description: "Download a file from the user's Agent Drive into the project folder (decrypted). Does not replace an existing file unless overwrite is true.",
         promptSnippet: "Download a file from the user's Agent Drive into the project",
         parameters: GET_PARAMS,
-        async execute(_id, params, _signal, _onUpdate, ctx) {
-          return finish(await getFile(o, ctx?.cwd ?? cwd(), params), ctx);
+        async execute(_id, params, signal, _onUpdate, ctx) {
+          return finish(await getFile({ ...o, signal }, ctx?.cwd ?? cwd(), params), ctx);
         },
       });
       pi.registerTool({
@@ -458,8 +475,8 @@ export function createAgentDriveToolExtension(o: AgentDriveOptions & { cwd?: () 
         description: "List files in the user's Agent Drive: path, size and when it was saved.",
         promptSnippet: "List the user's Agent Drive files (earlier notes, handoffs, saved work)",
         parameters: LIST_PARAMS,
-        async execute(_id, params, _signal, _onUpdate, ctx) {
-          return finish(await listFiles(o, params.prefix), ctx);
+        async execute(_id, params, signal, _onUpdate, ctx) {
+          return finish(await listFiles({ ...o, signal }, params.prefix), ctx);
         },
       });
     },

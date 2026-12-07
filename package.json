@@ -1,6 +1,6 @@
 {
   "name": "free-pi-cli",
-  "version": "0.6.31",
+  "version": "0.6.32",
   "description": "Free AI coding agent for your terminal. Ads and a daily free allowance pay for the models; sign in with GitHub and run npx free-pi-cli.",
   "keywords": [
     "coding agent",

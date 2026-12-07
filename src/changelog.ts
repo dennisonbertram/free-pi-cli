@@ -11,6 +11,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.32",
+    highlights: [
+      "Agent Drive safety fixes: recovery files are kept away from the model, the drive is claimed before first use, and downloads are private to you.",
+      "draft_tweet is now available for drafting X posts.",
+    ],
+  },
+  {
     version: "0.6.31",
     highlights: [
       "Free Agent Drive for signed-in users: Freepi can save your plans, reports and handoff notes to encrypted storage that follows you across machines. Type /drive to see yours.",

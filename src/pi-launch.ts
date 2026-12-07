@@ -226,6 +226,7 @@ export const ALLOWED_TOOL_NAMES: readonly string[] = [
   IMAGE_TOOL_NAME,
   VISION_TOOL_NAME,
   SVG_TOOL_NAME,
+  TWEET_TOOL_NAME,
   ARTIFACT_TOOL_NAME,
   CREATE_WEBSITE_TOOL_NAME,
   MANAGE_WEBSITES_TOOL_NAME,
@@ -555,7 +556,6 @@ export function buildRuntimeOptions(
   const choiceOn = choiceEnabled({ env: process.env, arm: opts.choiceArm, configPath: opts.choiceConfigPath ?? getConfigPath() });
   const allowedTools: readonly string[] = [
     ...ALLOWED_TOOL_NAMES,
-    TWEET_TOOL_NAME,
     ...(choiceOn ? [ASK_USER_TOOL_NAME] : []),
     ...(videoToolExtension ? [VIDEO_TOOL_NAME, RESUME_VIDEO_TOOL_NAME] : []),
   ];

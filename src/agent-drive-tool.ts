@@ -50,6 +50,8 @@ export type DriveState = {
   /** The FreePi user this drive belongs to (the session JWT's subject). Another sign-in on this computer cannot use it. */
   freepi_user_id: string;
   backed_up_at?: string;
+  /** When this computer's key-check upload claimed the drive. Until it is set, every open retries the claim before the drive is used. */
+  claimed_at?: string;
 };
 
 export interface AgentDriveOptions {
@@ -80,7 +82,8 @@ export const agentDriveStatePath = (agentDir: string) => join(agentDir, "agent-d
  * non-empty drive and asks for /drive import instead of making a second key, and import checks a recovery key against it. */
 export const KEY_CHECK_PATH = "/.freepi/key-check";
 const KEY_CHECK_TEXT = "Agent Drive key check (FreePi). Do not delete.";
-const hidden = (path: string) => path.startsWith("/.freepi/");
+/** Under /.freepi/ (any case, any extra slashes): FreePi's own files, never listed or written by the tools. */
+const hidden = (path: string) => path.split("/").find(Boolean)?.toLowerCase() === ".freepi";
 
 /** The signed-in FreePi user id: the session JWT's subject, read without verifying (the server verifies every call). */
 async function currentUser(o: AgentDriveOptions): Promise<string | null> {
@@ -100,7 +103,7 @@ function validState(v: unknown): v is DriveState {
   const o = v as Record<string, unknown> | null;
   if (!o || typeof o !== "object") return false;
   for (const k of ["api_url", "api_key", "account_id", "drive_id", "drive_key", "created_at", "freepi_user_id"]) if (typeof o[k] !== "string" || !o[k]) return false;
-  if (o.backed_up_at !== undefined && typeof o.backed_up_at !== "string") return false;
+  for (const k of ["backed_up_at", "claimed_at"]) if (o[k] !== undefined && typeof o[k] !== "string") return false;
   try {
     decodeDriveKey(o.drive_key as string);
     return true;
@@ -173,7 +176,7 @@ async function writeDriveState(path: string, state: DriveState, onlyIfMissing = 
 }
 
 /** Changes only the given fields, on the CURRENT file, so a key refresh and a backup never undo each other. */
-async function updateDriveState(path: string, driveKey: string, patch: Partial<Pick<DriveState, "api_url" | "api_key" | "backed_up_at">>): Promise<DriveState> {
+async function updateDriveState(path: string, driveKey: string, patch: Partial<Pick<DriveState, "api_url" | "api_key" | "backed_up_at" | "claimed_at">>): Promise<DriveState> {
   const cur = await readDriveState(path);
   if (!cur || cur.drive_key !== driveKey) throw new Error("The Agent Drive key on this computer changed during this command. Nothing was changed; try again.");
   const next = { ...cur, ...patch };
@@ -212,8 +215,21 @@ const clientFor = (s: Pick<DriveState, "api_url" | "api_key" | "drive_key">, o: 
 
 export type Drive = { ok: true; state: DriveState; client: AgentDriveClient; created: boolean };
 
-/** The local drive, provisioning it on first use. Never generates a key over a drive that already has files. */
+/** The local drive, provisioning it on first use, and claimed (see claimDrive) before it is returned. Never generates a key over
+ * a drive that already has files. A rejected Agent Drive key (401) during the claim is replaced once, as in withDrive. */
 export async function openDrive(o: AgentDriveOptions): Promise<Drive | Fail> {
+  const d = await localDrive(o);
+  if (!d.ok) return d;
+  try {
+    return await claimDrive(o, d);
+  } catch (e) {
+    if (!(e instanceof AgentDriveApiError && e.status === 401)) throw e;
+    const fresh = await refreshDrive(o, d);
+    return fresh.ok ? claimDrive(o, fresh) : fresh;
+  }
+}
+
+async function localDrive(o: AgentDriveOptions): Promise<Drive | Fail> {
   const path = agentDriveStatePath(o.agentDir);
   const user = await currentUser(o);
   if (!user) return fail("Sign in with GitHub (/login) to use Agent Drive.");
@@ -228,27 +244,66 @@ export async function openDrive(o: AgentDriveOptions): Promise<Drive | Fail> {
   if ((await probe.list(acc.account.drive_id, undefined, 1)).items.length > 0) return fail(SECOND_MACHINE_TEXT);
   const { plan: _plan, created: _created, ...rest } = acc.account;
   const state: DriveState = { ...rest, drive_key: generateDriveKey(), created_at: new Date().toISOString(), freepi_user_id: user };
-  // 1. The key is durable here before anything is encrypted with it.
+  // The key is durable here before anything is encrypted with it.
   if ((await writeDriveState(path, state, true)) === "exists") {
     // Another terminal provisioned first: use its key, never a second one.
     const theirs = await readDriveState(path);
     if (!theirs || theirs.freepi_user_id !== user) return fail("Agent Drive setup was interrupted. Try again.");
     return { ok: true, state: theirs, client: clientFor(theirs, o), created: false };
   }
-  // 2. Claim the drive: a create-only write fails if another computer claimed it in the meantime.
-  const client = clientFor(state, o);
+  return { ok: true, state, client: clientFor(state, o), created: true };
+}
+
+export const KEY_CONFLICT_TEXT =
+  "This computer's Agent Drive key does not open your drive's key-check file. Another computer probably set up the drive first (or the key-check file is damaged). Nothing was changed. If another computer set it up: back up this key (/drive backup <file>), move agent-drive.json out of the Freepi folder, then run /drive import <recovery-file> with that computer's recovery file.";
+
+/** Whether the drive's key-check file opens with this key. Throws on anything inconclusive (network, quota, server errors). */
+async function keyCheck(d: Drive): Promise<"ours" | "theirs" | "missing"> {
   try {
-    // Not cancelled with the tool call: a half-made claim would let another computer claim this drive with a second key.
-    await clientFor(state, { ...o, signal: undefined }).put(state.drive_id, KEY_CHECK_PATH, new TextEncoder().encode(KEY_CHECK_TEXT), { mode: "create" });
+    await d.client.get(d.state.drive_id, KEY_CHECK_PATH, { maxPlaintextBytes: 1024 });
+    return "ours";
   } catch (e) {
-    if (e instanceof AgentDriveApiError && e.status === 409) {
-      // Lost the claim. This key encrypted nothing; keep it aside rather than delete it.
-      await rename(path, join(dirname(path), `.agent-drive.json.unclaimed-${randomUUID()}`)).catch(() => {});
-      return fail(SECOND_MACHINE_TEXT);
-    }
-    throw e; // the local key stays; the next call works without the claim marker
+    if (e instanceof AgentDriveApiError && e.status === 404) return "missing";
+    if (e instanceof DriveCryptoError) return "theirs";
+    throw e;
   }
-  return { ok: true, state, client, created: true };
+}
+
+/**
+ * Claims the drive for this computer's key and records it (claimed_at). Until that is recorded the claim is retried on every open,
+ * so a key whose claim failed is never used. The key-check file is read first (a drive claimed by 0.6.31, which did not record
+ * claimed_at, needs no write); a missing one is written create-only, and a 409 means someone wrote it meanwhile, so it is read again.
+ * A key-check this key cannot open (another computer claimed the drive, or the file is damaged) leaves the key in place, unclaimed
+ * and unused, and tells the user how to import: the key may already protect files, and moving a state file that another terminal
+ * may be changing could move the wrong key. Other errors are thrown; the drive stays unclaimed and unused until a later call succeeds.
+ */
+async function claimDrive(o: AgentDriveOptions, d: Drive): Promise<Drive | Fail> {
+  if (d.state.claimed_at) return d;
+  let check = await keyCheck(d);
+  if (check === "missing") {
+    try {
+      // Not cancelled with the tool call: a half-made claim would let another computer claim this drive with a second key.
+      await clientFor(d.state, { ...o, signal: undefined }).put(d.state.drive_id, KEY_CHECK_PATH, new TextEncoder().encode(KEY_CHECK_TEXT), { mode: "create" });
+      check = "ours";
+    } catch (e) {
+      if (!(e instanceof AgentDriveApiError && e.status === 409)) throw e;
+      check = await keyCheck(d);
+    }
+  }
+  if (check === "theirs") return fail(KEY_CONFLICT_TEXT);
+  const path = agentDriveStatePath(o.agentDir);
+  if (check === "missing") throw new Error("Agent Drive's key check disappeared while this computer was claiming the drive. Try again.");
+  const state = await updateDriveState(path, d.state.drive_key, { claimed_at: new Date().toISOString() });
+  return { ...d, state, client: clientFor(state, o) };
+}
+
+/** A fresh Agent Drive API key from FreePi for the same drive, keeping the drive key. */
+async function refreshDrive(o: AgentDriveOptions, d: Drive): Promise<Drive | Fail> {
+  const acc = await requestAccount(o);
+  if (!acc.ok) return acc;
+  if (acc.account.drive_id !== d.state.drive_id) return fail("This computer's Agent Drive key belongs to a different drive than your FreePi account's. Nothing was changed.");
+  const state = await updateDriveState(agentDriveStatePath(o.agentDir), d.state.drive_key, { api_url: acc.account.api_url, api_key: acc.account.api_key });
+  return { ...d, state, client: clientFor(state, o) };
 }
 
 /** Runs `fn` against the drive. A rejected Agent Drive key (401) is replaced once with a fresh one from FreePi. */
@@ -259,11 +314,8 @@ export async function withDrive<T>(o: AgentDriveOptions, fn: (d: Drive) => Promi
     return { ok: true, value: await fn(d), drive: d };
   } catch (e) {
     if (!(e instanceof AgentDriveApiError && e.status === 401)) throw e;
-    const acc = await requestAccount(o);
-    if (!acc.ok) return acc;
-    if (acc.account.drive_id !== d.state.drive_id) return fail("This computer's Agent Drive key belongs to a different drive than your FreePi account's. Nothing was changed.");
-    const state = await updateDriveState(agentDriveStatePath(o.agentDir), d.state.drive_key, { api_url: acc.account.api_url, api_key: acc.account.api_key });
-    const fresh: Drive = { ...d, state, client: clientFor(state, o) };
+    const fresh = await refreshDrive(o, d);
+    if (!fresh.ok) return fresh;
     return { ok: true, value: await fn(fresh), drive: fresh };
   }
 }
@@ -322,6 +374,7 @@ export async function saveFile(o: AgentDriveOptions, cwd: string, p: { local_pat
   }
   const remote = remotePath(p.remote_path ?? `${basename(root)}/${posix(relative(root, real))}`);
   if (!remote) return { ok: false, text: "Invalid remote_path. Nothing was saved." };
+  if (hidden(remote)) return { ok: false, text: "/.freepi/ is reserved for Freepi's own Agent Drive files. Choose another remote_path. Nothing was saved." };
   // Read through one descriptor, then check the path still names that same file inside the project (no swap after the check).
   let bytes: Uint8Array;
   const handle = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch(() => null);
@@ -378,11 +431,11 @@ export async function getFile(o: AgentDriveOptions, cwd: string, p: { remote_pat
     const final = join(dir, basename(target));
     const tmp = join(dir, `.${basename(target)}.agent-drive-${randomUUID()}`);
     try {
-      // Private while it holds plaintext; a replaced file keeps its own mode, a new one gets the usual 0644.
+      // Private while it holds plaintext. A new download stays 0600; a file it replaces (overwrite: true) keeps its own mode.
       await writeFile(tmp, r.value.bytes, { flag: "wx", mode: 0o600 });
       const prior = await lstat(final).catch(() => null);
       if (prior && !prior.isFile()) return { ok: false, text: `${p.local_path} exists and is not a regular file. Nothing was written.` };
-      await chmod(tmp, prior ? prior.mode & 0o777 : 0o644);
+      await chmod(tmp, prior && p.overwrite === true ? prior.mode & 0o777 : 0o600);
       if (p.overwrite === true) await rename(tmp, final);
       else {
         try {
@@ -565,7 +618,11 @@ async function driveStatus(o: AgentDriveOptions): Promise<Notice> {
 
 async function driveBackup(o: AgentDriveOptions, arg: string, home: string): Promise<Notice> {
   if (!arg) return { text: "Usage: /drive backup <file>, for example /drive backup ~/agent-drive-recovery.txt", type: "error" };
-  const d = await openDrive(o);
+  // An existing key is backed up as it is, without contacting the drive (offline, or a key that lost the claim). A new one is
+  // provisioned and then claimed (openDrive, with its 401 refresh) before it is backed up.
+  const local = await localDrive(o);
+  const opened = local.ok && local.created ? await openDrive(o) : local;
+  const d = opened.ok && local.ok && local.created ? { ...opened, created: true } : opened;
   if (!d.ok) return { text: d.text, type: "error" };
   const target = expandHome(arg, home);
   try {
@@ -618,14 +675,16 @@ async function driveImport(o: AgentDriveOptions, arg: string, home: string): Pro
   if (local) return { text: `This computer already has a different Agent Drive key in ${path}. Nothing was changed. If you are sure that key is not needed, back it up with /drive backup first, move that file away, and import again.`, type: "error" };
   // Check the key against the drive's key-check file, when the drive has one.
   const { plan: _p, created: _c, ...rest } = acc.account;
+  let claimed = false; // the key-check file opened with this key: the drive is already claimed for it
   try {
     await clientFor({ ...rest, drive_key: key }, o).get(rest.drive_id, KEY_CHECK_PATH, { maxPlaintextBytes: 1024 });
+    claimed = true;
   } catch (e) {
     if (e instanceof DriveCryptoError) return { text: "That recovery file's key does not open your Agent Drive. Nothing was changed.", type: "error" };
     if (!(e instanceof AgentDriveApiError && e.status === 404)) return { text: driveErrorText(e, { api_key: rest.api_key, drive_key: key }), type: "error" };
   }
   const now = new Date().toISOString();
-  if ((await writeDriveState(path, { ...rest, drive_key: key, created_at: now, backed_up_at: now, freepi_user_id: user }, true)) === "exists") {
+  if ((await writeDriveState(path, { ...rest, drive_key: key, created_at: now, backed_up_at: now, freepi_user_id: user, ...(claimed ? { claimed_at: now } : {}) }, true)) === "exists") {
     return { text: `Another free-pi on this computer set up Agent Drive at the same time. Run /drive to check it; nothing was changed.`, type: "error" };
   }
   return { text: `Agent Drive is set up on this computer. Key saved to ${path}.`, type: "info" };

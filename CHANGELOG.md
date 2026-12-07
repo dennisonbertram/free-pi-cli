@@ -5,6 +5,17 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.32] - 2026-12-07
+
+### Fixed
+- An Agent Drive recovery file (from `/drive backup`) can no longer reach the model. Freepi's tools refuse to read a file that holds a recovery key, wherever it is saved, and a recovery key (or the keys inside it) in any tool's output is replaced with `[redacted]`.
+- Agent Drive is no longer used before this computer has claimed the drive. If the first claim failed (for example on a network error), the next Agent Drive call retries it instead of skipping it, so a second computer can no longer set up the same drive with a different key.
+- Files downloaded with `agent_drive_get` are now created readable only by you (mode 0600). A file it replaces keeps its own permissions.
+- `agent_drive_save` no longer writes into the reserved `/.freepi/` folder, which holds the drive's key-check file.
+- The model's `write` tool and shell redirects or copies can no longer overwrite `agent-drive.json`, which holds the only copy of your drive key.
+- Every Agent Drive request now has a timeout (30 s for metadata, 5 min for uploads and downloads) and stops when you cancel the tool call.
+- `draft_tweet` (human-voice X post drafts) is now available to the agent. In 0.6.31 it was registered but left off the tool allowlist, so `tool_search` could not find it.
+
 ## [0.6.31] - 2026-12-07
 
 ### Added

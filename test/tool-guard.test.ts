@@ -3,7 +3,12 @@
 // this file only needs the "tool_call" hook.
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
-import { createToolGuardExtension } from "../src/tool-guard";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { generateDriveKey } from "@dennisonbertram/agent-drive";
+import { encodeRecoveryBundle } from "../src/agent-drive-tool";
+import { createToolGuardExtension, credentialAccessReason } from "../src/tool-guard";
 
 type Handler = (event: ToolCallEvent) => ToolCallEventResult | undefined | Promise<ToolCallEventResult | undefined>;
 
@@ -163,5 +168,89 @@ describe("create_artifact / create_website / manage_websites allowlist", () => {
       expect(result).toBeUndefined();
     }
     expect(reported).toBe(false);
+  });
+});
+
+// An Agent Drive recovery file (/drive backup) holds the drive key and the Agent Drive API key. The model must never see it in any
+// encoding: a read of the file is refused, and a recovery bundle (or its decoded JSON) in any tool's output is redacted.
+describe("Agent Drive recovery files", () => {
+  const posixOnly = process.platform === "win32" ? test.skip : test;
+  const driveKey = generateDriveKey();
+  const apiKey = "adk_live_0123456789abcdefABCDEF";
+  const bundle = encodeRecoveryBundle({
+    api_url: "https://agentdrive.example/api",
+    api_key: apiKey,
+    account_id: "acc-1",
+    drive_id: "22222222-2222-4222-8222-222222222222",
+    drive_key: driveKey,
+    created_at: "2026-12-07T00:00:00.000Z",
+    freepi_user_id: "uid-1",
+  });
+  function layout() {
+    const home = mkdtempSync(join(tmpdir(), "guard-adcred-"));
+    const agentDir = join(home, ".free-pi", "agent");
+    mkdirSync(agentDir, { recursive: true });
+    const proj = join(home, "proj");
+    mkdirSync(proj);
+    writeFileSync(join(home, "agent-drive-recovery.txt"), `${bundle}\n`, { mode: 0o600 });
+    writeFileSync(join(proj, "env.sh"), `export AGENT_DRIVE_CREDENTIALS="${bundle}"\n`);
+    writeFileSync(join(proj, "notes.txt"), "adcred1 is the bundle format name; this file holds no key\n");
+    symlinkSync(join(home, "agent-drive-recovery.txt"), join(proj, "innocent.txt"));
+    writeFileSync(join(proj, "my backup.txt"), `${bundle}\n`);
+    // A copy of agent-drive.json (a key set aside after a lost claim lands in the agent folder under another name).
+    writeFileSync(join(agentDir, ".agent-drive.json.unclaimed-1"), JSON.stringify({ api_key: apiKey, drive_key: driveKey }, null, 2));
+    return { home, agentDir, proj };
+  }
+  const denied = (l: ReturnType<typeof layout>, tool: string, input: Record<string, unknown>) =>
+    credentialAccessReason(l.agentDir, tool, input, { cwd: l.proj, home: l.home }) !== undefined;
+
+  posixOnly("reading a recovery file is refused, by path or through bash, wherever it is and whatever it is called", () => {
+    const l = layout();
+    for (const path of ["~/agent-drive-recovery.txt", join(l.home, "agent-drive-recovery.txt"), "../agent-drive-recovery.txt", "innocent.txt", "@env.sh", "my backup.txt", join(l.agentDir, ".agent-drive.json.unclaimed-1")]) {
+      for (const tool of ["read", "edit", "grep", "look_at_image"]) expect([tool, path, denied(l, tool, { path })]).toEqual([tool, path, true]);
+    }
+    for (const command of ["cat ~/agent-drive-recovery.txt", "base64 -d < ../agent-drive-recovery.txt", "xxd innocent.txt | head", "cp ~/agent-drive-recovery.txt /tmp/x", "cd ~ && cat agent-drive-recovery.txt", "source env.sh && env", 'base64 "my backup.txt"', 'cp "my backup.txt" out.txt', "cat ~/.free-pi/agent/.agent-drive.json.unclaimed-1"]) {
+      expect([command, denied(l, "bash", { command })]).toEqual([command, true]);
+    }
+    for (const command of ["cat notes.txt", "ls -la ~", "rg adcred1 .", "git status"]) expect([command, denied(l, "bash", { command })]).toEqual([command, false]);
+    expect(denied(l, "read", { path: "notes.txt" })).toBe(false);
+  });
+
+  test("a recovery bundle, or the JSON inside it, is redacted from every tool's output", async () => {
+    const agentDir = mkdtempSync(join(tmpdir(), "guard-adcred-out-")); // no agent-drive.json here: redaction must not depend on it
+    const { pi, handlers } = createFakePi();
+    (createToolGuardExtension({ baseUrl: "https://api.test", getToken: () => "jwt", allowedTools: ["bash"], agentDir }) as { factory: (pi: ExtensionAPI) => void }).factory(pi);
+    const onResult = handlers.get("tool_result")![0]! as unknown as (e: unknown) => Promise<{ content: Array<{ text: string }> } | undefined>;
+    const decoded = Buffer.from(bundle.slice("adcred1.".length), "base64url").toString("utf8");
+    for (const [toolName, text] of [
+      ["bash", `found: ${bundle}\n`],
+      ["grep", `env.sh:1:export AGENT_DRIVE_CREDENTIALS="${bundle}"`],
+      ["read", bundle],
+      ["codemode", `{"out":"${bundle}"}`],
+      ["mcp__fs__read_file", bundle],
+      ["bash", decoded],
+      ["bash", JSON.stringify(JSON.parse(decoded), null, 2)],
+      ["codemode", JSON.stringify({ out: decoded })], // the decoded JSON escaped inside another JSON string
+      ["bash", JSON.stringify({ api_key: apiKey, drive_key: driveKey }, null, 2)], // an agent-drive.json copy
+    ] as Array<[string, string]>) {
+      const r = await onResult({ type: "tool_result", toolName, content: [{ type: "text", text }] });
+      const out = r?.content[0]?.text ?? text;
+      expect([toolName, out.includes(driveKey) || out.includes(apiKey) || out.includes(bundle.slice(8, 40))]).toEqual([toolName, false]);
+    }
+    expect(await onResult({ type: "tool_result", toolName: "bash", content: [{ type: "text", text: "adcred1 format notes" }] })).toBeUndefined();
+    // Unrelated JSON keeps its values: an apiKey without an Agent Drive driveKeys object next to it is not rewritten.
+    expect(await onResult({ type: "tool_result", toolName: "read", content: [{ type: "text", text: '{"apiKey": "fixture-value", "driveKeys": {}}' }] })).toBeUndefined();
+    // bash's structuredContent holds the FULL output (codemode scripts get it) while the shown text is only the tail: both are cleaned.
+    const r = (await onResult({ type: "tool_result", toolName: "bash", content: [{ type: "text", text: "tail only" }], structuredContent: { output: `head ${bundle}\ntail only`, exit_code: 0 } })) as unknown as Record<string, unknown>;
+    expect(r).toEqual({ content: [{ type: "text", text: "tail only" }] }); // structuredContent dropped: scripts get the cleaned text
+    const decodedObj = JSON.parse(decoded);
+    const r2 = (await onResult({ type: "tool_result", toolName: "mcp__x__y", content: [{ type: "text", text: "ok" }], structuredContent: decodedObj })) as unknown as Record<string, unknown>;
+    expect(r2).toEqual({ content: [{ type: "text", text: "ok" }] });
+    // Clean structured output is kept untouched.
+    expect(await onResult({ type: "tool_result", toolName: "bash", content: [{ type: "text", text: "ok" }], structuredContent: { output: "ok", exit_code: 0 } })).toBeUndefined();
+    // A drive key in one block and the API key in another: both redacted.
+    const r3 = await onResult({ type: "tool_result", toolName: "codemode", content: [{ type: "text", text: JSON.stringify({ driveKeys: decodedObj.driveKeys }) }, { type: "text", text: JSON.stringify({ apiKey }) }] });
+    expect(JSON.stringify(r3)).not.toContain(apiKey);
+    expect(JSON.stringify(r3)).not.toContain(driveKey);
   });
 });

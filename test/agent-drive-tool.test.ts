@@ -18,6 +18,7 @@ import {
   saveFile,
   KEY_CHECK_PATH,
   OTHER_ACCOUNT_TEXT,
+  KEY_CONFLICT_TEXT,
   SECOND_MACHINE_TEXT,
   type AgentDriveOptions,
 } from "../src/agent-drive-tool";
@@ -41,11 +42,12 @@ afterEach(() => {
 
 type Tool = { name: string; execute: (...a: unknown[]) => Promise<{ content: Array<{ text: string }>; details: unknown }> };
 const jwtFor = (sub: string) => `h.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.sig`;
-function machine(user = "uid-1", extra: Partial<AgentDriveOptions> = {}) {
+function machine(user = "uid-1", extra: Partial<AgentDriveOptions> | typeof fetch = {}) {
   const agentDir = temp("ad-agent-");
   const project = join(temp("ad-proj-"), "my-proj");
   mkdirSync(project);
-  const opts: AgentDriveOptions = { baseUrl: fake.url, getToken: () => jwtFor(user), agentDir, ...extra };
+  const more = typeof extra === "function" ? { fetchImpl: extra } : extra;
+  const opts: AgentDriveOptions = { baseUrl: fake.url, getToken: () => jwtFor(user), agentDir, ...more };
   const tools = new Map<string, Tool>();
   const notices: string[] = [];
   (createAgentDriveToolExtension({ ...opts, cwd: () => project }) as unknown as { factory: (pi: unknown) => void }).factory({ registerTool: (t: Tool) => tools.set(t.name, t) } as never);
@@ -109,6 +111,78 @@ describe("provisioning", () => {
     expect(existsSync(agentDriveStatePath(b.agentDir))).toBe(false);
   });
 
+  test("a claim that fails (not 409) is retried on the next call, never skipped, so a second computer cannot claim with another key", async () => {
+    // The first claim write (the create-only key-check upload) dies on the network.
+    let failClaim = true;
+    const flaky = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (failClaim && String(url).endsWith("/put") && String(init?.body ?? "").includes(KEY_CHECK_PATH)) {
+        failClaim = false;
+        throw new TypeError("fetch failed");
+      }
+      return fetch(url, init);
+    }) as typeof fetch;
+    const a = machine("uid-1", flaky);
+    expect((await driveCommand(a.opts, "")).type).toBe("error");
+    expect(fake.files.has(KEY_CHECK_PATH)).toBe(false);
+    // Nothing reaches the drive with an unclaimed key: the next call claims first.
+    fake.revokeAll(); // and a revoked Agent Drive key during the claim is refreshed, not a dead end
+    writeFileSync(join(a.project, "a.txt"), "a");
+    expect(await a.run("agent_drive_save", { local_path: "a.txt" })).toContain("Saved");
+    expect(fake.files.has(KEY_CHECK_PATH)).toBe(true);
+    expect((await readDriveState(agentDriveStatePath(a.agentDir)))!.claimed_at).toBeString();
+  });
+
+  test("an unclaimed key loses to a computer that claimed the drive in the meantime: never used, kept in place, backup still works", async () => {
+    let failClaim = true;
+    const flaky = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (failClaim && String(url).endsWith("/put")) {
+        failClaim = false;
+        return Response.json({ error: { code: "internal", message: "boom" } }, { status: 500 });
+      }
+      return fetch(url, init);
+    }) as typeof fetch;
+    const a = machine("uid-1", flaky);
+    expect((await driveCommand(a.opts, "")).type).toBe("error");
+    const b = machine();
+    expect((await driveCommand(b.opts, "")).text).toContain("Agent Drive (free plan)"); // the drive was still empty: b claims it
+    const bKey = (await readDriveState(agentDriveStatePath(b.agentDir)))!.drive_key;
+    writeFileSync(join(a.project, "a.txt"), "a");
+    const text = await a.run("agent_drive_save", { local_path: "a.txt" });
+    expect(text).toBe(KEY_CONFLICT_TEXT);
+    expect(fake.files.has("/my-proj/a.txt")).toBe(false);
+    expect((await readDriveState(agentDriveStatePath(a.agentDir)))!.claimed_at).toBeUndefined(); // left in place, unclaimed
+    const kc = fake.files.get(KEY_CHECK_PATH)!;
+    expect(new TextDecoder().decode(await decryptFile(kc.bytes, kc.wrappedKey, bKey))).toContain("key check");
+    // The advice in the message works: the key can be backed up without the drive.
+    const home = temp("ad-home-");
+    expect((await driveCommand(a.opts, "backup ~/old-key.txt", home)).type).toBe("info");
+  });
+
+  test("a key made in the same call that loses the claim race is never used and is left in place", async () => {
+    const a = machine();
+    await driveCommand(a.opts, "");
+    // b's provisioning probe sees an empty drive (a's claim landed just after it), so b makes a key and then loses the claim.
+    const blindList = (async (url: string | URL | Request, init?: RequestInit) =>
+      new URL(String(url)).pathname.endsWith("/list") ? Response.json({ items: [], nextCursor: null }) : fetch(url, init)) as typeof fetch;
+    const b = machine("uid-1", blindList);
+    expect((await driveCommand(b.opts, "")).text).toBe(KEY_CONFLICT_TEXT);
+    expect((await readDriveState(agentDriveStatePath(b.agentDir)))!.claimed_at).toBeUndefined();
+    writeFileSync(join(b.project, "b.txt"), "b");
+    expect(await b.run("agent_drive_save", { local_path: "b.txt" })).toBe(KEY_CONFLICT_TEXT);
+    expect(fake.files.has("/my-proj/b.txt")).toBe(false);
+  });
+
+  test("a drive claimed before claimed_at existed (0.6.31) is recognised as this computer's, not lost", async () => {
+    const a = machine();
+    writeFileSync(join(a.project, "a.txt"), "a");
+    await a.run("agent_drive_save", { local_path: "a.txt" });
+    const path = agentDriveStatePath(a.agentDir);
+    const { claimed_at: _c, ...old } = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify(old), { mode: 0o600 });
+    expect(await a.run("agent_drive_list", {})).toContain("/my-proj/a.txt");
+    expect((await readDriveState(path))!.claimed_at).toBeString();
+  });
+
   test("another FreePi account signed in on the same computer cannot use the drive", async () => {
     const a = machine("uid-1");
     writeFileSync(join(a.project, "a.txt"), "a");
@@ -140,6 +214,8 @@ describe("tools", () => {
     expect(await m.run("agent_drive_save", { local_path: "out/img.bin", remote_path: "assets/img.bin" })).toContain("/assets/img.bin");
     expect(await m.run("agent_drive_get", { remote_path: "/assets/img.bin", local_path: "copy/img.bin" })).toContain("Downloaded /assets/img.bin");
     expect(readFileSync(join(m.project, "copy", "img.bin"))).toEqual(data);
+    // A new download is private (0600) whatever the umask; a replaced file keeps its own mode.
+    if (process.platform !== "win32") expect(statSync(join(m.project, "copy", "img.bin")).mode & 0o777).toBe(0o600);
     writeFileSync(join(m.project, "copy", "img.bin"), "local edits");
     expect(await m.run("agent_drive_get", { remote_path: "/assets/img.bin", local_path: "copy/img.bin" })).toContain("already exists");
     expect(readFileSync(join(m.project, "copy", "img.bin"), "utf8")).toBe("local edits");
@@ -177,6 +253,18 @@ describe("tools", () => {
     expect(existsSync(join(outDir, "new"))).toBe(false);
     expect(await m.run("agent_drive_get", { remote_path: "/my-proj/.env", local_path: "agent-drive.json" })).toContain("never writes");
   });
+});
+
+test("agent_drive_save refuses the reserved /.freepi/ folder, so the key-check file cannot be replaced", async () => {
+  const m = machine();
+  await driveCommand(m.opts, "");
+  const before = fake.files.get(KEY_CHECK_PATH)!.id;
+  writeFileSync(join(m.project, "x.txt"), "x");
+  for (const remote_path of [KEY_CHECK_PATH, ".freepi/key-check", "//.freepi/other", "/.FreePi/key-check"]) {
+    expect([remote_path, await m.run("agent_drive_save", { local_path: "x.txt", remote_path })]).toEqual([remote_path, expect.stringContaining("reserved")]);
+  }
+  expect(fake.files.get(KEY_CHECK_PATH)!.id).toBe(before);
+  expect([...fake.files.keys()].filter((k) => k.toLowerCase().startsWith("/.freepi/"))).toEqual([KEY_CHECK_PATH]);
 });
 
 describe("/drive", () => {

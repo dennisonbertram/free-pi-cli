@@ -8,7 +8,7 @@
 // execute it, and report the occurrence. A real report is a should-never-
 // fire, high-signal event, never a normal one.
 import { homedir } from "node:os";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, InlineExtension, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
@@ -115,6 +115,48 @@ function touchesCredential(target: string, creds: readonly string[], asRoot: boo
   return [...new Set([target, realish(target, platform)])].some((t) => creds.some((c) => (asRoot ? covers(t, c, platform) : fold(t) === fold(c))));
 }
 
+// An Agent Drive recovery file (/drive backup writes one; the drive key and the Agent Drive API key, base64url in an adcred1 bundle),
+// bare or as an AGENT_DRIVE_CREDENTIALS= line (a .env file), or a copy of agent-drive.json (a key set aside after a lost claim, a
+// temp file, a user's copy). The user chooses where these go, so they are recognised by what they hold.
+const RECOVERY_LINE = /^\uFEFF?[ \t]*(?:export[ \t]+)?(?:AGENT_DRIVE_CREDENTIALS[ \t]*=[ \t]*)?["']?adcred1\.|"drive_key"\s*:/m;
+
+/** `abs` is an existing regular file (through symlinks) whose first 4 KB hold a recovery bundle line or a drive key. Never throws. */
+function isRecoveryFile(abs: string, platform: NodeJS.Platform): boolean {
+  if (platform !== process.platform || isNetworkPath(abs, platform)) return false;
+  let fd: number | undefined;
+  try {
+    if (!statSync(abs).isFile()) return false;
+    fd = openSync(abs, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    const buf = Buffer.alloc(4096);
+    return RECOVERY_LINE.test(buf.subarray(0, readSync(fd, buf, 0, buf.length, 0)).toString("utf8"));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // already closed
+      }
+    }
+  }
+}
+
+// What a recovery bundle holds, in any tool's output: the bundle itself, the JSON inside it (base64 -d; also escaped inside another
+// JSON string), and agent-drive.json's drive_key. Only shapes that are Agent Drive's: a driveKeys object holding a 43-character key,
+// and an apiKey or api_key only next to one. Raw key values from this computer's agent-drive.json are redacted too, by credentialOutputFilter.
+const Q = '\\\\?"'; // a quote, or an escaped quote
+const DRIVE_KEYS = new RegExp(`(${Q}driveKeys${Q}\\s*:\\s*)\\{[^}]*${Q}[A-Za-z0-9_-]{43}${Q}[^}]*\\}`, "g");
+const API_KEY = new RegExp(`(${Q}(?:apiKey|api_key)${Q}\\s*:\\s*${Q})(?:[^"\\\\]|\\\\[^"])*(?=${Q})`, "g");
+const DRIVE_KEY = new RegExp(`(${Q}drive_key${Q}\\s*:\\s*${Q})[A-Za-z0-9_-]{43}`, "g");
+/** `nearDriveKey`: the same tool result holds a drive key elsewhere (another text block), so API key fields are redacted too. */
+export function redactRecoveryBundles(text: string, nearDriveKey = false): string {
+  const out = text.replace(/adcred1\.[A-Za-z0-9_-]+/g, "[redacted]");
+  const keys = out.replace(DRIVE_KEYS, "$1[redacted]").replace(DRIVE_KEY, "$1[redacted]");
+  // The API key is redacted only next to a drive key (a decoded bundle or an agent-drive.json copy), so other JSON keeps its values.
+  return keys === out && !nearDriveKey ? out : keys.replace(API_KEY, "$1[redacted]");
+}
+
 // Path arguments of pi's built-in tools and free-pi's own (look_at_image's `path`).
 const PATH_KEYS = ["path", "file_path", "file", "filePath"];
 
@@ -174,6 +216,7 @@ function wordTargetsCredential(raw: string, agentDir: string, place: GuardPlace,
     const P = pathsFor(platform);
     const fold = foldFor(platform);
     if (isNetworkPath(abs, platform)) return false;
+    if (isRecoveryFile(abs, platform)) return true;
     if (!creds.some((c) => fold(P.basename(c)) === fold(P.basename(abs)))) {
       if (platform !== process.platform) return false;
       try {
@@ -207,6 +250,8 @@ function segmentReason(segment: string, agentDir: string, place: GuardPlace, cre
     dests.push(dest, ...tokens.slice(1).map((src) => `${dest.replace(/[\\/]+$/, "")}/${src.split(/[\\/]/).filter(Boolean).pop() ?? ""}`));
   }
   if (dests.some((t) => wordTargetsCredential(t, agentDir, place, keyFile))) return true;
+  // A quoted path with spaces ("my backup.txt") is a word too (a quoted destination is then checked as well: refusing more is safe).
+  tokens.push(...[...reads.matchAll(/"([^"]+)"|'([^']+)'/g)].map((m) => m[1] ?? m[2]!));
   return [...new Set(tokens)].some((t) => wordTargetsCredential(t, agentDir, place, creds));
 }
 
@@ -243,7 +288,7 @@ export function credentialAccessReason(agentDir: string, toolName: string, input
   try {
     const at: GuardPlace = { ...hereNow(), ...place };
     const args = (input ?? {}) as Record<string, unknown>;
-    const reason = "Freepi's stored credentials are off limits to tools";
+    const reason = "Freepi's stored credentials (and Agent Drive recovery files) are off limits to tools";
     const creds = credentialTargets(agentDir, at.platform);
     const keyFile = agentDriveKeyTargets(agentDir, at.platform);
     if (toolName === "bash") {
@@ -263,6 +308,7 @@ export function credentialAccessReason(agentDir: string, toolName: string, input
         continue; // file://host/x and the like: pi cannot open it either, and it is not a credential path
       }
       if (touchesCredential(abs, checked, false, at.platform)) return why;
+      if (toolName !== "write" && isRecoveryFile(abs, at.platform)) return reason;
     }
     return undefined;
   } catch {
@@ -324,7 +370,7 @@ export function credentialOutputFilter(agentDir: string): (text: string) => stri
     let out = kept.join("\n");
     for (const v of secrets) out = out.split(v).join("[redacted]");
     // An Agent Drive recovery bundle (/drive backup) holds the API key and drive key, base64url-encoded.
-    return out.replace(/adcred1\.[A-Za-z0-9_-]+/g, "[redacted]");
+    return redactRecoveryBundles(out);
   };
 }
 
@@ -356,20 +402,38 @@ export function createToolGuardExtension(opts: CreateToolGuardOptions): InlineEx
   return {
     name: "free-pi-tool-guard",
     factory(pi: ExtensionAPI) {
-      // Search and shell output: credential lines dropped, secret values redacted (see credentialOutputFilter).
+      // Every tool's output: Agent Drive recovery bundles redacted. Search and shell output also: credential lines dropped, secret
+      // values redacted (see credentialOutputFilter).
       if (opts.agentDir) {
         const filter = credentialOutputFilter(opts.agentDir);
         pi.on("tool_result", (event) => {
           try {
-            const e = event as { toolName: string; content?: Array<{ type: string; text?: string }> };
-            if (!["grep", "find", "bash", "read"].includes(e.toolName) || !Array.isArray(e.content)) return undefined;
+            const e = event as { toolName: string; content?: Array<{ type: string; text?: string }>; structuredContent?: unknown };
+            if (!Array.isArray(e.content)) return undefined;
+            const searchOrShell = ["grep", "find", "bash", "read"].includes(e.toolName);
+            const texts = e.content.map((part) => (part.type === "text" && typeof part.text === "string" ? part.text : "")).join("\n");
+            const nearDriveKey = redactRecoveryBundles(texts) !== texts;
+            const clean = (t: string) => (searchOrShell ? filter(redactRecoveryBundles(t, nearDriveKey)) : redactRecoveryBundles(t, nearDriveKey));
             let changed = false;
             const content = e.content.map((part) => {
               if (part.type !== "text" || typeof part.text !== "string") return part;
-              const text = filter(part.text);
+              const text = clean(part.text);
               if (text !== part.text) changed = true;
               return { ...part, text };
             });
+            // structuredContent is what codemode scripts receive (bash's holds the full output, not only the shown tail). When it holds
+            // anything to redact, or cannot be checked, it is dropped (returning content alone drops it) and scripts get the cleaned text.
+            if (e.structuredContent !== undefined) {
+              let dirty = true;
+              try {
+                const json = JSON.stringify(e.structuredContent);
+                dirty = clean(json) !== json;
+              } catch {
+                // unserialisable: drop it
+              }
+              if (dirty) return { content } as never;
+              return changed ? ({ content, structuredContent: e.structuredContent } as never) : undefined;
+            }
             return changed ? ({ content } as never) : undefined;
           } catch {
             return undefined;

@@ -228,7 +228,7 @@ describe("confirmLine", () => {
   test("says what will be sent and asks Y/n; names the folder for another folder's session", () => {
     const p = parsed([ev("user", "a"), ev("assistant", "b"), ev("user", "c")]);
     expect(confirmLine(p, { cwd: "/work/app", withPrompt: true })).toBe(
-      "Importing your Claude Code session from this folder (3 messages) — it will be sent to free-pi's model to summarize. Continue? [Y/n]",
+      "Importing your Claude Code session from this folder (3 messages) — it will be sent to Freepi's model to summarize. Continue? [Y/n]",
     );
     expect(confirmLine(p, { cwd: "/work/app" })).not.toContain("Continue?");
     expect(confirmLine(p, { cwd: "/elsewhere/other" })).toContain("from the folder app (3 messages)");
@@ -395,7 +395,7 @@ describe("/import command", () => {
       return false;
     };
     await runImportCommand("claude", env);
-    expect(confirms[0]!.message).toContain("it will be sent to free-pi's model to summarize");
+    expect(confirms[0]!.message).toContain("it will be sent to Freepi's model to summarize");
     expect(confirms[0]!.message).toContain("(2 messages)");
     expect(fetches).toEqual([]);
     expect(sent).toEqual([]);
@@ -523,7 +523,7 @@ describe("startup import (--import)", () => {
     writeCodexSession(h, "x", [codexMeta(cwd, "x"), codexMessage("user", "codex q")], new Date("2026-10-02T10:00:00Z"));
     const { deps, prompts } = mk(h);
     const msg = await prepareStartupImport(deps);
-    expect(prompts[0]).toBe("Importing your Codex session from this folder (1 message) — it will be sent to free-pi's model to summarize. Continue? [Y/n] ");
+    expect(prompts[0]).toBe("Importing your Codex session from this folder (1 message) — it will be sent to Freepi's model to summarize. Continue? [Y/n] ");
     expect(msg).toContain("Imported from Codex session");
   });
 

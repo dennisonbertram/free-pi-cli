@@ -141,7 +141,7 @@ export async function maybeSelfUpdate(
     const env = npmChildEnv(deps.env, execPath, process.cwd(), cwd, platform);
 
     // One short line while it runs — the probe + install can take seconds.
-    deps.log(`Updating free-pi to ${target}…`);
+    deps.log(`Updating Freepi to ${target}…`);
 
     // Gate (c): updatable global npm install, path-boundary-checked (not a
     // raw string prefix — a sibling dir like "node_modules-evil" must not match).

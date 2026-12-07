@@ -221,7 +221,7 @@ describe("first run when guest start is refused", () => {
     expect(out).not.toContain("all full");
     expect(out).not.toMatch(/bonus/i);
     expect(out.split("\n").some((l) => /^\|.*JGKM-RVQV/.test(l))).toBe(true);
-    const intro = out.indexOf("Tell free-pi what to build");
+    const intro = out.indexOf("Tell Freepi what to build");
     expect(intro).toBeGreaterThan(out.indexOf("JGKM-RVQV"));
   });
 });

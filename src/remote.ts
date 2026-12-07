@@ -170,7 +170,7 @@ export function createRemoteExtension(opts: CreateRemoteOptions): InlineExtensio
             if (!frame.linked && frame.link_url) {
               notify("Remote: open this link in Telegram to connect your account: " + frame.link_url);
             } else if (frame.linked) {
-              notify("Remote is on. Messages you send to the free-pi bot in Telegram go to this session.");
+              notify("Remote is on. Messages you send to the Freepi bot in Telegram go to this session.");
             }
             ctxRef?.ui.setStatus("remote", "remote: on");
             reconnectAttempt = 0; // a later drop gets the full set of retries again
@@ -302,7 +302,7 @@ export function createRemoteExtension(opts: CreateRemoteOptions): InlineExtensio
         }
         ctxRef = ctx;
         if (opts.isGuest?.()) {
-          notify("Remote needs a free-pi account. Sign in with /login first.");
+          notify("Remote needs a Freepi account. Sign in with /login first.");
           return;
         }
         if (opts.isHiveOpen?.()) {
@@ -400,7 +400,7 @@ export function createRemoteExtension(opts: CreateRemoteOptions): InlineExtensio
               cancelQuestion("unlinked");
               const token = await opts.getToken().catch(() => undefined);
               if (!token) {
-                notify("Remote: couldn't read your free-pi login.", "error");
+                notify("Remote: couldn't read your Freepi login.", "error");
                 return;
               }
               try {

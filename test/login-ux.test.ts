@@ -487,11 +487,11 @@ describe("sign-in copy names freepi.ai, not GitHub only", () => {
     const conn = { connect_url: "https://freepi.ai/connect#t=x", confirm_code: "WXYZ-1234" };
     for (const out of [connect(conn, false, true), connect(conn, false, false), connect(conn, false, true, "steps")]) {
       expect(out).toContain("freepi.ai");
-      expect(out).not.toMatch(/(Sign in|free-pi) with GitHub/);
+      expect(out).not.toMatch(/(Sign in|Freepi) with GitHub/);
     }
     expect(connect(conn, false, false)).toContain("GitHub recommended: accounts with GitHub history get the larger daily allowance. Google or email work too.");
     const device = { session_id: "s", user_code: "ABCD-1234", verification_uri: "https://github.com/login/device", interval: 5 };
-    expect(formatDeviceCodePrompt(device, undefined, { boxed: true, color: false })).toContain("Sign in to FreePi with GitHub");
+    expect(formatDeviceCodePrompt(device, undefined, { boxed: true, color: false })).toContain("Sign in to Freepi with GitHub");
   });
 });
 
@@ -512,7 +512,7 @@ describe("login copy (work item D)", () => {
     for (const boxed of [false, true]) for (const copy of ["control", "steps"] as const) {
       const t = formatConnectPrompt(c, false, boxed, copy);
       expect(t).toContain("This link works for 30 minutes.");
-      if (boxed) expect(t).toContain("Sign in to FreePi");
+      if (boxed) expect(t).toContain("Sign in to Freepi");
     }
   });
   test("timeout line says 30 minutes", () => {

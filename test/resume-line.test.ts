@@ -83,8 +83,8 @@ describe("patchResumeLine", () => {
 
 describe("terminal and process title", () => {
   test("rewrites pi's OSC title name, with and without a session name", () => {
-    expect(rewriteTerminalTitle("\u001b]0;π - proj\u0007")).toBe("\u001b]0;free-pi - proj\u0007");
-    expect(rewriteTerminalTitle("\u001b]0;π - chat - proj\u0007")).toBe("\u001b]0;free-pi - chat - proj\u0007");
+    expect(rewriteTerminalTitle("\u001b]0;π - proj\u0007")).toBe("\u001b]0;Freepi - proj\u0007");
+    expect(rewriteTerminalTitle("\u001b]0;π - chat - proj\u0007")).toBe("\u001b]0;Freepi - chat - proj\u0007");
     expect(rewriteTerminalTitle("plain π text")).toBe("plain π text");
   });
 
@@ -93,7 +93,7 @@ describe("terminal and process title", () => {
     const stream: WritableLike = { write: (c) => (written.push(c), true) };
     patchResumeLine(stream);
     stream.write("\u001b]0;π - proj\u0007");
-    expect(written[0]).toBe("\u001b]0;free-pi - proj\u0007");
+    expect(written[0]).toBe("\u001b]0;Freepi - proj\u0007");
   });
 
   test("brandProcessTitle sets the title to free-pi", () => {
@@ -106,16 +106,16 @@ describe("terminal and process title", () => {
 test("rewriteTerminalTitle only rewrites pi's own title prefix", () => {
   expect(rewriteTerminalTitle("\u001b]0;πx - proj\u0007")).toBe("\u001b]0;πx - proj\u0007");
   expect(rewriteTerminalTitle("\u001b]0;π\u0007")).toBe("\u001b]0;π\u0007");
-  expect(rewriteTerminalTitle("\u001b]0;π - proj\u0007")).toBe("\u001b]0;free-pi - proj\u0007");
+  expect(rewriteTerminalTitle("\u001b]0;π - proj\u0007")).toBe("\u001b]0;Freepi - proj\u0007");
 });
 
 describe("reportHerdrDisplayName", () => {
   const inHerdr = { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1", HERDR_BIN_PATH: "/bin/herdr" };
 
-  test("reports free-pi as the pane's display name inside herdr", () => {
+  test("reports Freepi as the pane's display name inside herdr", () => {
     const calls: [string, string[]][] = [];
     reportHerdrDisplayName(inHerdr, (b, a) => calls.push([b, a]));
-    expect(calls).toEqual([["/bin/herdr", ["pane", "report-metadata", "w1:p1", "--source", "free-pi", "--display-agent", "free-pi"]]]);
+    expect(calls).toEqual([["/bin/herdr", ["pane", "report-metadata", "w1:p1", "--source", "free-pi", "--display-agent", "Freepi"]]]);
   });
 
   test("does nothing outside herdr or with missing variables", () => {

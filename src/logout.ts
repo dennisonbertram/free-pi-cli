@@ -176,7 +176,7 @@ export async function runLogout(deps: LogoutDeps): Promise<LogoutResult> {
     const remoteNote = remote === "revoked"
       ? "Signed you out everywhere — the token stops working on every device."
       : skippedNote ?? (remote === "failed"
-        ? "free-pi could not confirm remote sign-out — other copies of your sign-in may still work until they expire."
+        ? "Freepi could not confirm remote sign-out — other copies of your sign-in may still work until they expire."
         : token === null ? "Another terminal signed in during logout." : "Logged out.");
     deps.log(`${remoteNote} ${path} now belongs to a different sign-in, so it was left in place.`);
   } else if (token === null) {
@@ -185,7 +185,7 @@ export async function runLogout(deps: LogoutDeps): Promise<LogoutResult> {
     deps.log(`Logged out: removed ${path} and signed you out everywhere — the token stops working on every device.`);
   } else if (remote === "failed") {
     deps.log(
-      `Logged out locally: removed ${path}, but free-pi could not confirm remote sign-out — other copies of your sign-in may still work until they expire.`,
+      `Logged out locally: removed ${path}, but Freepi could not confirm remote sign-out — other copies of your sign-in may still work until they expire.`,
     );
   } else if (skippedNote) {
     deps.log(`Logged out locally: removed ${path}. ${skippedNote}`);

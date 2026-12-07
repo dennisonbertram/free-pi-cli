@@ -29,7 +29,8 @@ describe("always-on agent rules", () => {
       "300 lines", // 3 write in parts
       "Never print whole", // 4 secrets
       "Ask before", // 5 irreversible
-      "next step", // 6 suggestion
+      "cold starts", // 6 cloud GPU tools
+      "next step", // 7 suggestion
     ]) {
       expect(AGENT_RULES).toContain(needle);
     }
@@ -38,8 +39,8 @@ describe("always-on agent rules", () => {
   });
 
   test("stays short: it is paid for as tokens on every request", () => {
-    expect(AGENT_RULES.length).toBeLessThan(1700);
-    expect(AGENT_RULES.split(/\s+/).length).toBeLessThan(280);
+    expect(AGENT_RULES.length).toBeLessThan(1800);
+    expect(AGENT_RULES.split(/\s+/).length).toBeLessThan(300);
   });
 
   test("does not hardcode a model name", () => {

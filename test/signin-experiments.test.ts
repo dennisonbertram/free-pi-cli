@@ -107,7 +107,7 @@ function harness(arms: Record<string, string> | undefined, pollBodies: Array<Rec
     return p;
   };
   // Stop the server, then wait for every login this harness started to end. A login left polling a
-  // stopped server throws "Can't reach free-pi" after six failures, and that error would otherwise
+  // stopped server throws "Can't reach Freepi" after six failures, and that error would otherwise
   // be reported inside whichever test runs next.
   const stop = async () => {
     server.stop(true);

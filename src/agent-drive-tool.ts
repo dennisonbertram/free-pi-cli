@@ -1,0 +1,643 @@
+// Agent Drive: the user's free encrypted file storage, included with FreePi. Three tools (agent_drive_save, _get, _list)
+// and the /drive command. The account is created on first use: POST /me/agent-drive on the FreePi server returns a scoped
+// Agent Drive key; the 32-byte drive key is generated HERE and never leaves this computer (not sent to FreePi or to Agent
+// Drive). Encryption and file I/O go through @dennisonbertram/agent-drive, so files stay readable by the real Agent Drive
+// CLI and MCP. Local state is <agentDir>/agent-drive.json (0600). No key or token ever appears in tool output or a notice.
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { chmod, link, lstat, mkdir, open, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { AgentDriveApiError, AgentDriveClient, DriveCryptoError, decodeDriveKey, generateDriveKey } from "@dennisonbertram/agent-drive";
+import { plaintextSize } from "@dennisonbertram/agent-drive/crypto";
+import { friendlyStatus, friendlyThrown } from "./friendly-error";
+
+export const AGENT_DRIVE_SAVE_TOOL = "agent_drive_save";
+export const AGENT_DRIVE_GET_TOOL = "agent_drive_get";
+export const AGENT_DRIVE_LIST_TOOL = "agent_drive_list";
+export const AGENT_DRIVE_TOOL_NAMES = [AGENT_DRIVE_SAVE_TOOL, AGENT_DRIVE_GET_TOOL, AGENT_DRIVE_LIST_TOOL] as const;
+
+export const AGENT_DRIVE_TIP =
+  "Your free Agent Drive is ready — encrypted storage for your work that follows you across machines. Its key lives only on this computer. Back it up now with: /drive backup ~/agent-drive-recovery.txt";
+
+export const AGENT_DRIVE_GUIDELINES = [
+  "Agent Drive is the user's free encrypted file storage, included with FreePi. Files saved there persist across sessions and machines.",
+  "When you finish something the user will want to keep (a plan, report, design, generated asset, or handoff notes), save it with agent_drive_save and tell the user the path.",
+  "At the start of work that may continue an earlier session, check agent_drive_list for earlier notes or handoffs.",
+  "Never save secrets, .env files or credentials to Agent Drive unless the user asks.",
+];
+
+export const SECOND_MACHINE_TEXT =
+  "This Agent Drive already has files, but its key is not on this computer. Run /drive import <recovery-file> with the recovery file you made with /drive backup on your other computer.";
+
+/** Files read or written in one call; the library holds the whole file in memory. */
+export const MAX_FILE_BYTES = 100 * 1024 * 1024;
+const RECOVERY_MAX_BYTES = 64 * 1024;
+const BUNDLE_PREFIX = "adcred1.";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** .env*, *.pem, *.key, private ssh keys (id_rsa, not id_rsa.pub), credentials files, this tool's own state. */
+const SECRET_NAME = /^(\.env(\..*)?|.*\.pem|.*\.key|id_[^.]+|.*credentials.*|\.npmrc|\.netrc|\.pgpass|agent-drive\.json)$/i;
+
+export type DriveState = {
+  api_url: string;
+  api_key: string;
+  account_id: string;
+  drive_id: string;
+  drive_key: string;
+  created_at: string;
+  /** The FreePi user this drive belongs to (the session JWT's subject). Another sign-in on this computer cannot use it. */
+  freepi_user_id: string;
+  backed_up_at?: string;
+};
+
+export interface AgentDriveOptions {
+  baseUrl: string;
+  getToken: () => string | Promise<string>;
+  agentDir: string;
+  fetchImpl?: typeof fetch;
+}
+
+type Fail = { ok: false; text: string };
+const fail = (text: string): Fail => ({ ok: false, text });
+const errorCode = (e: unknown) => (typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : undefined);
+
+export const agentDriveStatePath = (agentDir: string) => join(agentDir, "agent-drive.json");
+
+/** Written create-only with the drive key the moment a computer claims an empty drive: a second computer then sees a
+ * non-empty drive and asks for /drive import instead of making a second key, and import checks a recovery key against it. */
+export const KEY_CHECK_PATH = "/.freepi/key-check";
+const KEY_CHECK_TEXT = "Agent Drive key check (FreePi). Do not delete.";
+const hidden = (path: string) => path.startsWith("/.freepi/");
+
+/** The signed-in FreePi user id: the session JWT's subject, read without verifying (the server verifies every call). */
+async function currentUser(o: AgentDriveOptions): Promise<string | null> {
+  try {
+    const payload = (await o.getToken()).split(".")[1] ?? "";
+    const sub = (JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { sub?: unknown }).sub;
+    return typeof sub === "string" && sub ? sub : null;
+  } catch {
+    return null;
+  }
+}
+export const OTHER_ACCOUNT_TEXT = "The Agent Drive on this computer belongs to a different FreePi account. Sign in with that account (/login) to use it.";
+
+// ---- local state ------------------------------------------------------------------------------------------------
+
+function validState(v: unknown): v is DriveState {
+  const o = v as Record<string, unknown> | null;
+  if (!o || typeof o !== "object") return false;
+  for (const k of ["api_url", "api_key", "account_id", "drive_id", "drive_key", "created_at", "freepi_user_id"]) if (typeof o[k] !== "string" || !o[k]) return false;
+  if (o.backed_up_at !== undefined && typeof o.backed_up_at !== "string") return false;
+  try {
+    decodeDriveKey(o.drive_key as string);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Opens without following a symlink (same care as credentials.ts). Missing = null; the content never appears in an error. */
+async function readPrivate(path: string, maxBytes: number): Promise<string | null> {
+  try {
+    const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const st = await handle.stat();
+      if (!st.isFile()) throw new Error(`${path} is not a regular file`);
+      if (st.size > maxBytes) throw new Error(`${path} is too large`);
+      return await handle.readFile("utf8");
+    } finally {
+      await handle.close();
+    }
+  } catch (e) {
+    if (errorCode(e) === "ENOENT") return null;
+    if (errorCode(e) === "ELOOP") throw new Error(`${path} is a symlink; refusing to read it`);
+    throw e;
+  }
+}
+
+export async function readDriveState(path: string): Promise<DriveState | null> {
+  const raw = await readPrivate(path, RECOVERY_MAX_BYTES);
+  if (raw === null) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    parsed = null;
+  }
+  if (!validState(parsed)) throw new Error(`${path} is damaged. It was left unchanged; move it away only if you have a backup of its key.`);
+  return parsed;
+}
+
+/** Atomic 0600 write. `onlyIfMissing` publishes with link(), so two terminals provisioning at once keep one key. */
+async function writeDriveState(path: string, state: DriveState, onlyIfMissing = false): Promise<"written" | "exists"> {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = join(dirname(path), `.agent-drive.json.${randomUUID()}`);
+  const handle = await open(tmp, "wx", 0o600);
+  try {
+    await handle.chmod(0o600);
+    await handle.writeFile(JSON.stringify(state, null, 2));
+    await handle.sync(); // the key must be on disk before anything is encrypted with it
+  } finally {
+    await handle.close();
+  }
+  try {
+    if (onlyIfMissing) {
+      try {
+        await link(tmp, path);
+      } catch (e) {
+        if (errorCode(e) === "EEXIST") return "exists";
+        throw e;
+      }
+    } else {
+      const cur = await lstat(path).catch(() => null);
+      if (cur && !cur.isFile()) throw new Error(`${path} is not a regular file`);
+      await rename(tmp, path);
+    }
+    return "written";
+  } finally {
+    await unlink(tmp).catch(() => {});
+  }
+}
+
+/** Changes only the given fields, on the CURRENT file, so a key refresh and a backup never undo each other. */
+async function updateDriveState(path: string, driveKey: string, patch: Partial<Pick<DriveState, "api_url" | "api_key" | "backed_up_at">>): Promise<DriveState> {
+  const cur = await readDriveState(path);
+  if (!cur || cur.drive_key !== driveKey) throw new Error("The Agent Drive key on this computer changed during this command. Nothing was changed; try again.");
+  const next = { ...cur, ...patch };
+  await writeDriveState(path, next);
+  return next;
+}
+
+// ---- provisioning -----------------------------------------------------------------------------------------------
+
+type Account = { api_url: string; api_key: string; account_id: string; drive_id: string; plan: string; created: boolean };
+
+/** POST /me/agent-drive: this user's Agent Drive account and a freshly minted scoped key. */
+export async function requestAccount(o: AgentDriveOptions): Promise<{ ok: true; account: Account } | Fail> {
+  try {
+    const res = await (o.fetchImpl ?? fetch)(`${o.baseUrl}/me/agent-drive`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${await o.getToken()}` },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (res.status === 404) return fail("Agent Drive is not available on this FreePi server yet.");
+    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!res.ok) return fail(friendlyStatus(res.status, "user", typeof body?.message === "string" ? body.message : undefined));
+    const str = (k: string) => typeof body?.[k] === "string" && (body[k] as string).length > 0;
+    if (!str("api_url") || !str("api_key") || !str("account_id") || !str("drive_id")) return fail("FreePi sent an unexpected reply. Try again.");
+    return { ok: true, account: { api_url: body!.api_url as string, api_key: body!.api_key as string, account_id: body!.account_id as string, drive_id: body!.drive_id as string, plan: String(body!.plan ?? "free"), created: body!.created === true } };
+  } catch (e) {
+    return fail(friendlyThrown(e));
+  }
+}
+
+const clientFor = (s: Pick<DriveState, "api_url" | "api_key" | "drive_key">, o: AgentDriveOptions) =>
+  new AgentDriveClient({ apiUrl: s.api_url, apiKey: s.api_key, driveKey: s.drive_key, ...(o.fetchImpl ? { fetch: o.fetchImpl } : {}) });
+
+export type Drive = { ok: true; state: DriveState; client: AgentDriveClient; created: boolean };
+
+/** The local drive, provisioning it on first use. Never generates a key over a drive that already has files. */
+export async function openDrive(o: AgentDriveOptions): Promise<Drive | Fail> {
+  const path = agentDriveStatePath(o.agentDir);
+  const user = await currentUser(o);
+  if (!user) return fail("Sign in with GitHub (/login) to use Agent Drive.");
+  const existing = await readDriveState(path);
+  if (existing) {
+    if (existing.freepi_user_id !== user) return fail(OTHER_ACCOUNT_TEXT);
+    return { ok: true, state: existing, client: clientFor(existing, o), created: false };
+  }
+  const acc = await requestAccount(o);
+  if (!acc.ok) return acc;
+  const probe = new AgentDriveClient({ apiUrl: acc.account.api_url, apiKey: acc.account.api_key, ...(o.fetchImpl ? { fetch: o.fetchImpl } : {}) });
+  if ((await probe.list(acc.account.drive_id, undefined, 1)).items.length > 0) return fail(SECOND_MACHINE_TEXT);
+  const { plan: _plan, created: _created, ...rest } = acc.account;
+  const state: DriveState = { ...rest, drive_key: generateDriveKey(), created_at: new Date().toISOString(), freepi_user_id: user };
+  // 1. The key is durable here before anything is encrypted with it.
+  if ((await writeDriveState(path, state, true)) === "exists") {
+    // Another terminal provisioned first: use its key, never a second one.
+    const theirs = await readDriveState(path);
+    if (!theirs || theirs.freepi_user_id !== user) return fail("Agent Drive setup was interrupted. Try again.");
+    return { ok: true, state: theirs, client: clientFor(theirs, o), created: false };
+  }
+  // 2. Claim the drive: a create-only write fails if another computer claimed it in the meantime.
+  const client = clientFor(state, o);
+  try {
+    await client.put(state.drive_id, KEY_CHECK_PATH, new TextEncoder().encode(KEY_CHECK_TEXT), { mode: "create" });
+  } catch (e) {
+    if (e instanceof AgentDriveApiError && e.status === 409) {
+      // Lost the claim. This key encrypted nothing; keep it aside rather than delete it.
+      await rename(path, join(dirname(path), `.agent-drive.json.unclaimed-${randomUUID()}`)).catch(() => {});
+      return fail(SECOND_MACHINE_TEXT);
+    }
+    throw e; // the local key stays; the next call works without the claim marker
+  }
+  return { ok: true, state, client, created: true };
+}
+
+/** Runs `fn` against the drive. A rejected Agent Drive key (401) is replaced once with a fresh one from FreePi. */
+export async function withDrive<T>(o: AgentDriveOptions, fn: (d: Drive) => Promise<T>): Promise<{ ok: true; value: T; drive: Drive } | Fail> {
+  const d = await openDrive(o);
+  if (!d.ok) return d;
+  try {
+    return { ok: true, value: await fn(d), drive: d };
+  } catch (e) {
+    if (!(e instanceof AgentDriveApiError && e.status === 401)) throw e;
+    const acc = await requestAccount(o);
+    if (!acc.ok) return acc;
+    if (acc.account.drive_id !== d.state.drive_id) return fail("This computer's Agent Drive key belongs to a different drive than your FreePi account's. Nothing was changed.");
+    const state = await updateDriveState(agentDriveStatePath(o.agentDir), d.state.drive_key, { api_url: acc.account.api_url, api_key: acc.account.api_key });
+    const fresh: Drive = { ...d, state, client: clientFor(state, o) };
+    return { ok: true, value: await fn(fresh), drive: fresh };
+  }
+}
+
+/** A thrown error as one plain line, with every key of `state` removed. */
+export function driveErrorText(e: unknown, state?: Partial<DriveState>): string {
+  let text: string;
+  if (e instanceof DriveCryptoError) text = "Could not decrypt that file with this computer's Agent Drive key.";
+  else if (e instanceof AgentDriveApiError) text = `Agent Drive: ${e.message}${e.upgradeUrl ? ` (${e.upgradeUrl})` : ""}`;
+  else if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError" || /fetch failed|ECONNREFUSED|ENOTFOUND/i.test(e.message))) text = "Couldn't reach Agent Drive. Check your connection and try again.";
+  else text = e instanceof Error ? e.message : "Agent Drive failed.";
+  for (const secret of [state?.api_key, state?.drive_key]) if (secret) text = text.split(secret).join("[redacted]");
+  return text.replace(/adk_[A-Za-z0-9_-]+/g, "[redacted]");
+}
+
+// ---- paths ------------------------------------------------------------------------------------------------------
+
+const inside = (root: string, p: string) => {
+  const rel = relative(root, p);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+};
+const posix = (p: string) => p.split(sep).join("/");
+
+/** "/a/b" form; refuses "..", empty and control characters. */
+export function remotePath(p: string): string | null {
+  const clean = `/${p.trim().replace(/^\/+/, "")}`;
+  if (clean === "/" || /[\x00-\x1f]/.test(clean) || clean.split("/").some((s) => s === ".." || s === ".")) return null;
+  return clean;
+}
+
+export function isSecretName(path: string): boolean {
+  return SECRET_NAME.test(basename(path));
+}
+
+const fmtBytes = (n: number) =>
+  n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KB` : n < 1024 ** 3 ? `${(n / 1024 ** 2).toFixed(1)} MB` : `${(n / 1024 ** 3).toFixed(2)} GB`;
+
+// ---- tool actions -----------------------------------------------------------------------------------------------
+
+export type ActionResult = { ok: boolean; text: string; created?: boolean };
+
+export async function saveFile(o: AgentDriveOptions, cwd: string, p: { local_path: string; remote_path?: string; allow_secret?: boolean }): Promise<ActionResult> {
+  let root: string, real: string;
+  try {
+    root = await realpath(cwd);
+    real = await realpath(resolve(root, p.local_path));
+  } catch {
+    return { ok: false, text: `No file at ${p.local_path}. Nothing was saved.` };
+  }
+  const OUTSIDE = { ok: false, text: "agent_drive_save only saves files inside the project folder. Nothing was saved." };
+  if (!inside(root, real)) return OUTSIDE;
+  if ((isSecretName(real) || isSecretName(p.local_path)) && p.allow_secret !== true) {
+    return { ok: false, text: `${basename(real)} looks like a secret or credentials file, so it was not saved. Save it only if the user explicitly asked for this file (then pass allow_secret: true).` };
+  }
+  const remote = remotePath(p.remote_path ?? `${basename(root)}/${posix(relative(root, real))}`);
+  if (!remote) return { ok: false, text: "Invalid remote_path. Nothing was saved." };
+  // Read through one descriptor, then check the path still names that same file inside the project (no swap after the check).
+  let bytes: Uint8Array;
+  const handle = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch(() => null);
+  if (!handle) return { ok: false, text: `Could not read ${p.local_path}. Nothing was saved.` };
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) return { ok: false, text: `${p.local_path} is not a file. Nothing was saved.` };
+    if (st.size > MAX_FILE_BYTES) return { ok: false, text: `${p.local_path} is larger than ${fmtBytes(MAX_FILE_BYTES)}. Nothing was saved.` };
+    const now = await realpath(real).then((r) => stat(r).then((x) => ({ r, x }))).catch(() => null);
+    if (!now || !inside(root, now.r) || now.x.ino !== st.ino || now.x.dev !== st.dev) return OUTSIDE;
+    bytes = new Uint8Array(await handle.readFile());
+    if (bytes.byteLength > MAX_FILE_BYTES) return { ok: false, text: `${p.local_path} is larger than ${fmtBytes(MAX_FILE_BYTES)}. Nothing was saved.` };
+  } finally {
+    await handle.close();
+  }
+  let state: DriveState | undefined;
+  try {
+    const r = await withDrive(o, async (d) => {
+      state = d.state;
+      return d.client.put(d.state.drive_id, remote, bytes, { mode: "overwrite" });
+    });
+    if (!r.ok) return r;
+    return { ok: true, created: r.drive.created, text: `Saved ${posix(relative(root, real))} to Agent Drive at ${remote} (${fmtBytes(bytes.byteLength)}, encrypted).` };
+  } catch (e) {
+    return { ok: false, text: driveErrorText(e, state) };
+  }
+}
+
+export async function getFile(o: AgentDriveOptions, cwd: string, p: { remote_path: string; local_path: string; overwrite?: boolean }): Promise<ActionResult> {
+  const remote = remotePath(p.remote_path);
+  if (!remote) return { ok: false, text: "Invalid remote_path." };
+  const root = await realpath(cwd);
+  const target = resolve(root, p.local_path);
+  const OUTSIDE = { ok: false, text: "agent_drive_get only writes inside the project folder. Nothing was written." };
+  if (!inside(root, target) || target === root) return OUTSIDE;
+  if (basename(target) === "agent-drive.json") return { ok: false, text: "agent_drive_get never writes a file named agent-drive.json. Nothing was written." };
+  // The nearest existing folder must already resolve inside the project before anything is created.
+  let existingDir = dirname(target);
+  while (!(await lstat(existingDir).catch(() => null))) existingDir = dirname(existingDir);
+  if (!inside(root, await realpath(existingDir))) return OUTSIDE;
+  const existing = await lstat(target).catch(() => null);
+  if (existing && !existing.isFile()) return { ok: false, text: `${p.local_path} exists and is not a regular file. Nothing was written.` };
+  if (existing && p.overwrite !== true) return { ok: false, text: `${p.local_path} already exists. Pass overwrite: true to replace it. Nothing was written.` };
+  let state: DriveState | undefined;
+  try {
+    const r = await withDrive(o, async (d) => {
+      state = d.state;
+      return d.client.get(d.state.drive_id, remote, { maxPlaintextBytes: MAX_FILE_BYTES });
+    });
+    if (!r.ok) return r;
+    await mkdir(dirname(target), { recursive: true });
+    const dir = await realpath(dirname(target));
+    if (!inside(root, dir)) return OUTSIDE;
+    const final = join(dir, basename(target));
+    const tmp = join(dir, `.${basename(target)}.agent-drive-${randomUUID()}`);
+    try {
+      // Private while it holds plaintext; a replaced file keeps its own mode, a new one gets the usual 0644.
+      await writeFile(tmp, r.value.bytes, { flag: "wx", mode: 0o600 });
+      const prior = await lstat(final).catch(() => null);
+      if (prior && !prior.isFile()) return { ok: false, text: `${p.local_path} exists and is not a regular file. Nothing was written.` };
+      await chmod(tmp, prior ? prior.mode & 0o777 : 0o644);
+      if (p.overwrite === true) await rename(tmp, final);
+      else {
+        try {
+          await link(tmp, final); // fails if a file appeared meanwhile: never replaced without overwrite
+        } catch (e) {
+          if (errorCode(e) === "EEXIST") return { ok: false, text: `${p.local_path} already exists. Pass overwrite: true to replace it. Nothing was written.` };
+          throw e;
+        }
+      }
+    } finally {
+      await unlink(tmp).catch(() => {});
+    }
+    return { ok: true, created: r.drive.created, text: `Downloaded ${remote} from Agent Drive to ${posix(relative(root, target))} (${fmtBytes(r.value.bytes.byteLength)}).` };
+  } catch (e) {
+    if (e instanceof AgentDriveApiError && e.status === 404) return { ok: false, text: `No file at ${remote} in Agent Drive.` };
+    return { ok: false, text: driveErrorText(e, state) };
+  }
+}
+
+export async function listFiles(o: AgentDriveOptions, prefix?: string): Promise<ActionResult> {
+  const pre = prefix?.trim() ? remotePath(prefix) : undefined;
+  if (pre === null) return { ok: false, text: "Invalid prefix." };
+  let state: DriveState | undefined;
+  try {
+    const r = await withDrive(o, async (d) => {
+      state = d.state;
+      return d.client.list(d.state.drive_id, pre, 100);
+    });
+    if (!r.ok) return r;
+    const items = r.value.items.filter((f) => !hidden(f.path));
+    if (items.length === 0) return { ok: true, created: r.drive.created, text: pre ? `No files under ${pre} in Agent Drive.` : "Agent Drive is empty." };
+    const lines = items.map((f) => `${f.path}  ${fmtBytes(plaintextSize(f.ciphertextSize))}  ${f.createdAt}`);
+    if (r.value.nextCursor) lines.push("(more files; list a narrower prefix)");
+    return { ok: true, created: r.drive.created, text: lines.join("\n") };
+  } catch (e) {
+    return { ok: false, text: driveErrorText(e, state) };
+  }
+}
+
+// ---- tools ------------------------------------------------------------------------------------------------------
+
+const SAVE_PARAMS = Type.Object({
+  local_path: Type.String({ description: "The file to save, relative to the project folder." }),
+  remote_path: Type.Optional(Type.String({ description: "Where to keep it in Agent Drive. Defaults to /<project folder name>/<local_path>. Saving to the same path again keeps the old version." })),
+  allow_secret: Type.Optional(Type.Boolean({ description: "Only when the user explicitly asked to save this secret or credentials file." })),
+});
+const GET_PARAMS = Type.Object({
+  remote_path: Type.String({ description: "The file's path in Agent Drive (see agent_drive_list)." }),
+  local_path: Type.String({ description: "Where to write it, relative to the project folder." }),
+  overwrite: Type.Optional(Type.Boolean({ description: "Replace an existing local file. Default false." })),
+});
+const LIST_PARAMS = Type.Object({
+  prefix: Type.Optional(Type.String({ description: "Only paths under this folder, e.g. /my-project/" })),
+});
+
+export function createAgentDriveToolExtension(o: AgentDriveOptions & { cwd?: () => string }): InlineExtension {
+  const cwd = o.cwd ?? process.cwd;
+  const finish = (r: ActionResult, ctx: { ui?: { notify(m: string, t?: "info" | "warning" | "error"): void } } | undefined) => {
+    if (r.created) ctx?.ui?.notify(AGENT_DRIVE_TIP, "info");
+    const text = r.created ? `${r.text}\n\n${AGENT_DRIVE_TIP}` : r.text;
+    return { content: [{ type: "text" as const, text }], details: { ok: r.ok } };
+  };
+  return {
+    name: "free-pi-agent-drive-tool",
+    factory(pi: ExtensionAPI) {
+      pi.registerTool({
+        name: AGENT_DRIVE_SAVE_TOOL,
+        label: "Save to Agent Drive",
+        description: "Save a file to the user's free, encrypted Agent Drive so it is kept across sessions and machines.",
+        promptSnippet: "Save a file to the user's free encrypted Agent Drive (kept across sessions and machines)",
+        promptGuidelines: AGENT_DRIVE_GUIDELINES,
+        parameters: SAVE_PARAMS,
+        async execute(_id, params, _signal, _onUpdate, ctx) {
+          return finish(await saveFile(o, ctx?.cwd ?? cwd(), params), ctx);
+        },
+      });
+      pi.registerTool({
+        name: AGENT_DRIVE_GET_TOOL,
+        label: "Get from Agent Drive",
+        description: "Download a file from the user's Agent Drive into the project folder (decrypted). Does not replace an existing file unless overwrite is true.",
+        promptSnippet: "Download a file from the user's Agent Drive into the project",
+        parameters: GET_PARAMS,
+        async execute(_id, params, _signal, _onUpdate, ctx) {
+          return finish(await getFile(o, ctx?.cwd ?? cwd(), params), ctx);
+        },
+      });
+      pi.registerTool({
+        name: AGENT_DRIVE_LIST_TOOL,
+        label: "List Agent Drive",
+        description: "List files in the user's Agent Drive: path, size and when it was saved.",
+        promptSnippet: "List the user's Agent Drive files (earlier notes, handoffs, saved work)",
+        parameters: LIST_PARAMS,
+        async execute(_id, params, _signal, _onUpdate, ctx) {
+          return finish(await listFiles(o, params.prefix), ctx);
+        },
+      });
+    },
+  };
+}
+
+// ---- /drive -----------------------------------------------------------------------------------------------------
+
+export const DRIVE_HELP = [
+  "Agent Drive — your free encrypted file storage, included with FreePi.",
+  "  /drive                  status: plan, storage, drive id, key file, backup",
+  "  /drive ls [prefix]      list files",
+  "  /drive backup <file>    write a recovery file (keep it somewhere safe, off this computer)",
+  "  /drive import <file>    use a recovery file on this computer",
+  "  /drive help             this help",
+  "The drive key lives only on this computer. Without a backup, losing this computer loses access to your files.",
+].join("\n");
+
+const expandHome = (p: string, home: string) => resolve(p === "~" ? home : p.startsWith("~/") ? join(home, p.slice(2)) : p);
+
+/** The adcred1 credentials bundle Agent Drive's own CLI reads (AGENT_DRIVE_CREDENTIALS / `credentials import`). */
+export function encodeRecoveryBundle(s: DriveState): string {
+  const bundle = { v: 1, apiUrl: s.api_url, apiKey: s.api_key, driveKeys: { [s.drive_id]: s.drive_key }, driveKeyOrigins: { [s.drive_id]: new URL(s.api_url).origin } };
+  return BUNDLE_PREFIX + Buffer.from(JSON.stringify(bundle)).toString("base64url");
+}
+
+/** Drive id -> key from an adcred1 bundle or an Agent Drive console recovery file. Errors never repeat the content. */
+export function decodeRecovery(text: string): Record<string, string> | null {
+  const t = text.trim().replace(/^AGENT_DRIVE_CREDENTIALS=/, "");
+  let keys: Record<string, unknown> | undefined;
+  try {
+    if (t.startsWith(BUNDLE_PREFIX)) {
+      const b = JSON.parse(Buffer.from(t.slice(BUNDLE_PREFIX.length), "base64url").toString("utf8")) as { v?: unknown; driveKeys?: Record<string, unknown> };
+      if (b?.v === 1 && b.driveKeys && typeof b.driveKeys === "object") keys = b.driveKeys;
+    } else {
+      const f = JSON.parse(t) as { format?: unknown; driveId?: unknown; key?: unknown };
+      if (f?.format === "agent-drive-key-v1" && typeof f.driveId === "string") keys = { [f.driveId]: f.key };
+    }
+  } catch {
+    return null;
+  }
+  if (!keys) return null;
+  const out: Record<string, string> = {};
+  for (const [id, key] of Object.entries(keys)) {
+    if (!UUID.test(id) || typeof key !== "string") return null;
+    try {
+      decodeDriveKey(key);
+    } catch {
+      return null;
+    }
+    out[id] = key;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+type Notice = { text: string; type: "info" | "warning" | "error" };
+
+async function driveStatus(o: AgentDriveOptions): Promise<Notice> {
+  const d = await openDrive(o);
+  if (!d.ok) return { text: d.text, type: "error" };
+  let plan = "free";
+  let storage = "unavailable right now";
+  try {
+    const u = await withDrive(o, (dd) => dd.client.usage(dd.state.drive_id));
+    if (u.ok) {
+      plan = u.value.plan || plan;
+      const used = u.value.drives.find((x) => x.id === d.state.drive_id)?.storageBytes ?? u.value.storageBytes;
+      const limit = Number(u.value.limits?.storageBytes);
+      storage = `${fmtBytes(used)}${Number.isFinite(limit) && limit > 0 ? ` of ${fmtBytes(limit)}` : ""} used`;
+    }
+  } catch {
+    // Status still shows what this computer knows.
+  }
+  const lines = [
+    ...(d.created ? [AGENT_DRIVE_TIP, ""] : []),
+    `Agent Drive (${plan} plan)`,
+    `Storage: ${storage}`,
+    `Drive: ${d.state.drive_id}`,
+    `Key file: ${agentDriveStatePath(o.agentDir)} (the key exists only on this computer)`,
+    d.state.backed_up_at
+      ? `Backup: made ${d.state.backed_up_at.slice(0, 10)}`
+      : "Backup: not made yet. Run /drive backup ~/agent-drive-recovery.txt",
+  ];
+  return { text: lines.join("\n"), type: "info" };
+}
+
+async function driveBackup(o: AgentDriveOptions, arg: string, home: string): Promise<Notice> {
+  if (!arg) return { text: "Usage: /drive backup <file>, for example /drive backup ~/agent-drive-recovery.txt", type: "error" };
+  const d = await openDrive(o);
+  if (!d.ok) return { text: d.text, type: "error" };
+  const target = expandHome(arg, home);
+  try {
+    await writeFile(target, `${encodeRecoveryBundle(d.state)}\n`, { flag: "wx", mode: 0o600 });
+  } catch (e) {
+    if (errorCode(e) === "EEXIST") return { text: `${target} already exists. Choose a new file name; nothing was overwritten.`, type: "error" };
+    if (errorCode(e) === "ENOENT") return { text: `The folder for ${target} does not exist.`, type: "error" };
+    return { text: `Could not write ${target}.`, type: "error" };
+  }
+  await updateDriveState(agentDriveStatePath(o.agentDir), d.state.drive_key, { backed_up_at: new Date().toISOString() });
+  return {
+    text: [
+      ...(d.created ? [AGENT_DRIVE_TIP, ""] : []),
+      `Recovery file written to ${target} (only you can read it).`,
+      "Keep a copy somewhere safe off this computer (a password manager is best). Anyone with this file can read your Agent Drive.",
+      "On another computer run /drive import <file>. The real Agent Drive CLI also reads it: AGENT_DRIVE_CREDENTIALS=\"$(cat <file>)\" agent-drive ls",
+    ].join("\n"),
+    type: "info",
+  };
+}
+
+async function driveImport(o: AgentDriveOptions, arg: string, home: string): Promise<Notice> {
+  if (!arg) return { text: "Usage: /drive import <recovery-file>", type: "error" };
+  // Never echo pasted credentials back into the terminal.
+  if (/adcred1\.|AGENT_DRIVE_CREDENTIALS|"key"\s*:/.test(arg)) return { text: "Give the path of the recovery file, not its contents: /drive import <recovery-file>", type: "error" };
+  const user = await currentUser(o);
+  if (!user) return { text: "Sign in with GitHub (/login) to use Agent Drive.", type: "error" };
+  const source = expandHome(arg, home);
+  let raw: string | null;
+  try {
+    raw = await readPrivate(source, RECOVERY_MAX_BYTES);
+  } catch {
+    raw = null;
+  }
+  if (raw === null) return { text: `Could not read ${source}.`, type: "error" };
+  const keys = decodeRecovery(raw);
+  if (!keys) return { text: `${source} is not an Agent Drive recovery file.`, type: "error" };
+  const acc = await requestAccount(o);
+  if (!acc.ok) return { text: acc.text, type: "error" };
+  const key = keys[acc.account.drive_id];
+  if (!key) return { text: "That recovery file is for a different Agent Drive than your FreePi account's. Nothing was changed.", type: "error" };
+  const path = agentDriveStatePath(o.agentDir);
+  let local: DriveState | null;
+  try {
+    local = await readDriveState(path);
+  } catch (e) {
+    return { text: driveErrorText(e), type: "error" };
+  }
+  if (local?.drive_key === key) return { text: "This computer already has this Agent Drive key. Nothing to do.", type: "info" };
+  if (local) return { text: `This computer already has a different Agent Drive key in ${path}. Nothing was changed. If you are sure that key is not needed, back it up with /drive backup first, move that file away, and import again.`, type: "error" };
+  // Check the key against the drive's key-check file, when the drive has one.
+  const { plan: _p, created: _c, ...rest } = acc.account;
+  try {
+    await clientFor({ ...rest, drive_key: key }, o).get(rest.drive_id, KEY_CHECK_PATH, { maxPlaintextBytes: 1024 });
+  } catch (e) {
+    if (e instanceof DriveCryptoError) return { text: "That recovery file's key does not open your Agent Drive. Nothing was changed.", type: "error" };
+    if (!(e instanceof AgentDriveApiError && e.status === 404)) return { text: driveErrorText(e, { api_key: rest.api_key, drive_key: key }), type: "error" };
+  }
+  const now = new Date().toISOString();
+  if ((await writeDriveState(path, { ...rest, drive_key: key, created_at: now, backed_up_at: now, freepi_user_id: user }, true)) === "exists") {
+    return { text: `Another free-pi on this computer set up Agent Drive at the same time. Run /drive to check it; nothing was changed.`, type: "error" };
+  }
+  return { text: `Agent Drive is set up on this computer. Key saved to ${path}.`, type: "info" };
+}
+
+/** /drive [ls [prefix] | backup <file> | import <file> | help]. Never throws; never shows a key. */
+export async function driveCommand(o: AgentDriveOptions, args: string, home = homedir()): Promise<Notice> {
+  const [sub = "", ...rest] = args.trim().split(/\s+/).filter(Boolean);
+  const arg = rest.join(" ");
+  try {
+    switch (sub.toLowerCase()) {
+      case "":
+      case "status":
+        return await driveStatus(o);
+      case "ls":
+      case "list": {
+        const r = await listFiles(o, arg || undefined);
+        return { text: r.created ? `${AGENT_DRIVE_TIP}\n\n${r.text}` : r.text, type: r.ok ? "info" : "error" };
+      }
+      case "backup":
+        return await driveBackup(o, arg, home);
+      case "import":
+        return await driveImport(o, arg, home);
+      case "help":
+        return { text: DRIVE_HELP, type: "info" };
+      default:
+        return { text: `Unknown /drive command "${sub}".\n${DRIVE_HELP}`, type: "error" };
+    }
+  } catch (e) {
+    return { text: driveErrorText(e), type: "error" };
+  }
+}

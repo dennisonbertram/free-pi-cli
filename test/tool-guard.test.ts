@@ -84,7 +84,7 @@ describe("createToolGuardExtension", () => {
     // tool under an unlisted name).
     expect(result).toEqual({
       block: true,
-      reason: "tool not permitted in the free-pi distro",
+      reason: "tool not permitted in the Freepi distro",
     });
 
     // Reporting is fire-and-forget (void), so give the microtask queue a turn.

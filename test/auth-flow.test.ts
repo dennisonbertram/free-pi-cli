@@ -166,7 +166,7 @@ describe("startDeviceFlow", () => {
   test("HTTP 500 -> throws with the status after exactly ONE request (retry is network-only; HTTP responses are returned as-is)", async () => {
     const stub = startScriptedStub([{ status: 500 }]);
     try {
-      await expect(startDeviceFlow(stub.url)).rejects.toThrow("free-pi is having trouble right now (HTTP 500). Try again in a minute.");
+      await expect(startDeviceFlow(stub.url)).rejects.toThrow("Freepi is having trouble right now (HTTP 500). Try again in a minute.");
       // The whole point of postJsonRetry's contract: a server that ANSWERED
       // must not be hammered three more times just because it answered 5xx.
       expect(stub.requests.length).toBe(1);
@@ -201,7 +201,7 @@ describe("submitConsent", () => {
     const stub = startScriptedStub([{ status: 500 }]);
     try {
       await expect(submitConsent(stub.url, "sess-1", "1")).rejects.toThrow(
-        "free-pi is having trouble right now (HTTP 500). Try again in a minute.",
+        "Freepi is having trouble right now (HTTP 500). Try again in a minute.",
       );
       expect(stub.requests.length).toBe(1);
     } finally {
@@ -278,7 +278,7 @@ describe("pollForToken — response branches", () => {
     const stub = startScriptedStub([{ status: 403, raw: "<html>forbidden</html>" }]);
     try {
       await expect(pollForToken(stub.url, "sess-1", 0, async () => {})).rejects.toThrow(
-        "free-pi could not complete sign-in (HTTP 403). Try again in a minute.",
+        "Freepi could not complete sign-in (HTTP 403). Try again in a minute.",
       );
     } finally {
       stub.stop();
@@ -289,7 +289,7 @@ describe("pollForToken — response branches", () => {
     const stub = startScriptedStub([{ status: 403, body: { code: "banned" } }]);
     try {
       await expect(pollForToken(stub.url, "sess-1", 0, async () => {})).rejects.toThrow(
-        "free-pi could not complete sign-in (HTTP 403). Try again in a minute.",
+        "Freepi could not complete sign-in (HTTP 403). Try again in a minute.",
       );
     } finally {
       stub.stop();
@@ -300,7 +300,7 @@ describe("pollForToken — response branches", () => {
     const stub = startScriptedStub([{ status: 500 }]);
     try {
       await expect(pollForToken(stub.url, "sess-1", 0, async () => {})).rejects.toThrow(
-        "free-pi is having trouble right now (HTTP 500). Try again in a minute.",
+        "Freepi is having trouble right now (HTTP 500). Try again in a minute.",
       );
     } finally {
       stub.stop();
@@ -359,7 +359,7 @@ describe("pollForToken — network failure pacing and counter reset", () => {
         pollForToken(flaky.url, "sess-1", 0, async (ms) => {
           slept.push(ms);
         }),
-      ).rejects.toThrow(/Can't reach free-pi/);
+      ).rejects.toThrow(/Can't reach Freepi/);
       expect(slept).toEqual([5_000, 5_000, 5_000, 5_000, 5_000]);
     } finally {
       flaky.stop();
@@ -374,7 +374,7 @@ describe("pollForToken — network failure pacing and counter reset", () => {
         pollForToken(flaky.url, "sess-1", 7, async (ms) => {
           slept.push(ms);
         }),
-      ).rejects.toThrow(/Can't reach free-pi/);
+      ).rejects.toThrow(/Can't reach Freepi/);
       expect(slept).toEqual([7_000, 7_000, 7_000, 7_000, 7_000]);
     } finally {
       flaky.stop();
@@ -453,7 +453,7 @@ describe("checkToken", () => {
 // The server refuses sanctioned countries on every route with its
 // standard envelope. The CLI must show that text, not "HTTP 403".
 describe("server refusal text (region_unavailable and other 4xx envelopes)", () => {
-  const MESSAGE = "free-pi is not available in your region.";
+  const MESSAGE = "Freepi is not available in your region.";
   const envelope = (code: string, message: string) => ({ code, message, error: { message, code, type: "free_pi_error" } });
   const region = { status: 403, body: envelope("region_unavailable", MESSAGE) };
 
@@ -522,7 +522,7 @@ describe("server refusal text (region_unavailable and other 4xx envelopes)", () 
     const boom = startScriptedStub([{ status: 500, body: envelope("upstream_error", "boom") }]);
     try {
       await expect(pollForToken(consent.url, "s", 0, async () => {})).rejects.toThrow(/consent_required/);
-      await expect(startDeviceFlow(boom.url)).rejects.toThrow("free-pi is having trouble right now (HTTP 500). Try again in a minute.");
+      await expect(startDeviceFlow(boom.url)).rejects.toThrow("Freepi is having trouble right now (HTTP 500). Try again in a minute.");
     } finally {
       consent.stop();
       boom.stop();
@@ -584,7 +584,7 @@ describe("timezone and locale report", () => {
 
 describe("plain-language sign-in failures", () => {
   const RATE = "Too many sign-in attempts from your network. Wait a minute and try again.";
-  const UNEXPECTED = "free-pi sent an unexpected reply. If you're on public wifi, sign in to the network first, then try again.";
+  const UNEXPECTED = "Freepi sent an unexpected reply. If you're on public wifi, sign in to the network first, then try again.";
 
   test("guest start 429 -> the rate-limit sentence, not the server's developer text", async () => {
     const stub = startScriptedStub([{ status: 429, body: { code: "rate_limited", message: "too many guest-start requests" } }]);
@@ -608,7 +608,7 @@ describe("plain-language sign-in failures", () => {
     const down = startScriptedStub([{ status: 500 }]);
     const bad = startScriptedStub([{ status: 400, body: { message: "bad consent version" } }]);
     try {
-      await expect(startGuestSession(down.url, "4")).rejects.toThrow("free-pi is having trouble right now (HTTP 500). Try again in a minute.");
+      await expect(startGuestSession(down.url, "4")).rejects.toThrow("Freepi is having trouble right now (HTTP 500). Try again in a minute.");
       await expect(startGuestSession(bad.url, "4")).rejects.toThrow("bad consent version");
     } finally {
       down.stop();
@@ -676,7 +676,7 @@ describe("pollForToken — transient HTTP statuses share the network-failure tol
       const stub = startScriptedStub([{ status: 503 }]);
       try {
         await expect(pollForToken(stub.url, "sess-1", 0, async () => {})).rejects.toThrow(
-          "free-pi is having trouble right now (HTTP 503). Try again in a minute.",
+          "Freepi is having trouble right now (HTTP 503). Try again in a minute.",
         );
         expect(stub.requests).toHaveLength(6);
       } finally {
@@ -822,7 +822,7 @@ describe("startGuestSession — /auth/guest is not idempotent", () => {
           })) as unknown as typeof fetch,
       );
       try {
-        await expect(startGuestSession("http://unit.test", "4")).rejects.toThrow("Can't reach free-pi");
+        await expect(startGuestSession("http://unit.test", "4")).rejects.toThrow("Can't reach Freepi");
         expect(calls).toBe(1);
       } finally {
         timeoutSpy.mockRestore();

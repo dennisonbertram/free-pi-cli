@@ -273,7 +273,7 @@ describe("subagent tool: failed child shows friendly error", () => {
     const session = await parentSession(stub.baseUrl, PARTICLE, "sess-401");
     await session.prompt("delegate");
     const second = parentOf(stub.seen)[1]!.raw;
-    expect(second).toContain("Your free-pi sign-in has expired");
+    expect(second).toContain("Your Freepi sign-in has expired");
     expect(second).not.toContain("invalid or expired token");
     expect(subagentToolResult(session)?.isError).toBe(true);
   }, 20_000);

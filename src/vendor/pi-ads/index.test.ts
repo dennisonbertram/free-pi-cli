@@ -656,7 +656,7 @@ describe("BYO UX: say why an ad came back on a turn on the user's key (P13)", ()
     t.setModel("openrouter");
     await t.userMessage();
     await t.toolCall("web_search");
-    expect(t.notes).toEqual(["Ads are on for this turn: it used free-pi web search."]);
+    expect(t.notes).toEqual(["Ads are on for this turn: it used Freepi web search."]);
     await t.agentEnd();
     await t.userMessage();
     await t.toolCall("subagent");
@@ -670,7 +670,7 @@ describe("BYO UX: say why an ad came back on a turn on the user's key (P13)", ()
     await t.userMessage();
     t.completionHeaders(true);
     await t.flush();
-    expect(t.notes).toEqual(["Ads are on for this turn: it used a free-pi model."]);
+    expect(t.notes).toEqual(["Ads are on for this turn: it used a Freepi model."]);
     t.shutdown();
   });
 });

@@ -7,11 +7,11 @@ import { IMPORT_DESCRIPTION } from "./import-handoff";
 import { CLI_VERSION } from "./version";
 
 export const BUG_USAGE = "Usage: /bug <what went wrong>";
-export const BUG_DESCRIPTION = "Report a bug to free-pi";
+export const BUG_DESCRIPTION = "Report a bug to Freepi";
 export const LOGIN_DESCRIPTION = "Sign in on freepi.ai (GitHub recommended for the larger daily allowance).";
 
 export const FEEDBACK_USAGE = "Usage: /feedback <what you think>";
-export const FEEDBACK_DESCRIPTION = "Send feedback to the free-pi team";
+export const FEEDBACK_DESCRIPTION = "Send feedback to the Freepi team";
 /** /feedback reuses POST /bug-reports; this prefix marks the report as feedback. */
 export const FEEDBACK_PREFIX = "[feedback] ";
 /** The server accepts 4000 characters in total, prefix included. */
@@ -83,7 +83,7 @@ export async function sendBugReport(opts: SendBugOptions, body: BugReportRequest
     if (!parsed.success) return { ok: false, message: mapBugFailure(res.status, kind) };
     return { ok: true, id: parsed.data.id };
   } catch {
-    return { ok: false, message: `Couldn't reach free-pi to send ${kind === "feedback" ? "feedback" : "the bug report"} — check your connection.` };
+    return { ok: false, message: `Couldn't reach Freepi to send ${kind === "feedback" ? "feedback" : "the bug report"} — check your connection.` };
   }
 }
 

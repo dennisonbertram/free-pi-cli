@@ -30,6 +30,7 @@ export const SVG_GUIDELINES = [
   "Use image_to_svg to vectorize an existing PNG, JPEG, or WebP image inside the project folder into a clean, editable SVG.",
   "Pick style='precise' (default) for logos, icons, UI mockups, charts, and diagrams; pick style='creative' for photos or artistic illustrations.",
   "The tool saves the SVG to svgs/<name>-<hex>.svg and returns the path; read or reference that file directly instead of regenerating.",
+  "Cold starts on the GPU worker can take 1-2 minutes on the first call; if it times out, retry once after warmup.",
 ];
 
 const ERROR_TEXT: Record<string, string> = {

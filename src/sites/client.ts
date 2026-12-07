@@ -13,7 +13,7 @@ export interface SitesClientOptions {
   timeoutMs?: number;
 }
 
-export const SITES_DISABLED_TEXT = "FreePi Sites is not enabled on this server yet.";
+export const SITES_DISABLED_TEXT = "Freepi Sites is not enabled on this server yet.";
 
 const PROBE_TTL_MS = 60_000;
 const probeCache = new Map<string, { at: number; config: { limits: SitesLimits } | null }>();

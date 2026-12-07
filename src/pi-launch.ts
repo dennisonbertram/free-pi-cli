@@ -27,9 +27,11 @@ import { CHOICE_RULES, ASK_USER_TOOL_NAME, choiceEnabled, createChoiceToolExtens
 import { getConfigPath } from "./paths";
 import { createVisionToolExtension, VISION_TOOL_NAME } from "./vision-tool";
 import { createSvgToolExtension, SVG_TOOL_NAME } from "./svg-tool";
+import { createTweetToolExtension, TWEET_TOOL_NAME } from "./tweet-tool";
 import { createVideoToolExtension, fetchVideoCatalog, RESUME_VIDEO_TOOL_NAME, VIDEO_TOOL_NAME } from "./video-tool";
 import { createWebToolsExtension, DOCS_LOOKUP_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from "./web-tools";
 import { createBuyToolExtension, BUY_TOOL_NAME } from "./buy-tool";
+import { AGENT_DRIVE_TOOL_NAMES, createAgentDriveToolExtension } from "./agent-drive-tool";
 import { createDocsSectionExtension, createDocsToolExtension, DOCS_TOOL_NAME } from "./docs-tool";
 import { createTodoToolExtension, TODO_TOOL_NAME } from "./todo-tool";
 import { createToolAliasesExtension } from "./tool-aliases";
@@ -223,9 +225,11 @@ export const ALLOWED_TOOL_NAMES: readonly string[] = [
   DOCS_LOOKUP_TOOL_NAME,
   IMAGE_TOOL_NAME,
   VISION_TOOL_NAME,
+  SVG_TOOL_NAME,
   ARTIFACT_TOOL_NAME,
   CREATE_WEBSITE_TOOL_NAME,
   MANAGE_WEBSITES_TOOL_NAME,
+  ...AGENT_DRIVE_TOOL_NAMES,
   TODO_TOOL_NAME,
   FUSION_PLAN_TOOL,
   SUBAGENT_TOOL,
@@ -240,6 +244,7 @@ export const FREE_PI_SERVER_TOOLS: readonly string[] = [
   DOCS_LOOKUP_TOOL_NAME,
   IMAGE_TOOL_NAME,
   VISION_TOOL_NAME,
+  SVG_TOOL_NAME,
   // create_artifact is local-only since 2026-11-24, but stays: by owner rule (2026-11-17) our tools mean ads on a BYO turn.
   ARTIFACT_TOOL_NAME,
   CREATE_WEBSITE_TOOL_NAME,
@@ -249,12 +254,14 @@ export const FREE_PI_SERVER_TOOLS: readonly string[] = [
   SEND_MESSAGE_TOOL,
   SUBMIT_PLAN_TOOL,
   // These call free-pi's own API too.
+  ...AGENT_DRIVE_TOOL_NAMES,
   USAGE_TOOL_NAME,
   BUY_TOOL_NAME,
   STACK_TOOL_NAME,
   ASK_USER_TOOL_NAME,
   VIDEO_TOOL_NAME,
   RESUME_VIDEO_TOOL_NAME,
+  TWEET_TOOL_NAME,
 ];
 
 /**
@@ -484,6 +491,14 @@ export function buildRuntimeOptions(
     getToken: () => auth.getJwt(),
   });
 
+  // agent_drive_save/_get/_list: the user's free encrypted Agent Drive. The account is made on first use through
+  // POST /me/agent-drive; the drive key is generated and kept on this computer only.
+  const agentDriveToolExtension: InlineExtension = createAgentDriveToolExtension({
+    baseUrl: opts.baseUrl,
+    getToken: () => auth.getJwt(),
+    agentDir: opts.agentDir,
+  });
+
   // look_at_image: sends one project image to a server-side vision model; the answer comes back as text.
   const visionToolExtension: InlineExtension = createVisionToolExtension({
     baseUrl: opts.baseUrl,
@@ -492,6 +507,12 @@ export function buildRuntimeOptions(
 
   // image_to_svg: deferred tool (behind tool_search) that vectorizes a project image via POST /tools/svg.
   const svgToolExtension: InlineExtension = createSvgToolExtension({
+    baseUrl: opts.baseUrl,
+    getToken: () => auth.getJwt(),
+  });
+
+  // draft_tweet: deferred tool (behind tool_search) that drafts & ranks human-voice tweets via POST /tools/tweet.
+  const tweetToolExtension: InlineExtension = createTweetToolExtension({
     baseUrl: opts.baseUrl,
     getToken: () => auth.getJwt(),
   });
@@ -534,7 +555,7 @@ export function buildRuntimeOptions(
   const choiceOn = choiceEnabled({ env: process.env, arm: opts.choiceArm, configPath: opts.choiceConfigPath ?? getConfigPath() });
   const allowedTools: readonly string[] = [
     ...ALLOWED_TOOL_NAMES,
-    SVG_TOOL_NAME,
+    TWEET_TOOL_NAME,
     ...(choiceOn ? [ASK_USER_TOOL_NAME] : []),
     ...(videoToolExtension ? [VIDEO_TOOL_NAME, RESUME_VIDEO_TOOL_NAME] : []),
   ];
@@ -688,8 +709,10 @@ export function buildRuntimeOptions(
     imageToolExtension,
     artifactToolExtension,
     sitesToolExtension,
+    agentDriveToolExtension,
     visionToolExtension,
     svgToolExtension,
+    tweetToolExtension,
     stackToolExtension,
     ...(choiceExtension ? [choiceExtension] : []),
     ...(videoToolExtension ? [videoToolExtension] : []),

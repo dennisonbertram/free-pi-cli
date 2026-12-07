@@ -68,10 +68,10 @@ describe("createDocsToolExtension", () => {
     const tool = registerAndGetTool();
     expect(tool.name).toBe(DOCS_TOOL_NAME);
     expect(tool.name).toBe("free_pi_docs");
-    expect(tool.label).toBe("About free-pi");
-    expect(tool.description).toBe("Returns the built-in free-pi guide. Read-only, takes no arguments, makes no network calls.");
+    expect(tool.label).toBe("About Freepi");
+    expect(tool.description).toBe("Returns the built-in Freepi guide. Read-only, takes no arguments, makes no network calls.");
     expect(tool.promptSnippet).toBe(
-      "Explain free-pi itself: what it is, how the free allowance and ads work, credits, and the free-pi slash commands",
+      "Explain Freepi itself: what it is, how the free allowance and ads work, credits, and the Freepi slash commands",
     );
     // R9: no argument exists that could mutate anything.
     expect(tool.parameters).toEqual({ type: "object", properties: {} });
@@ -150,8 +150,8 @@ describe("createDocsSectionExtension", () => {
 describe("FREE_PI_DOCS content (R7, R9)", () => {
   test("contains the six headings", () => {
     for (const heading of [
-      "# free-pi",
-      "## What free-pi is",
+      "# Freepi",
+      "## What Freepi is",
       "## Ads and your data",
       "## The free allowance",
       "## Credits",

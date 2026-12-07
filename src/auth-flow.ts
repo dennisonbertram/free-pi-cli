@@ -32,10 +32,10 @@ async function postJson(baseUrl: string, path: string, body: unknown, extraHeade
   });
 }
 
-const NETWORK_TEXT = "Can't reach free-pi. Check your internet connection and try again.";
+const NETWORK_TEXT = "Can't reach Freepi. Check your internet connection and try again.";
 const RATE_LIMIT_TEXT = "Too many sign-in attempts from your network. Wait a minute and try again.";
 const UNEXPECTED_REPLY_TEXT =
-  "free-pi sent an unexpected reply. If you're on public wifi, sign in to the network first, then try again.";
+  "Freepi sent an unexpected reply. If you're on public wifi, sign in to the network first, then try again.";
 
 /** Parses a 200 body with `schema`; HTML from a captive portal or a wrong shape becomes a plain sentence. */
 async function parseReply<T>(res: Response, schema: { parse(v: unknown): T }): Promise<T> {
@@ -88,7 +88,7 @@ function requestNeverProcessed(err: unknown): boolean {
 /** Tells the server this CLI understands sign-in experiment arms. Older CLIs do not send it and are never enrolled. */
 export const SIGNIN_EXP_HEADER = "x-freepi-signin-exp";
 
-const REGION_UNAVAILABLE_LINE = "free-pi is not available in your region.";
+const REGION_UNAVAILABLE_LINE = "Freepi is not available in your region.";
 
 interface RefusalBody {
   code?: unknown;
@@ -116,8 +116,8 @@ function failureText(status: number, body: RefusalBody | undefined): string {
   if (status === 429 || (body?.code === "rate_limited" && status < 500)) return RATE_LIMIT_TEXT;
   const refusal = refusalMessage(status, body);
   if (refusal) return refusal;
-  if (status >= 500) return `free-pi is having trouble right now (HTTP ${status}). Try again in a minute.`;
-  return `free-pi could not complete sign-in (HTTP ${status}). Try again in a minute.`;
+  if (status >= 500) return `Freepi is having trouble right now (HTTP ${status}). Try again in a minute.`;
+  return `Freepi could not complete sign-in (HTTP ${status}). Try again in a minute.`;
 }
 
 async function readRefusal(res: Response): Promise<RefusalBody | undefined> {
@@ -301,7 +301,7 @@ export class PollAbortedError extends Error {
  */
 export class LoginAlreadyUsedError extends Error {
   constructor() {
-    super("The browser sign-in completed, but the reply was lost on the way back. Run free-pi again to sign in.");
+    super("The browser sign-in completed, but the reply was lost on the way back. Run Freepi again to sign in.");
   }
 }
 

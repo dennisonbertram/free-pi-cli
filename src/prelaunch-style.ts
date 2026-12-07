@@ -9,7 +9,7 @@ const ACCENT = "96";
 const sgr = (code: string, s: string, on: boolean) => (on ? `\x1b[${code}m${s}\x1b[0m` : s);
 
 export function styleHeader(on = colorOn()): string {
-  return sgr(`1;${ACCENT}`, "›π free-pi", on);
+  return sgr(`1;${ACCENT}`, "›π Freepi", on);
 }
 
 /** "Accept? [y/N] " -> bold question, accent choices. Trailing space is kept. */

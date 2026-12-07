@@ -469,7 +469,7 @@ describe("refusals", () => {
     h = setup({ isGuest: () => true });
     await h.run();
     expect(h.ws.instances).toHaveLength(0);
-    expect(h.noted).toEqual(["Remote needs a free-pi account. Sign in with /login first."]);
+    expect(h.noted).toEqual(["Remote needs a Freepi account. Sign in with /login first."]);
     expect(h.state.attached).toBe(false);
   });
   test("a rejected handshake (404) shows one message, does not retry, and survives close() re-firing error", async () => {

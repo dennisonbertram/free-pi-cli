@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import pkg from "../package.json";
 import { CHANGELOG_HIGHLIGHTS, highlightsFor } from "../src/changelog";
 
@@ -12,6 +14,15 @@ describe("changelog", () => {
     const version = (pkg as { version: string }).version;
     expect((highlightsFor(version) ?? []).length).toBeGreaterThan(0);
     expect(CHANGELOG_HIGHLIGHTS[0]?.version).toBe(version);
+  });
+
+  test("CHANGELOG.md has a top entry matching package.json version with at least one bullet", () => {
+    const version = (pkg as { version: string }).version;
+    const md = readFileSync(join(import.meta.dir, "..", "CHANGELOG.md"), "utf8");
+    const sections = md.split(/^## \[/m).slice(1);
+    const top = sections[0] ?? "";
+    expect(top).toMatch(new RegExp(`^${version.replace(/\./g, "\\.")}\\] - \\d{4}-\\d{2}-\\d{2}\\b`));
+    expect(top).toMatch(/^- \S/m);
   });
 
   test("0.6.19 announces ads changing per message", () => {

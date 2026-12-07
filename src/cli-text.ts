@@ -3,7 +3,7 @@
 import { CLI_VERSION } from "./version";
 
 export const HELP_TEXT = `
-free-pi — free AI coding in your terminal; ads pay for the inference.
+Freepi — free AI coding in your terminal; ads pay for the inference.
 
 Usage:
   free-pi-cli                 start the coding agent (first run: a short guest trial, then sign in on freepi.ai)
@@ -12,10 +12,10 @@ Usage:
   free-pi-cli --new           start a new session
   free-pi-cli --import [claude|codex]
                               continue a Claude Code or Codex session from this folder
-                              (inside free-pi, /import does the same)
+                              (inside Freepi, /import does the same)
   free-pi-cli --device-login  sign in with a GitHub device code instead of the browser page
   free-pi-cli --redeem <code> redeem a credit code from an email, then start
-                              (inside free-pi, /redeem does the same)
+                              (inside Freepi, /redeem does the same)
   free-pi-cli --ref <code>    first-run referral code (from freepi.ai/?ref=)
   free-pi-cli --src <channel> first-run campaign attribution (from freepi.ai/?src=)
   free-pi-cli logout          sign out everywhere: revokes the sign-in server-side,

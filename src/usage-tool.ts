@@ -128,7 +128,7 @@ export function createUsageToolExtension(opts: CreateUsageToolOptions): InlineEx
         label: "My Usage",
         description:
           "Reports how much of the caller's free daily allowance is used (as a percentage), purchased credit, token counts, and account tier. Read-only, takes no arguments, makes no changes.",
-        promptSnippet: "Check your own free-pi usage and remaining daily allowance",
+        promptSnippet: "Check your own Freepi usage and remaining daily allowance",
         parameters: PARAMS,
         async execute() {
           const r = await fetchUsageText(opts);

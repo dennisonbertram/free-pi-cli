@@ -61,16 +61,16 @@ export interface CreateAdsExtensionOptions {
 /** Init function the cli calls with baseUrl + a token getter, decoupled from any credential-store detail. */
 /** What a free-pi tool is, in the words of the "ads are on" notice. */
 const TOOL_WORDS: Record<string, string> = {
-  web_search: "free-pi web search",
-  docs_lookup: "free-pi docs lookup",
-  look_at_image: "free-pi image reading",
-  generate_image: "free-pi image generation",
-  subagent: "a free-pi subagent",
-  send_message: "a free-pi subagent",
-  submit_plan: "a free-pi subagent",
-  fusion_plan: "free-pi Fusion",
+  web_search: "Freepi web search",
+  docs_lookup: "Freepi docs lookup",
+  look_at_image: "Freepi image reading",
+  generate_image: "Freepi image generation",
+  subagent: "a Freepi subagent",
+  send_message: "a Freepi subagent",
+  submit_plan: "a Freepi subagent",
+  fusion_plan: "Freepi Fusion",
 };
-const toolDescription = (name: string): string => TOOL_WORDS[name] ?? "a free-pi tool";
+const toolDescription = (name: string): string => TOOL_WORDS[name] ?? "a Freepi tool";
 
 export function createAdsExtension(opts: CreateAdsExtensionOptions): InlineExtension & { toolGate: InlineExtension } {
   const deps: AdsDeps = {
@@ -144,7 +144,7 @@ export function createAdsExtension(opts: CreateAdsExtensionOptions): InlineExten
       // sends any request to free-pi (a model switch, Fusion, a retry) becomes an ad run, and our turn id never goes elsewhere.
       pi.on("before_provider_headers", (event, ctx) => {
         if (!isFreePiRequest()) return;
-        escalate(ctx, "a free-pi model");
+        escalate(ctx, "a Freepi model");
         const id = currentTurnId();
         if (id) event.headers[TURN_HEADER] = id;
         const adToken = takeRenderedAdToken();

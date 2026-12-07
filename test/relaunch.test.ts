@@ -78,7 +78,7 @@ describe("relaunchViaNpx", () => {
     expect(h.calls[0]!.opts.shell).toBe(false);
     expect(h.calls[0]!.opts.env.FREEPI_AUTO_UPDATED).toBe("0.4.6");
     expect(h.calls[0]!.opts.env.HOME).toBe("/h"); // env otherwise preserved
-    expect(h.logs).toEqual(["Updating free-pi to 0.4.6…"]);
+    expect(h.logs).toEqual(["Updating Freepi to 0.4.6…"]);
   });
 
   test.each([[undefined], ["latest"], ["1.0.0; rm -rf ~"], [""], ["1.0.0-beta.1"], ["01.2.3"], ["1.02.3"], ["1.2.03"], ["1.2"], ["1.2.3+x"]])("latest=%p (missing or not semver) -> no relaunch, never the 'latest' tag", async (v) => {
@@ -419,7 +419,7 @@ describe("relaunchViaNpx with a real child process (posix)", () => {
     expect(r.npmKeys).toEqual([]);
     expect(r.path.split(delimiter)[0]).toBe(join(root, "prefix", "bin"));
     expect(r.path).not.toContain("node_modules");
-    expect(logs).toEqual(["Updating free-pi to 9.9.9…"]);
+    expect(logs).toEqual(["Updating Freepi to 9.9.9…"]);
   });
 
   posixTest("real child killed by SIGINT before it starts -> 130 and a SIGINT sent to the parent group does not kill the parent", async () => {

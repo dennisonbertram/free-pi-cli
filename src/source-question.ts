@@ -3,7 +3,7 @@ import { ASKED_SIGNUP_SRCS } from "@freepi/shared";
 import { getAttributionPath, saveAttribution } from "./attribution";
 import { submitSignupSrc } from "./auth-flow";
 
-export const SOURCE_TITLE = "How did you find free-pi? (optional)";
+export const SOURCE_TITLE = "How did you find Freepi? (optional)";
 export const SOURCE_CHOICES = ["YouTube", "Search", "X", "Reddit", "Friend", "Other"] as const;
 export const SOURCE_SKIP = "Skip";
 

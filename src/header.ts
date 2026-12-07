@@ -33,7 +33,7 @@ const ALL_COMMANDS: ReadonlyArray<{ name: string; description: string }> = [
   { name: "/invite", description: "invite a friend, you both get +5k credits/day" },
   { name: "/referrals", description: "your referral status" },
   { name: "/redeem", description: "redeem a credit code" },
-  { name: "/update", description: "get the latest free-pi" },
+  { name: "/update", description: "get the latest Freepi" },
   { name: "/tools", description: "tool calls: compact (default), full, or hidden" },
 ];
 
@@ -57,7 +57,7 @@ const PI_BUILTINS: ReadonlyArray<{ name: string; description: string }> = [
   { name: "/resume", description: "resume a different session" },
   { name: "/compact", description: "summarize the conversation to free up room" },
   { name: "/logout", description: "sign out" },
-  { name: "/quit", description: "quit free-pi" },
+  { name: "/quit", description: "quit Freepi" },
   { name: "!<command>", description: "run a shell command in this folder and share its output with the model" },
   { name: "!!<command>", description: "run a shell command without sending its output to the model" },
 ];
@@ -140,7 +140,7 @@ export function headerLines(
   const inner = width - 1; // one column is reserved for the left margin added below
   const free = freeModelBase(modelName);
   const mark = "›π";
-  const head = `${mark} free-pi v${version} · `;
+  const head = `${mark} Freepi v${version} · `;
   const plain = free ? `${head}🔥 ${free} · ${FREE_LABEL}` : `${head}${modelName}`;
   const line =
     plain.length > inner
@@ -228,7 +228,7 @@ export function createHeaderExtension(opts: CreateHeaderExtensionOptions): Inlin
     factory(pi: ExtensionAPI) {
       if (opts.toolModePath) registerToolView(pi, opts.toolModePath);
       pi.registerCommand("help", {
-        description: "List every free-pi command.",
+        description: "List every Freepi command.",
         handler: async (_args, ctx) =>
           ctx.ui.notify(helpLines(pi.getCommands().filter((c) => c.source === "extension")).join("\n"), "info"),
       });

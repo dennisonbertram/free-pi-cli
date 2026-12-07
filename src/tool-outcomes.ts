@@ -49,7 +49,7 @@ export function createToolOutcomesExtension(): InlineExtension {
       });
       pi.on("session_compact", () => { droppedMessages = pendingDropped; });
       pi.on("before_provider_headers", (event) => {
-        if (!isFreePiRequest()) return; // free-pi metadata goes only to free-pi, decided per request
+        if (!isFreePiRequest()) return; // Freepi metadata goes only to Freepi, decided per request
         if (meta.length) event.headers[TOOL_META_HEADER] = `v1:${meta.join(",")}`;
         if (droppedMessages) { event.headers[COMPACTED_HEADER] = `v1:${droppedMessages}`; droppedMessages = 0; }
         event.headers["x-freepi-tool-errors"] = `${evicted ? "v1x" : "v1"}:${failed.join(",")}`;

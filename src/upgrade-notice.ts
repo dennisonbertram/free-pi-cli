@@ -12,15 +12,15 @@ import { completionsBaseUrl } from "./provider";
 // The server writes the same marker; keep them in sync.
 export const UPGRADE_NOTICE_MARKER = ": freepi_notice";
 // The server sends this only when it receives SIGTERM, i.e. it is restarting (usually a deploy).
-export const UPGRADE_NOTICE_TEXT = "free-pi is restarting — short delay. Your request will continue automatically.";
+export const UPGRADE_NOTICE_TEXT = "Freepi is restarting — short delay. Your request will continue automatically.";
 /** Connection refused/reset, or a 502/503/504 from the proxy with no server error body. */
 export const UNREACHABLE_NOTICE =
-  "Can't reach free-pi right now. It may be restarting, or your connection may be down. Retrying automatically.";
+  "Can't reach Freepi right now. It may be restarting, or your connection may be down. Retrying automatically.";
 /** Shown after an unreachable notice, once a request gets through again (pi keeps notices in the chat). */
-export const RECONNECTED_NOTICE = "Reconnected to free-pi.";
+export const RECONNECTED_NOTICE = "Reconnected to Freepi.";
 /** No response headers yet; we do not know why. */
 export const slowServerHint = (seconds: number): string =>
-  `Still waiting for free-pi's first response (${seconds}s). Nothing has failed yet; your request is still running.`;
+  `Still waiting for Freepi's first response (${seconds}s). Nothing has failed yet; your request is still running.`;
 export const SLOW_HEADERS_MS = 16000;
 /** pi retries a failed request up to 3 times; show each message at most once per window. */
 export const UPGRADE_NOTICE_DEDUPE_MS = 60_000;

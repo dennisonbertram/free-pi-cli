@@ -1,10 +1,10 @@
-<p align="center"><img src="https://freepi.ai/brand/free-pi-cli-lockup.png" alt="free-pi CLI" width="360"></p>
+<p align="center"><img src="https://freepi.ai/brand/free-pi-cli-lockup.png" alt="Freepi CLI" width="360"></p>
 
 # free-pi-cli
 
 **A free AI coding agent for your terminal.**
 
-free-pi runs the [pi](https://github.com/earendil-works/pi) coding agent with free model access. Ads shown in the terminal and a daily free allowance pay for it, and you never handle a model API key.
+Freepi runs the [pi](https://github.com/earendil-works/pi) coding agent with free model access. Ads shown in the terminal and a daily free allowance pay for it, and you never handle a model API key.
 
 ## Install and run
 
@@ -23,7 +23,7 @@ Requires Node 22.19 or newer. The command is `free-pi-cli`, not `pi`. If the bui
 
 ### Windows
 
-free-pi runs on Windows 11, on Intel/AMD and on Arm.
+Freepi runs on Windows 11, on Intel/AMD and on Arm.
 
 - In PowerShell on a fresh Windows, `npx free-pi-cli@latest` can fail with "running scripts is
   disabled on this system". That is PowerShell's default policy blocking npm's `npx.ps1`. Run
@@ -41,20 +41,20 @@ npx -y free-pi-cli@latest
 
 On first run you accept the terms and sign in on freepi.ai (GitHub recommended; Google or email work too). Then describe what you want in plain English, and the agent reads, edits and runs code in the current folder.
 
-For some coding changes, FreePi may run a failing test before it edits your source files. If your project has no tests, it may add a small test file. You can ask it to skip the test.
+For some coding changes, Freepi may run a failing test before it edits your source files. If your project has no tests, it may add a small test file. You can ask it to skip the test.
 
 Run it again the same way and you stay signed in. In a folder with a recent session, `--continue` resumes the last session, `--new` starts fresh, and `--session <id>` resumes a specific one. Settings and your sign-in live in `~/.free-pi/agent`, separate from any existing `~/.pi/agent`.
 
-In [Herdr](https://herdr.dev), free-pi reports idle/working/blocked in the sidebar and can restore the same session after a Herdr restart (`npx --yes free-pi-cli@latest --session <id>`). That is off outside Herdr, and you can disable it with `FREEPI_HERDR=0` or `"herdr": false` in `~/.free-pi/config.json`.
+In [Herdr](https://herdr.dev), Freepi reports idle/working/blocked in the sidebar and can restore the same session after a Herdr restart (`npx --yes free-pi-cli@latest --session <id>`). That is off outside Herdr, and you can disable it with `FREEPI_HERDR=0` or `"herdr": false` in `~/.free-pi/config.json`.
 
 To sign out, run `npx free-pi-cli logout`. When it can reach the server that issued your sign-in, it ends that sign-in on every device. It then removes the token stored on this computer and prints what it did, including when the sign-out could not be confirmed on the server.
 
-## Why free-pi?
+## Why Freepi?
 
 - **Free to start.** Sign in with GitHub and get a daily free allowance. `/usage` shows what is left, and you can buy credits with `/buy-credits` if you want more.
 - **Many models.** Pick one with `/model`, including DeepSeek, GPT, Claude, GLM, Kimi, Qwen and others. See the FAQ for the list.
 - **Free web search and documentation lookup.** The agent can search the web and look up current library documentation. Both count against your allowance.
-- **Bring your sessions with you.** `/import` continues a Claude Code or Codex session in free-pi, or start with `free-pi-cli --import`. It asks before sending anything and removes secrets on your machine first.
+- **Bring your sessions with you.** `/import` continues a Claude Code or Codex session in Freepi, or start with `free-pi-cli --import`. It asks before sending anything and removes secrets on your machine first.
 - **Extend it.** Add your own MCP servers with `free-pi-cli mcp add`, use bundled skills, and let the agent track multi-step work with a todo list (`/todos`).
 - **Invite friends.** `/invite` gives you a link, and referrals earn bonus credits (`/referrals`).
 
@@ -70,11 +70,11 @@ The list changes. Run `/model` to see what you can use right now. Examples at th
 
 ### Where is it available?
 
-Most countries. free-pi is not available in Iran, Cuba, North Korea or Syria because of US sanctions rules. We may also limit the free allowance in some regions.
+Most countries. Freepi is not available in Iran, Cuba, North Korea or Syria because of US sanctions rules. We may also limit the free allowance in some regions.
 
 ### Is my data used to train AI?
 
-free-pi may use your sessions to improve and train models. See the privacy policy at https://freepi.ai/privacy for details, and don't use free-pi for code or data you aren't allowed to share.
+Freepi may use your sessions to improve and train models. See the privacy policy at https://freepi.ai/privacy for details, and don't use Freepi for code or data you aren't allowed to share.
 
 ### Does it read files outside my project?
 
@@ -99,7 +99,7 @@ bun run build
 | `src/run.ts` | orchestration: consent, login, token check, launch |
 | `src/auth-flow.ts`, `src/credentials.ts` | sign-in clients; token storage (mode 0600) |
 | `src/consent.ts` | consent screen text and parsing |
-| `src/pi-launch.ts`, `src/provider.ts` | pi SDK integration: registers the free-pi provider and launches the TUI |
+| `src/pi-launch.ts`, `src/provider.ts` | pi SDK integration: registers the Freepi provider and launches the TUI |
 | `src/*-tool.ts`, `src/web-tools.ts`, `src/fusion.ts` | agent tools (images, docs, usage, todo, web) and Fusion model selection |
 | `src/vendor/` | copies of the internal `shared` and `pi-ads` packages |
 | `test/` | tests, one file per source module |

@@ -109,7 +109,7 @@ describe("version check comes first", () => {
     stub.stop();
     expect(order).toEqual(["version", "relaunch:0.9.0"]);
     expect(stub.paths).toEqual([]);
-    expect(d.logs.join("\n")).not.toContain("Tell free-pi what to build");
+    expect(d.logs.join("\n")).not.toContain("Tell Freepi what to build");
   });
 
   test("when relaunch is not possible it prints the manual update message at once, never asking for consent", async () => {

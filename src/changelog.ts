@@ -11,6 +11,19 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.31",
+    highlights: [
+      "Free Agent Drive for signed-in users: Freepi can save your plans, reports and handoff notes to encrypted storage that follows you across machines. Type /drive to see yours.",
+      "New built-in skills for PDFs and documents, presentations, spreadsheets, data models and CAD files.",
+    ],
+  },
+  {
+    version: "0.6.30",
+    highlights: [
+      "Ask Freepi to turn a PNG, JPEG or WebP into an editable SVG: image_to_svg now works (it was not reachable in 0.6.29).",
+    ],
+  },
+  {
     version: "0.6.29",
     highlights: [
       "Native Herdr support: reports idle/working/blocked in Herdr panes and restores your exact session after a restart.",
@@ -45,14 +58,14 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
     version: "0.6.25",
     highlights: [
-      "Before a big message on a premium model, free-pi asks first when it would use over a quarter of your premium credits.",
+      "Before a big message on a premium model, Freepi asks first when it would use over a quarter of your premium credits.",
       "The header shows your folder and git branch, and a repeated error shows once with a count.",
     ],
   },
   {
     version: "0.6.24",
     highlights: [
-      "New: /dashboard opens your free-pi dashboard. /usage now points to it.",
+      "New: /dashboard opens your Freepi dashboard. /usage now points to it.",
       "The premium-credits message is shorter.",
       "Quieter tool rows, a working-time counter, a clearer footer, and /model says which model it set.",
       "Searches from your home folder work again, and commands with file:// URLs or regular expressions no longer hit a guard error.",
@@ -63,7 +76,7 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
     version: "0.6.23",
     highlights: [
       "/remote is now shown to everyone.",
-      "If you are moved to a cheaper model, free-pi tells you and suggests trying again later.",
+      "If you are moved to a cheaper model, Freepi tells you and suggests trying again later.",
       "A model that needs premium credits now says so plainly, with how to get them or which models to switch to.",
     ],
   },
@@ -93,8 +106,8 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
     version: "0.6.17",
     highlights: [
-      "free-pi now runs full screen. Click an ad to open it; selecting text still copies it, and the mouse wheel scrolls.",
-      "The questions before start (terms, how you found free-pi, folder trust) now use color.",
+      "Freepi now runs full screen. Click an ad to open it; selecting text still copies it, and the mouse wheel scrolls.",
+      "The questions before start (terms, how you found Freepi, folder trust) now use color.",
     ],
   },
   {
@@ -126,7 +139,7 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
     version: "0.6.12",
     highlights: [
-      "free-pi now tells you what's happening when it's slow or can't connect. Also new: /exit.",
+      "Freepi now tells you what's happening when it's slow or can't connect. Also new: /exit.",
     ],
   },
   {
@@ -139,7 +152,7 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
     version: "0.6.10",
     highlights: [
-      "/import continues a Claude Code or Codex session in free-pi. It asks before sending anything and removes secrets locally first.",
+      "/import continues a Claude Code or Codex session in Freepi. It asks before sending anything and removes secrets locally first.",
       "Out of free credits? You can keep working on spare capacity. /usage and the footer now say so.",
       "A new sign-in screen, and a short random tip at startup (set FREEPI_NO_TIPS=1 to turn tips off).",
     ],
@@ -155,7 +168,7 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
     version: "0.6.8",
     highlights: [
-      "During a server upgrade free-pi now says it is upgrading and that your request will continue automatically.",
+      "During a server upgrade Freepi now says it is upgrading and that your request will continue automatically.",
       "Guest trials show a bonus code: sign in with GitHub (/login) for a one-time +10,000 credits.",
       "/usage now shows your bonus credits on their own line, matching the footer.",
     ],
@@ -163,7 +176,7 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
     version: "0.6.7",
     highlights: [
-      "/logout now signs you out of free-pi: it removes your saved sign-in and exits. Restart free-pi to sign in again. Guests are told they are not signed in.",
+      "/logout now signs you out of Freepi: it removes your saved sign-in and exits. Restart Freepi to sign in again. Guests are told they are not signed in.",
       "The confirmation code shown during browser sign-in is now bold and bright, so it is easy to compare with the one on freepi.ai.",
       "Fixed a wrong \"Payment received\" line that could appear right after signing in.",
     ],
@@ -173,7 +186,7 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
     highlights: [
       "Sign-in is now one click in your browser: press \"Connect this terminal\" on freepi.ai after checking the confirmation code. The GitHub device code is still used over SSH or without a browser, or with --device-login.",
       "Shorter consent screen and a one-line intro. The version check now runs before consent, and the footer credits refresh right after /login.",
-      "If free-pi is not available in your region, sign-in says so instead of showing \"HTTP 403\". Guests using look_at_image or generate_image are told to run /login.",
+      "If Freepi is not available in your region, sign-in says so instead of showing \"HTTP 403\". Guests using look_at_image or generate_image are told to run /login.",
     ],
   },
   {
@@ -187,14 +200,14 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
     version: "0.6.3",
     highlights: [
-      "When your version is older than the minimum, free-pi now updates itself and restarts in the same folder, instead of asking you to run a command.",
+      "When your version is older than the minimum, Freepi now updates itself and restarts in the same folder, instead of asking you to run a command.",
     ],
   },
   {
     version: "0.6.2",
     highlights: [
       "Clearer status at the end of each turn, and a suggested next step.",
-      "Questions about free-pi are answered from the built-in docs.",
+      "Questions about Freepi are answered from the built-in docs.",
       "Large files are written in parts, and credential files are never printed.",
       "The agent asks before risky actions.",
       "Tool calls cut off by the output limit are retried in parts.",
@@ -216,8 +229,8 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
     highlights: [
       "Send feedback with /feedback <what you think>.",
       "Turn thinking on with the thinking-level control (Shift+Tab). It starts off.",
-      "Run free-pi in more than one terminal at once.",
-      "Pick up your last session in this folder when you start free-pi (some users).",
+      "Run Freepi in more than one terminal at once.",
+      "Pick up your last session in this folder when you start Freepi (some users).",
       "The Defense models now show their real model names.",
     ],
   },
@@ -235,7 +248,7 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
     version: "0.5.1",
     highlights: [
-      "Invite friends with /invite: when a friend signs in through your link and starts using free-pi, you both get +5,000 credits/day for 30 days.",
+      "Invite friends with /invite: when a friend signs in through your link and starts using Freepi, you both get +5,000 credits/day for 30 days.",
       "/referrals shows your signups, how many qualified, and your active bonuses.",
     ],
   },
@@ -244,7 +257,7 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
     highlights: [
       "Thinking is hidden by default. Press Ctrl+T to show it.",
       "New Defense section in /model (signed-in users): models for security work on systems you own or may test, plus a bundled security-audit skill.",
-      "Try free-pi before signing in with a short guest trial.",
+      "Try Freepi before signing in with a short guest trial.",
       "Fusion now hands off to a separate planning model through a plan tool, and DeepSeek explores and builds around the plan.",
     ],
   },
@@ -270,14 +283,14 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
     version: "0.4.7",
     highlights: [
-      "free-pi now updates itself when a new version is required: no more running npx free-pi-cli@latest.",
+      "Freepi now updates itself when a new version is required: no more running npx free-pi-cli@latest.",
       "The ad box redraws at your terminal's width after a resize, and never overflows with wide characters.",
     ],
   },
   {
     version: "0.4.6",
     highlights: [
-      "Free web search and documentation lookup: the agent can now search the web (web_search) and look up current library docs (docs_lookup). Both run on the free-pi server and count toward your daily allowance.",
+      "Free web search and documentation lookup: the agent can now search the web (web_search) and look up current library docs (docs_lookup). Both run on the Freepi server and count toward your daily allowance.",
     ],
   },
   {
@@ -322,7 +335,7 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
     version: "0.3.0",
     highlights: [
       "Upgraded the underlying pi agent engine to 1.2.0.",
-      "/bug now sends reports to the free-pi team.",
+      "/bug now sends reports to the Freepi team.",
       "`npx free-pi-cli --session <id>` resumes a session again.",
     ],
   },
@@ -331,7 +344,7 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
     highlights: [
       "More models to pick from: Solar Pro 4, GLM 5.3 Flash, and a Groq speed lane. /model to switch.",
       "The model picker now shows how far each model stretches your daily allowance.",
-      "Update notices and the resume command now name free-pi, not pi.",
+      "Update notices and the resume command now name Freepi, not pi.",
     ],
   },
   {
@@ -351,13 +364,13 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
     version: "0.2.16",
     highlights: [
       "The whole ad card is now one clickable link.",
-      "Ask the agent about free-pi: it can explain the allowance, credits, and commands.",
+      "Ask the agent about Freepi: it can explain the allowance, credits, and commands.",
     ],
   },
   {
     version: "0.2.15",
     highlights: [
-      "New startup screen: the model, a welcome line, and the five free-pi commands.",
+      "New startup screen: the model, a welcome line, and the five Freepi commands.",
       "/support opens today's advertiser in your browser. It grants nothing.",
     ],
   },
@@ -392,7 +405,7 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
     version: "0.2.10",
     highlights: [
-      "free-pi now installs an exact, tested version of the underlying agent — an upstream release can no longer change your CLI without us testing it first.",
+      "Freepi now installs an exact, tested version of the underlying agent — an upstream release can no longer change your CLI without us testing it first.",
     ],
   },
   {
@@ -412,7 +425,7 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
     version: "0.2.7",
     highlights: [
-      "The model list now reliably shows just the free-pi model — including HuggingFace, AWS, and Vertex — while leaving every credential in your shell untouched.",
+      "The model list now reliably shows just the Freepi model — including HuggingFace, AWS, and Vertex — while leaving every credential in your shell untouched.",
     ],
   },
   {
@@ -420,7 +433,7 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
     highlights: [
       "New: /close-other-session clears a stuck session so you're never locked out waiting.",
       "New: /whats-new and /update commands.",
-      "The model list now shows just the free-pi model (add your own keys with /login).",
+      "The model list now shows just the Freepi model (add your own keys with /login).",
       "This 'what's new' note, shown once after an update.",
     ],
   },

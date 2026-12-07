@@ -47,7 +47,7 @@ export function applyRelaunchCwd(
   const dir = env.FREEPI_RELAUNCH_CWD;
   delete env.FREEPI_RELAUNCH_CWD;
   if (!dir) return undefined;
-  const fail = `free-pi: could not return to your project folder (${dir}) after updating. Run free-pi again from that folder.`;
+  const fail = `Freepi: could not return to your project folder (${dir}) after updating. Run Freepi again from that folder.`;
   if (!isDir(dir)) return fail;
   try {
     chdir(dir);
@@ -95,7 +95,7 @@ function brokenNpmMessage(execPath: string): string {
   const fix = nvm
     ? `To fix it, from your home folder (cd ~), reinstall Node ${nvm[1]} with nvm, then run:\n  npm i -g free-pi-cli@latest`
     : "To fix it, from your home folder (cd ~), reinstall Node or npm for that Node, then run:\n  npm i -g free-pi-cli@latest";
-  return `free-pi could not update itself. The npm that belongs to the Node it is running on (${execPath}) is missing or broken.\n${fix}`;
+  return `Freepi could not update itself. The npm that belongs to the Node it is running on (${execPath}) is missing or broken.\n${fix}`;
 }
 
 /**
@@ -138,7 +138,7 @@ export async function relaunchViaNpx(latest: string | undefined, deps: RelaunchD
   const readyFile = join(readyDir, "started");
 
   try {
-    deps.log(`Updating free-pi to ${target}…`);
+    deps.log(`Updating Freepi to ${target}…`);
     return await new Promise<number | undefined>((resolve) => {
       let child: RelaunchChild;
       try {

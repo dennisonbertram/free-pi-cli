@@ -292,7 +292,7 @@ export function createHiveExtension(opts: CreateHiveOptions): InlineExtension {
           token = await opts.getToken();
         } catch {
           starting = false;
-          notify("Hive: couldn't read your free-pi login. Try again after signing in.", "error");
+          notify("Hive: couldn't read your Freepi login. Try again after signing in.", "error");
           return;
         }
         starting = false;

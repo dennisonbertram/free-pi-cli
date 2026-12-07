@@ -33,6 +33,7 @@ import {
 import { LOGIN_DENIED_LINE, LOGIN_REWARD_LINE, LOGIN_TIMEOUT_LINE, runLoginAuto, signedInLine } from "./login-ux";
 import { clearPendingLogin } from "./pending-login";
 import { fetchUsageText } from "./usage-tool";
+import { driveCommand } from "./agent-drive-tool";
 import { redeemCode } from "./redeem-tool";
 import { giftCommand } from "./gift-tool";
 import { runImportCommand, type ImportCommandEnv } from "./import-handoff";
@@ -124,7 +125,7 @@ export async function closeOtherSession(opts: CreateCommandsOptions, ctx: Notify
       "info",
     );
   } catch {
-    ctx.ui.notify("Couldn't reach free-pi to reset your session — check your connection.", "error");
+    ctx.ui.notify("Couldn't reach Freepi to reset your session — check your connection.", "error");
   }
 }
 
@@ -152,7 +153,7 @@ export async function sendFeedback(opts: CreateCommandsOptions, args: string, ct
 /** Shows the bundled changelog highlights for the most recent versions. */
 export function showWhatsNew(ctx: NotifyContext): void {
   const lines = CHANGELOG_HIGHLIGHTS.slice(0, 3).flatMap((e) => [
-    `free-pi ${e.version}:`,
+    `Freepi ${e.version}:`,
     ...e.highlights.map((h) => `  • ${h}`),
   ]);
   ctx.ui.notify(lines.join("\n"), "info");
@@ -470,22 +471,22 @@ export function installImportHandler(mode: object, opts: CreateCommandsOptions &
   };
 }
 
-export const LOGOUT_DONE_LINE = "Signed out of free-pi. Restart free-pi to sign in again.";
+export const LOGOUT_DONE_LINE = "Signed out of Freepi. Restart Freepi to sign in again.";
 export const LOGOUT_DONE_REPLACED_LINE =
-  "Signed out of free-pi everywhere. The credentials file now belongs to a different sign-in — it was left in place. Restart free-pi to sign in again.";
+  "Signed out of Freepi everywhere. The credentials file now belongs to a different sign-in — it was left in place. Restart Freepi to sign in again.";
 export const LOGOUT_LOCAL_ONLY_LINE =
-  "Signed out on this computer. We could not reach FreePi to end other sessions; sign out of all terminals at freepi.ai/dashboard (Privacy, Sign out of all terminals) to be sure.";
+  "Signed out on this computer. We could not reach Freepi to end other sessions; sign out of all terminals at freepi.ai/dashboard (Privacy, Sign out of all terminals) to be sure.";
 export const LOGOUT_LOCAL_REPLACED_LINE =
-  "Signed out locally — but free-pi couldn't confirm remote sign-out, so other copies of your sign-in may still work. The credentials file belongs to a different sign-in now — it was left in place. Restart free-pi to sign in again.";
+  "Signed out locally — but Freepi couldn't confirm remote sign-out, so other copies of your sign-in may still work. The credentials file belongs to a different sign-in now — it was left in place. Restart Freepi to sign in again.";
 export const LOGOUT_OTHER_SERVER_LINE =
-  "Signed out locally — your sign-in was issued by a different free-pi server, so its token was never sent to this one. It may still work until it expires. Restart free-pi to sign in again.";
+  "Signed out locally — your sign-in was issued by a different Freepi server, so its token was never sent to this one. It may still work until it expires. Restart Freepi to sign in again.";
 export const LOGOUT_OTHER_SERVER_REPLACED_LINE =
-  "Remote sign-out was skipped because this sign-in belongs to a different free-pi server, so its token was never sent here. The credentials file now belongs to a different sign-in — it was left in place. Restart free-pi to continue with that sign-in.";
+  "Remote sign-out was skipped because this sign-in belongs to a different Freepi server, so its token was never sent here. The credentials file now belongs to a different sign-in — it was left in place. Restart Freepi to continue with that sign-in.";
 const LOGOUT_UNKNOWN_ISSUER_LINE =
-  "Signed out locally. Remote sign-out was skipped because the token's issuer is unknown. The sign-in may still work until it expires. Restart free-pi to sign in again.";
+  "Signed out locally. Remote sign-out was skipped because the token's issuer is unknown. The sign-in may still work until it expires. Restart Freepi to sign in again.";
 const LOGOUT_UNKNOWN_ISSUER_REPLACED_LINE =
   "Remote sign-out was skipped because the token's issuer is unknown. The sign-in may still work until it expires. The credentials file now belongs to a different sign-in and was left in place.";
-export const LOGOUT_NOT_SIGNED_IN_LINE = "You're not signed in to free-pi.";
+export const LOGOUT_NOT_SIGNED_IN_LINE = "You're not signed in to Freepi.";
 const LOGOUT_ATTRIBUTION_NOTE = " Local attribution data could not be removed.";
 
 export function logoutStatusLine(result: LogoutResult): string {
@@ -610,7 +611,7 @@ async function getReferralJson(opts: CreateCommandsOptions, ctx: NotifyContext, 
     }
     return await res.json();
   } catch {
-    ctx.ui.notify("Couldn't reach free-pi for your referral info — check your connection.", "error");
+    ctx.ui.notify("Couldn't reach Freepi for your referral info — check your connection.", "error");
     return undefined;
   }
 }
@@ -817,7 +818,7 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
       registerBugAutocomplete(pi);
       // /quit is a pi built-in; /exit runs the same graceful shutdown (session_shutdown, saved session).
       pi.registerCommand("exit", {
-        description: "Quit free-pi (same as /quit).",
+        description: "Quit Freepi (same as /quit).",
         handler: async (_args, ctx) => {
           // ctx.shutdown() waits for the turn to settle; /quit does not. Abort a live turn so /exit is as prompt.
           if (!ctx.isIdle()) ctx.abort();
@@ -825,11 +826,11 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
         },
       });
       pi.registerCommand("close-other-session", {
-        description: "Clear your other running free-pi session (use if a previous one is stuck).",
+        description: "Clear your other running Freepi session (use if a previous one is stuck).",
         handler: (_args, ctx) => closeOtherSession(opts, ctx),
       });
       pi.registerCommand("whats-new", {
-        description: "Show what's new in recent free-pi releases.",
+        description: "Show what's new in recent Freepi releases.",
         handler: async (_args, ctx) => showWhatsNew(ctx),
       });
       pi.registerCommand("update", {
@@ -888,16 +889,26 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
         description: "Name this session — the name shows in /resume and the launch resume offer.",
         handler: async (args, ctx) => renameSession(pi, args, ctx),
       });
+      const agentDir = opts.agentDir;
+      if (agentDir) {
+        pi.registerCommand("drive", {
+          description: "Your free encrypted Agent Drive: /drive (status), /drive ls, /drive backup <file>, /drive import <file>, /drive help.",
+          handler: async (args, ctx) => {
+            const r = await driveCommand({ baseUrl: opts.baseUrl, getToken: opts.getToken, agentDir, fetchImpl: opts.fetchImpl }, args ?? "");
+            ctx.ui.notify(r.text, r.type);
+          },
+        });
+      }
       pi.registerCommand("dashboard", {
-        description: "Open your free-pi dashboard (usage, credits, privacy) in your browser.",
+        description: "Open your Freepi dashboard (usage, credits, privacy) in your browser.",
         handler: (_args, ctx) => openDashboard(opts, ctx),
       });
       pi.registerCommand("tos", {
-        description: "Open the free-pi Terms of Service in your browser.",
+        description: "Open the Freepi Terms of Service in your browser.",
         handler: (_args, ctx) => openTos(opts, ctx),
       });
       pi.registerCommand("privacy-policy", {
-        description: "Open the free-pi Privacy Policy in your browser.",
+        description: "Open the Freepi Privacy Policy in your browser.",
         handler: (_args, ctx) => openPrivacyPolicy(opts, ctx),
       });
       if (opts.byo) {
@@ -918,18 +929,18 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
             // A prompt injected by Remote (Telegram) or Hive: nobody may be at this screen to answer, so it is refused rather than sent.
             // Remote and Hive recover a prompt pi did not start.
             if (!byo.needsConfirm(ctx.model, branchOf(ctx))) return { action: "continue" as const };
-            ctx.ui.notify("A Remote or Hive prompt was not sent: this conversation has turns on your own key, and sending them to free-pi needs your OK. Send a message here and answer Yes, or pick your own model with /model.", "warning");
+            ctx.ui.notify("A Remote or Hive prompt was not sent: this conversation has turns on your own key, and sending them to Freepi needs your OK. Send a message here and answer Yes, or pick your own model with /model.", "warning");
             return { action: "handled" as const };
           }
           if (await byo.confirmSend(ctx.model, branchOf(ctx))) return { action: "continue" as const };
           if (e.text) ctx.ui.setEditorText(e.text);
-          ctx.ui.notify("Not sent. This conversation has turns on your own key. Pick that model again with /model, or send again and answer Yes to continue on free-pi.", "info");
+          ctx.ui.notify("Not sent. This conversation has turns on your own key. Pick that model again with /model, or send again and answer Yes to continue on Freepi.", "info");
           return { action: "handled" as const };
         });
         // /compact and /tree summaries go to the current model through pi's SDK, not through a message: the same question first.
         pi.on("session_before_compact", async (_event, ctx) => {
           if (await byo.confirmSend(ctx.model, branchOf(ctx))) return undefined;
-          ctx.ui.notify("Not compacted. This conversation has turns on your own key; compacting on a free-pi model would send them to free-pi.", "info");
+          ctx.ui.notify("Not compacted. This conversation has turns on your own key; compacting on a Freepi model would send them to Freepi.", "info");
           return { cancel: true };
         });
         // A /tree branch summary made from private turns carries their text: mark it private once pi has written it (session_tree).
@@ -942,7 +953,7 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
           summaryFromPrivate = (prep.entriesToSummarize ?? []).some((e) => e.id !== undefined && privateIds.has(e.id));
           if (await byo.confirmSend(ctx.model, branchOf(ctx))) return undefined;
           summaryFromPrivate = false;
-          ctx.ui.notify("Not summarized. This conversation has turns on your own key; a summary on a free-pi model would send them to free-pi.", "info");
+          ctx.ui.notify("Not summarized. This conversation has turns on your own key; a summary on a Freepi model would send them to Freepi.", "info");
           return { cancel: true };
         });
         pi.on("session_tree", (event) => {

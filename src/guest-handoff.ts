@@ -37,7 +37,7 @@ export const GUEST_NOTES = [
   "Signed-in users get the Defense models in /model, for security work on code and systems you own. Sign in free with /login.",
   "With the Defense models you can audit your own repo for vulnerabilities and get fixes, without the usual refusals. /login to unlock.",
   "Write detection rules and review your server configs with the Defense models. Sign in free with /login.",
-  "More on security work with free-pi: https://freepi.ai/cybersecurity. /login to unlock the Defense models.",
+  "More on security work with Freepi: https://freepi.ai/cybersecurity. /login to unlock the Defense models.",
 ] as const;
 
 const GUEST_NOTE_EVERY_TURNS = 3;

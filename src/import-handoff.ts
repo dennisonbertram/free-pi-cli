@@ -176,7 +176,7 @@ export function confirmLine(p: ParsedSession, o: { cwd?: string; withPrompt?: bo
       : p.ref.cwd
         ? `the folder ${basename(p.ref.cwd)}`
         : "another folder";
-  const line = `Importing your ${SOURCE_LABEL[p.ref.source]} session from ${where} (${plural(p.messageCount, "message")}) — it will be sent to free-pi's model to summarize.`;
+  const line = `Importing your ${SOURCE_LABEL[p.ref.source]} session from ${where} (${plural(p.messageCount, "message")}) — it will be sent to Freepi's model to summarize.`;
   return o.withPrompt ? `${line} Continue? [Y/n]` : line;
 }
 
@@ -257,9 +257,9 @@ export async function runImportCommand(args: string, env: ImportCommandEnv): Pro
   if (!(await env.ui.confirm(`Import from ${SOURCE_LABEL[chosen.ref.source]}?`, confirmLine(chosen, { cwd: env.cwd })))) {
     return env.ui.notify("Import cancelled.", "info");
   }
-  env.ui.notify("Summarizing the session with free-pi's model…", "info");
+  env.ui.notify("Summarizing the session with Freepi's model…", "info");
   const { message, summarized } = await buildHandoff(chosen, env);
-  if (!summarized) env.ui.notify("Couldn't summarize it, so free-pi will start from a plain extract instead.", "warning");
+  if (!summarized) env.ui.notify("Couldn't summarize it, so Freepi will start from a plain extract instead.", "warning");
   await env.send(message);
 }
 
@@ -316,9 +316,9 @@ export async function prepareStartupImport(d: StartupImportDeps): Promise<string
     d.log("Skipping the import. Starting normally.");
     return undefined;
   }
-  d.log("Summarizing the session with free-pi's model…");
+  d.log("Summarizing the session with Freepi's model…");
   const { message, summarized } = await buildHandoff(p, { baseUrl: d.baseUrl, getToken: () => d.jwt, model: d.model, fetchImpl: d.fetchImpl });
-  if (!summarized) d.log("Couldn't summarize it, so free-pi will start from a plain extract instead.");
+  if (!summarized) d.log("Couldn't summarize it, so Freepi will start from a plain extract instead.");
   return message;
 }
 

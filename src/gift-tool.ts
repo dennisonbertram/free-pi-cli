@@ -37,6 +37,6 @@ export async function giftCommand(opts: RedeemOptions, rawArgs: string): Promise
     if (typeof r.json?.message === "string") return { text: r.json.message, type: "warning" };
     return { text: "Couldn't make a gift code (the server said no). Try again in a moment.", type: "error" };
   } catch {
-    return { text: "Couldn't reach free-pi to make a gift code. Check your connection.", type: "error" };
+    return { text: "Couldn't reach Freepi to make a gift code. Check your connection.", type: "error" };
   }
 }

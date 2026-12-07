@@ -23,7 +23,7 @@ describe("headerLines: one line", () => {
   test("free model: mark, version, fire, model, orange label", () => {
     const lines = headerLines(fakeTheme(), FREE, 120, "0.6.15");
     expect(lines).toHaveLength(1);
-    expect(plain(lines[0]!)).toBe(" ›π free-pi v0.6.15 · 🔥 Particle · Free Unlimited: limited time");
+    expect(plain(lines[0]!)).toBe(" ›π Freepi v0.6.15 · 🔥 Particle · Free Unlimited: limited time");
     expect(lines[0]).toContain("<fg:accent>›π</fg>");
     expect(lines[0]).toContain("<fg:warning>Free Unlimited: limited time</fg>");
   });
@@ -31,7 +31,7 @@ describe("headerLines: one line", () => {
   test("paid model: name only, no fire and no free label", () => {
     const lines = headerLines(fakeTheme(), "Claude Haiku 5.5", 120, "0.6.15");
     expect(lines).toHaveLength(1);
-    expect(plain(lines[0]!)).toBe(" ›π free-pi v0.6.15 · Claude Haiku 5.5");
+    expect(plain(lines[0]!)).toBe(" ›π Freepi v0.6.15 · Claude Haiku 5.5");
     expect(lines[0]).not.toContain("🔥");
     expect(lines[0]).not.toContain("Free Unlimited");
   });

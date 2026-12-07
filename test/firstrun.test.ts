@@ -193,7 +193,7 @@ describe("first-run consent", () => {
     );
 
     expect(code).toBe(0);
-    expect(logs).toEqual(["OK, free-pi won't start. Run it again if you change your mind."]);
+    expect(logs).toEqual(["OK, Freepi won't start. Run it again if you change your mind."]);
     expect(consentShown).toBe(true);
     expect(piLaunched).toBe(false);
     expect(versionCheckCalled).toBe(true);
@@ -247,10 +247,10 @@ describe("#63 first-run onboarding intro", () => {
 
     expect(code).toBe(0);
     const combined = logs.join("\n");
-    expect(combined).toContain("Tell free-pi what to build");
+    expect(combined).toContain("Tell Freepi what to build");
     // Must appear BEFORE the guest-trial line the user has to read, so it
     // survives the pi TUI taking over the screen.
-    const introIdx = combined.indexOf("Tell free-pi what to build");
+    const introIdx = combined.indexOf("Tell Freepi what to build");
     const guestIdx = combined.indexOf("guest trial");
     expect(introIdx).toBeGreaterThanOrEqual(0);
     expect(guestIdx).toBeGreaterThan(introIdx);
@@ -304,7 +304,7 @@ describe("#63 first-run onboarding intro", () => {
     );
 
     expect(code).toBe(0);
-    expect(logs.join("\n")).not.toContain("Tell free-pi what to build");
+    expect(logs.join("\n")).not.toContain("Tell Freepi what to build");
   });
 
   test("FREEPI_NO_INTRO suppresses it; default shows the full text (unit)", () => {
@@ -823,7 +823,7 @@ describe("stored credential issuer at startup", () => {
 
       expect(code).toBe(1);
       expect(await loadJwt(credentialsPath)).toBe("stored-jwt");
-      expect(logs.join("\n")).toContain("belongs to a different free-pi server");
+      expect(logs.join("\n")).toContain("belongs to a different Freepi server");
       expect(stub.requests).toEqual([]);
     } finally {
       stub.stop();
@@ -924,7 +924,7 @@ describe("stored credential issuer at startup", () => {
         expect(prompted).toBe(false);
         // Whole file, not just the token: no issuer may be stamped on a credential that does not belong here.
         expect(JSON.parse(readFileSync(credentialsPath, "utf8"))).toEqual({ token: "legacy-token" });
-        expect(logs.join("\n")).toContain("belongs to a different free-pi server");
+        expect(logs.join("\n")).toContain("belongs to a different Freepi server");
       } finally {
         fetchStub.mockRestore();
       }
@@ -963,7 +963,7 @@ describe("stored credential issuer at startup", () => {
       expect(requests).toEqual([]); // exits on the issuer check before any request can carry the token out
       // No stamp: the file still reads exactly like a 0.6.23 credential, iss claim and all.
       expect(JSON.parse(readFileSync(credentialsPath, "utf8"))).toEqual({ token });
-      expect(logs.join("\n")).toContain("belongs to a different free-pi server");
+      expect(logs.join("\n")).toContain("belongs to a different Freepi server");
       expect(logs.join("\n")).toContain("dev.example.test");
     } finally {
       fetchStub.mockRestore();
@@ -1169,7 +1169,7 @@ describe("consent re-prompt for existing users", () => {
   test("outdated version + decline -> same decline exit, no POST, pi not launched", async () => {
     const r = await runWith("1", false);
     expect(r.code).toBe(0);
-    expect(r.logs).toContain("OK, free-pi won't start. Run it again if you change your mind.");
+    expect(r.logs).toContain("OK, Freepi won't start. Run it again if you change your mind.");
     expect(r.logs.join("\n")).not.toContain("Declined");
     expect(r.posted).toBe(false);
     expect(r.launched).toBe(false);
@@ -1558,7 +1558,7 @@ describe("pollForToken network resilience", () => {
       pollForToken(closedUrl, "sess-x", 0, async () => {
         slept++;
       }),
-    ).rejects.toThrow(/Can't reach free-pi/);
+    ).rejects.toThrow(/Can't reach Freepi/);
     expect(slept).toBe(5);
     server.stop(true);
   });
@@ -1570,7 +1570,7 @@ describe("startDeviceFlow network resilience", () => {
     const deadUrl = `http://localhost:${dead.port}`;
     dead.stop(true);
     const started = Date.now();
-    await expect(startDeviceFlow(deadUrl)).rejects.toThrow(/Can't reach free-pi/);
+    await expect(startDeviceFlow(deadUrl)).rejects.toThrow(/Can't reach Freepi/);
     // 3 backoff sleeps of 1.5s/3s/4.5s = 9s minimum wall time proves retries ran.
     expect(Date.now() - started).toBeGreaterThan(8_000);
   }, 30_000);
@@ -1598,7 +1598,7 @@ describe("retain.first_task first-run hint", () => {
 
   test("treatment shows the hint once and records one exposure", async () => {
     const { out, exposures } = await firstRun("treatment");
-    expect(out).toContain("Tell free-pi what to build");
+    expect(out).toContain("Tell Freepi what to build");
     expect(out.split("Explain how this project is organized").length + out.split("doesn't look like a project").length).toBe(3);
     expect(exposures).toBe(1);
   });

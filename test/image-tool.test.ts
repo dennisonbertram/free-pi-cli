@@ -138,9 +138,9 @@ describe("generate_image", () => {
     const a = setup((async () => json(500, { error: { code: "weird", message: "bad thing" } })) as unknown as typeof fetch);
     expect((await run(a.tool, { prompt: "p" })).content[0]!.text).toBe("bad thing");
     const b = setup((async () => { throw new Error("boom"); }) as unknown as typeof fetch);
-    expect((await run(b.tool, { prompt: "p" })).content[0]!.text).toBe("Couldn't reach free-pi — check your connection.");
+    expect((await run(b.tool, { prompt: "p" })).content[0]!.text).toBe("Couldn't reach Freepi — check your connection.");
     const c = setup((async () => { throw Object.assign(new Error("t"), { name: "TimeoutError" }); }) as unknown as typeof fetch);
-    expect((await run(c.tool, { prompt: "p" })).content[0]!.text).toBe("free-pi took too long to answer. Try again.");
+    expect((await run(c.tool, { prompt: "p" })).content[0]!.text).toBe("Freepi took too long to answer. Try again.");
   });
 });
 

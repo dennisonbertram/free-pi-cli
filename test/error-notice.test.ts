@@ -219,7 +219,7 @@ describe("concurrent_session notice", () => {
 
 describe("concurrent notice", () => {
   test("shows the server's one-stream explanation, not the generic allowance line", () => {
-    const msg = "Ultrafast uses premium credits, which run one request at a time across all your free-pi sessions.";
+    const msg = "Ultrafast uses premium credits, which run one request at a time across all your Freepi sessions.";
     const env = { status: 429, code: "concurrent", message: msg, limit: "concurrent", remaining_credits_today: 19985, allowance_credits: 20000 };
     expect(formatLimitEnvelope(env)).toBe(msg);
   });
@@ -399,10 +399,10 @@ describe("inline error rewrite (message_end)", () => {
     const h = setup();
     const html = "502 <html><head><title>502 Bad Gateway</title></head><body>" + "x".repeat(2000) + "</body></html>";
     const cases: Array<[string, string]> = [
-      ["Connection error.", "Can't reach free-pi right now"],
-      ["Request timed out.", "Can't reach free-pi right now"],
-      ["fetch failed", "Can't reach free-pi right now"],
-      ["terminated", "Can't reach free-pi right now"],
+      ["Connection error.", "Can't reach Freepi right now"],
+      ["Request timed out.", "Can't reach Freepi right now"],
+      ["fetch failed", "Can't reach Freepi right now"],
+      ["terminated", "Can't reach Freepi right now"],
       ["503 status code (no body)", "(HTTP 503)"],
       [html, "(HTTP 502)"],
       ["Provider finish_reason: content_filter", "content filter"],

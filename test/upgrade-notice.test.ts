@@ -186,7 +186,7 @@ describe("switch notice", () => {
     st.switched(N("A", "B"));
     st.recovered();
     expect(shown).toHaveLength(1);
-    expect(shown[0]!.startsWith("Reconnected to free-pi.")).toBe(true);
+    expect(shown[0]!.startsWith("Reconnected to Freepi.")).toBe(true);
     expect(shown[0]).toContain("Switched you to B");
   });
 });

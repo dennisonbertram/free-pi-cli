@@ -51,7 +51,7 @@ export function installRetryFailedLine(mode: object): void {
 }
 
 function reword(text: string): string {
-  return text.replace(/restart pi\./, `restart ${PRODUCT}.`).replace(/looks like a pi bug/, "looks like a free-pi bug");
+  return text.replace(/restart pi\./, `restart ${PRODUCT}.`).replace(/looks like a pi bug/, "looks like a Freepi bug");
 }
 
 // pi prints one "Error: <cause>" row per failed attempt while it retries, so one outage shows the same line four

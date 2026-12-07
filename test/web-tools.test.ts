@@ -61,21 +61,21 @@ describe("web_search", () => {
     const tools = setup((async () => json(503, { code: "global_cap", message: "Back in 720 min" })) as unknown as typeof fetch);
     expect((await run(tools[WEB_SEARCH_TOOL_NAME]!, { query: "x" })).content[0]!.text).toBe("Back in 720 min");
     const html = setup((async () => new Response("<html>bad gateway</html>", { status: 503 })) as unknown as typeof fetch);
-    expect((await run(html[WEB_SEARCH_TOOL_NAME]!, { query: "x" })).content[0]!.text).toBe("free-pi is having trouble right now (HTTP 503). Try again in a minute.");
+    expect((await run(html[WEB_SEARCH_TOOL_NAME]!, { query: "x" })).content[0]!.text).toBe("Freepi is having trouble right now (HTTP 503). Try again in a minute.");
   });
 
   test("abort, bad JSON and refused connection map to distinct sentences", async () => {
     const t = (e: unknown) => setup((async () => { throw e; }) as unknown as typeof fetch);
     expect((await run(t(new DOMException("a", "AbortError"))[WEB_SEARCH_TOOL_NAME]!, { query: "x" })).content[0]!.text).toBe("Cancelled.");
-    expect((await run(t(new SyntaxError("Unexpected token"))[WEB_SEARCH_TOOL_NAME]!, { query: "x" })).content[0]!.text).toBe("free-pi sent an unexpected reply. Try again.");
-    expect((await run(t(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }))[WEB_SEARCH_TOOL_NAME]!, { query: "x" })).content[0]!.text).toBe("Couldn't reach free-pi — check your connection.");
+    expect((await run(t(new SyntaxError("Unexpected token"))[WEB_SEARCH_TOOL_NAME]!, { query: "x" })).content[0]!.text).toBe("Freepi sent an unexpected reply. Try again.");
+    expect((await run(t(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }))[WEB_SEARCH_TOOL_NAME]!, { query: "x" })).content[0]!.text).toBe("Couldn't reach Freepi — check your connection.");
   });
 
   test("network error and timeout return text, never throw", async () => {
     const tools = setup((async () => { throw new Error("boom"); }) as unknown as typeof fetch);
-    expect((await run(tools[WEB_SEARCH_TOOL_NAME]!, { query: "x" })).content[0]!.text).toBe("Couldn't reach free-pi — check your connection.");
+    expect((await run(tools[WEB_SEARCH_TOOL_NAME]!, { query: "x" })).content[0]!.text).toBe("Couldn't reach Freepi — check your connection.");
     const t2 = setup((async () => { throw new DOMException("t", "TimeoutError"); }) as unknown as typeof fetch);
-    expect((await run(t2[WEB_SEARCH_TOOL_NAME]!, { query: "x" })).content[0]!.text).toBe("free-pi took too long to answer. Try again.");
+    expect((await run(t2[WEB_SEARCH_TOOL_NAME]!, { query: "x" })).content[0]!.text).toBe("Freepi took too long to answer. Try again.");
   });
 });
 

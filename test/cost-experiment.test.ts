@@ -100,7 +100,7 @@ describe("efficiency", () => {
     const out = trimToolOutput("bash", seq, {}, "/tmp/pi-bash-1.log")!;
     const lines = out.split("\n");
     expect(lines[0]).toBe("4501");
-    expect(out).toContain("[free-pi trimmed this output to its last 500 of 5000 lines. The full output is saved in /tmp/pi-bash-1.log; read it with offset/limit or search it with grep.]");
+    expect(out).toContain("[Freepi trimmed this output to its last 500 of 5000 lines. The full output is saved in /tmp/pi-bash-1.log; read it with offset/limit or search it with grep.]");
     expect(out).not.toContain("Showing lines");
   });
 
@@ -116,27 +116,27 @@ describe("efficiency", () => {
     expect(out.startsWith("line 1\n")).toBe(true);
     expect(out).toContain("line 500\n");
     expect(out).not.toContain("line 501");
-    expect(out).toContain("[free-pi trimmed this output to lines 1-500. Use read with offset=501 and a limit, or grep, to see more.]");
+    expect(out).toContain("[Freepi trimmed this output to lines 1-500. Use read with offset=501 and a limit, or grep, to see more.]");
     expect(trimToolOutput("read", text, { offset: 1001 })).toContain("lines 1001-1500. Use read with offset=1501");
   });
 
   test("the 16KB cap applies when lines are long", () => {
     const text = Array.from({ length: 100 }, () => "y".repeat(300)).join("\n"); // 30KB, 100 lines
     const out = trimToolOutput("read", text, {})!;
-    expect(Buffer.byteLength(out.split("\n\n[free-pi")[0]!)).toBeLessThanOrEqual(16 * 1024);
+    expect(Buffer.byteLength(out.split("\n\n[Freepi")[0]!)).toBeLessThanOrEqual(16 * 1024);
   });
 
   test("a single very long line cannot bypass the 16KB cap (bash keeps its end, read its start) and says so", () => {
     const line = "z".repeat(200_000);
     const b = trimToolOutput("bash", `${line}\n\n[Showing last 50KB of line 1 (line is 195.3KB). Full output: /tmp/f.log]`, {}, "/tmp/f.log")!;
-    expect(Buffer.byteLength(b.split("\n\n[free-pi")[0]!)).toBeLessThanOrEqual(16 * 1024);
+    expect(Buffer.byteLength(b.split("\n\n[Freepi")[0]!)).toBeLessThanOrEqual(16 * 1024);
     expect(b).toContain("The first line shown is cut partway");
     expect(b).not.toContain("Showing last");
     const r = trimToolOutput("read", `short\n${line}`, {})!;
-    expect(Buffer.byteLength(r.split("\n\n[free-pi")[0]!)).toBeLessThanOrEqual(16 * 1024);
+    expect(Buffer.byteLength(r.split("\n\n[Freepi")[0]!)).toBeLessThanOrEqual(16 * 1024);
     expect(r).toContain("lines 1-1. Use read with offset=2");
     const r2 = trimToolOutput("read", line, { offset: 2 })!; // continuing from offset=2 reaches the long line itself
-    expect(Buffer.byteLength(r2.split("\n\n[free-pi")[0]!)).toBeLessThanOrEqual(16 * 1024);
+    expect(Buffer.byteLength(r2.split("\n\n[Freepi")[0]!)).toBeLessThanOrEqual(16 * 1024);
     expect(r2).toContain("Line 2 is cut partway");
   });
 

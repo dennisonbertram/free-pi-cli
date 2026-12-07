@@ -231,9 +231,9 @@ export function formatLimitNotice(
       // Enforced on paid credit too, and the wait is old spend leaving the window: no refill, no /buy-credits.
       return `You've reached your usage limit for now.${when ? ` Back ${when}.` : ""}`;
     case "queue_wait":
-      return `free-pi is busy right now. ${when ? `Try again ${when}, or keep going with /buy-credits.` : "Try again soon, or keep going with /buy-credits."}${resets()}`;
+      return `Freepi is busy right now. ${when ? `Try again ${when}, or keep going with /buy-credits.` : "Try again soon, or keep going with /buy-credits."}${resets()}`;
     case "global_cap":
-      return `free-pi has reached its shared daily limit; this isn't your limit.${when ? ` Back ${when}.` : ""}${resets()}`;
+      return `Freepi has reached its shared daily limit; this isn't your limit.${when ? ` Back ${when}.` : ""}${resets()}`;
   }
   const label = LIMIT_NOTICE_LABELS[fields.limit] ?? fields.limit.replace(/_/g, " ");
   const bits = [label];

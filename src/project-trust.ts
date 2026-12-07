@@ -21,7 +21,7 @@ import { hasTrustRequiringProjectResources, ProjectTrustStore } from "@earendil-
 import { styleYesNo } from "./prelaunch-style";
 
 export const PROJECT_TRUST_PROMPT =
-  "This folder has project settings for free-pi (.pi/ or .agents/skills), which can run code such as MCP servers and extensions. Trust this folder? [y/N] ";
+  "This folder has project settings for Freepi (.pi/ or .agents/skills), which can run code such as MCP servers and extensions. Trust this folder? [y/N] ";
 
 export interface ProjectTrustDeps {
   hasTrustRequiringResources?: (cwd: string) => boolean;

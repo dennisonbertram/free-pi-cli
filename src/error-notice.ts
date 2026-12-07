@@ -44,9 +44,9 @@ export const PREMIUM_MODEL_NOTICE = "This model needs premium credits. Get some 
 export const PROVIDER_FAILING_NOTICE = "This model's provider is failing right now. Try again in a moment, or switch models with /model.";
 
 /** Shown for a 401 envelope: the stored token is no longer valid. */
-export const SIGNIN_EXPIRED_NOTICE = "Your free-pi sign-in has expired. Run /login, or restart free-pi-cli.";
+export const SIGNIN_EXPIRED_NOTICE = "Your Freepi sign-in has expired. Run /login, or restart free-pi-cli.";
 
-export const CONNECTION_NOTICE = "Can't reach free-pi right now (connection error). Check your internet connection.";
+export const CONNECTION_NOTICE = "Can't reach Freepi right now (connection error). Check your internet connection.";
 /** Shown for an empty-body 499 (the openai SDK text "499 status code (no body)"). No automatic resend: the server may already have reached the model, and output or tool calls may have happened. */
 export const INTERRUPTED_NOTICE = "The request was interrupted before it finished. You can send your message again.";
 export const CONTENT_FILTER_NOTICE = "The model's reply was blocked by a content filter. Try rephrasing your request.";
@@ -261,7 +261,7 @@ export function byoErrorText(provider: unknown, raw: string): string | undefined
   const name = byoProviderLabel(provider);
   const text = raw.trim();
   const status = /^(\d{3})\b/.exec(text)?.[1] ?? /\b(?:status code|HTTP)\s*(\d{3})\b/i.exec(text)?.[1];
-  const switchBack = "/model to switch to a free-pi model.";
+  const switchBack = "/model to switch to a Freepi model.";
   if (status === "401" || status === "403") return `${name} did not accept your API key (HTTP ${status}). Run /connect to replace it, or ${switchBack}`;
   if (status === "402") return `${name} says your account is out of credit (HTTP 402). Add credit at ${name}, or ${switchBack}`;
   if (status === "429") return `${name} is rate-limiting your key (HTTP 429). Wait a minute, or ${switchBack}`;

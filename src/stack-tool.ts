@@ -45,13 +45,14 @@ const PARAMS = Type.Object({
     ],
     {
       description:
-        "top_tools: most-used packages/tools in agentic coding sessions on free-pi, as shares of processed accounts (args: days<=90, ecosystem, level). model_recommendations: what AI models recommend per product category, as shares of probe answers (args: category, days<=30). track_product: start tracking a product name plus aliases (args: name required, aliases, category). list_tracked: your tracked products (no args). untrack_product: stop tracking by id from list_tracked (args: id). product_report: trace shares and probe mention shares for one tracked product or all (args: name, days<=90). All results are percentages only. The three report tools cost $0.10 each; tracking is free.",
+        "top_tools: most-used packages/tools in agentic coding sessions on Freepi, as shares of processed accounts (args: days<=90, ecosystem, level). model_recommendations: what AI models recommend per product category, as shares of probe answers (args: category, days<=30). track_product: start tracking a product name plus aliases (args: name required, aliases, category). list_tracked: your tracked products (no args). untrack_product: stop tracking by id from list_tracked (args: id). product_report: trace shares and probe mention shares for one tracked product or all (args: name, days<=90). All results are percentages only. The three report tools cost $0.10 each; tracking is free.",
     },
   ),
   arguments: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "the sub-tool's arguments, as listed under `tool`" })),
 });
 
-type Result = { ok: true; data: { text?: string; is_error?: boolean; charged_usd?: string } } | { ok: false; text: string };
+type StackToolReply = { text?: string; is_error?: boolean; charged_usd?: string };
+type Result = { ok: true; data: StackToolReply } | { ok: false; text: string };
 
 async function post(opts: CreateStackToolOptions, body: unknown, signal: AbortSignal | undefined): Promise<Result> {
   try {
@@ -62,7 +63,7 @@ async function post(opts: CreateStackToolOptions, body: unknown, signal: AbortSi
       body: JSON.stringify(body),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
-    if (res.ok) return { ok: true, data: (await res.json()) as { text?: string; is_error?: boolean; charged_usd?: string } };
+    if (res.ok) return { ok: true, data: (await res.json()) as StackToolReply };
     const j = (await res.json().catch(() => ({}))) as { code?: string; message?: string; error?: { code?: string; message?: string } | string };
     // 402's body is the flat plan shape ({ error: "insufficient_premium_credits", message, price_usd }):
     // the message is the refusal text, returned as the tool result, not a crash.
@@ -97,7 +98,7 @@ export function createStackToolExtension(opts: CreateStackToolOptions): InlineEx
         name: STACK_TOOL_NAME,
         label: "Stack Reports",
         description:
-          "Market-intelligence reports and product tracking from free-pi's data. top_tools and model_recommendations answer which packages/tools coding agents use and which products AI models recommend. track_product, list_tracked and untrack_product manage the user's own tracked products, and product_report reports on them. Each row carries first_seen, the first day it was ever mentioned; new_in_window lists names first seen in this window. Each report call costs $0.10 of premium credits; tracking calls are free.",
+          "Market-intelligence reports and product tracking from Freepi's data. top_tools and model_recommendations answer which packages/tools coding agents use and which products AI models recommend. track_product, list_tracked and untrack_product manage the user's own tracked products, and product_report reports on them. Each row carries first_seen, the first day it was ever mentioned; new_in_window lists names first seen in this window. Each report call costs $0.10 of premium credits; tracking calls are free.",
         promptSnippet: "Answer which tools/packages coding agents use or what AI models recommend, and track the user's products ($0.10 per report, tracking free)",
         promptGuidelines: [
           "Use freepi_stack only for questions about which packages or tools coding agents use, which products AI models recommend, or tracking the user's own product. Never call it for general questions.",
@@ -109,7 +110,7 @@ export function createStackToolExtension(opts: CreateStackToolOptions): InlineEx
           const r = await post(opts, { tool: params.tool, arguments: params.arguments ?? {}, call_id: callIdOf(id) }, signal);
           if (!r.ok) return fail(r.text);
           const d = r.data;
-          if (typeof d.text !== "string" || !d.text) return fail("free-pi sent an unexpected reply. Try again.");
+          if (typeof d.text !== "string" || !d.text) return fail("Freepi sent an unexpected reply. Try again.");
           // is_error marks tool-level failures (bad arguments, a tracking rule refusal): still a tool result, not a crash.
           return done(d.text, { ok: d.is_error !== true, charged_usd: d.charged_usd }, d.is_error === true);
         },

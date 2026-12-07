@@ -327,9 +327,9 @@ interface BoxRow {
   style?: (text: string) => string;
 }
 
-const SIGNIN_BOX_TITLE = "Sign in to FreePi";
+const SIGNIN_BOX_TITLE = "Sign in to Freepi";
 /** The device-code box: that flow is GitHub only. */
-const DEVICE_BOX_TITLE = "Sign in to FreePi with GitHub";
+const DEVICE_BOX_TITLE = "Sign in to Freepi with GitHub";
 const SIGNIN_BOX_SUBTITLE = "Free daily allowance";
 /** Widest row text kept inside the box: 2 spaces + text + 2 spaces + 2 borders stay within 80 columns. */
 const MAX_BOX_ROW = 74;

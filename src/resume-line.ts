@@ -49,7 +49,7 @@ export function rewriteResumeLine(chunk: string): string {
  * herdr label the pane from that title, so rewrite the leading name.
  */
 export function rewriteTerminalTitle(chunk: string): string {
-  return chunk.includes("\u001b]0;π - ") ? chunk.replaceAll("\u001b]0;π - ", "\u001b]0;free-pi - ") : chunk;
+  return chunk.includes("\u001b]0;π - ") ? chunk.replaceAll("\u001b]0;π - ", "\u001b]0;Freepi - ") : chunk;
 }
 
 /** Names this process "free-pi" for `ps`, `top` and tools that read the process title. */
@@ -75,7 +75,7 @@ export function reportHerdrDisplayName(
   const { HERDR_ENV, HERDR_PANE_ID, HERDR_BIN_PATH } = env;
   if (HERDR_ENV !== "1" || !HERDR_PANE_ID || !HERDR_BIN_PATH) return;
   try {
-    run(HERDR_BIN_PATH, ["pane", "report-metadata", HERDR_PANE_ID, "--source", "free-pi", "--display-agent", "free-pi"]);
+    run(HERDR_BIN_PATH, ["pane", "report-metadata", HERDR_PANE_ID, "--source", "free-pi", "--display-agent", "Freepi"]);
   } catch {}
 }
 

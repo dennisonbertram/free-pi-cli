@@ -31,7 +31,7 @@ export const TIPS: readonly Tip[] = [
   { text: "/buy-credits tops up when you run out for the day." },
   { text: "/feedback sends us a note about what worked and what didn't." },
   { text: "npx -y free-pi-cli mcp add connects your own MCP servers." },
-  { text: "Have your own model API key? /connect lets free-pi use it.", needsByo: true },
+  { text: "Have your own model API key? /connect lets Freepi use it.", needsByo: true },
 ];
 
 const IMPORT_TIP = TIPS.findIndex((t) => t.needsImportSession);

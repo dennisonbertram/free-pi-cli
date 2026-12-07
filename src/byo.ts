@@ -138,7 +138,7 @@ export function originProblem(providerId: string, urls: ReadonlyArray<string | u
       origin = url;
     }
     if (!allowed.has(origin)) {
-      return `Refused: ${providerId} is configured to send requests to ${origin}, not ${official}. Your key was not sent. Check models.json in your free-pi agent folder (~/.free-pi/agent).`;
+      return `Refused: ${providerId} is configured to send requests to ${origin}, not ${official}. Your key was not sent. Check models.json in your Freepi agent folder (~/.free-pi/agent).`;
     }
   }
   return undefined;
@@ -155,7 +155,7 @@ export function validateByoKey(providerId: string, key: string): string | undefi
   }
   // pi treats a token containing "sk-ant-oat" as a Claude subscription login and sends it with Claude Code's identity.
   if (providerId === "anthropic" && key.includes("sk-ant-oat")) {
-    return "That is a Claude subscription token, not an API key. free-pi accepts Anthropic API keys only (sk-ant-api...).";
+    return "That is a Claude subscription token, not an API key. Freepi accepts Anthropic API keys only (sk-ant-api...).";
   }
   return undefined;
 }
@@ -306,7 +306,7 @@ export async function withFileLock<T>(lockPath: string, fn: () => Promise<T>, ti
         }
         continue;
       }
-      if (Date.now() > deadline) throw new Error("Another free-pi session is updating your keys. Try again in a moment.");
+      if (Date.now() > deadline) throw new Error("Another Freepi session is updating your keys. Try again in a moment.");
       await new Promise((r) => setTimeout(r, 20));
     }
   }
@@ -438,7 +438,7 @@ export interface GuardableRuntime {
 /** Why one model of a BYO provider may not carry the key: an adapter other than the provider's own, or another origin. */
 function byoModelProblem(id: string, model: ModelLike, env: Record<string, string | undefined>): string | undefined {
   if (!(BYO_APIS[id] ?? []).includes(model.api ?? "")) {
-    return `Refused: ${id} is configured to use the "${model.api}" adapter, not its own. Your key was not sent. Check models.json in your free-pi agent folder (~/.free-pi/agent).`;
+    return `Refused: ${id} is configured to use the "${model.api}" adapter, not its own. Your key was not sent. Check models.json in your Freepi agent folder (~/.free-pi/agent).`;
   }
   // An empty endpoint would let the adapter fall back to its library default (or an environment variable).
   if (!model.baseUrl) return `Refused: ${id} has no endpoint configured. Your key was not sent.`;
@@ -521,7 +521,7 @@ export function guardModelRuntime(
   const models = (runtime as { models?: { authContext?: { env(name: string): Promise<string | undefined> }; resolveRefreshCredential?: RefreshCredential } }).models;
   const authContext = models?.authContext;
   const resolveRefresh = models?.resolveRefreshCredential;
-  if (!models || !authContext || !resolveRefresh) throw new Error("free-pi: pi's model runtime changed shape; refusing to start without the BYO key guard.");
+  if (!models || !authContext || !resolveRefresh) throw new Error("Freepi: pi's model runtime changed shape; refusing to start without the BYO key guard.");
   models.authContext = { ...authContext, env: async (name: string) => (BYO_ENV_VARS.includes(name) ? undefined : authContext.env(name)) };
   // pi's catalog refresh resolves a key on its own path (stored key, then models.json apiKey, then the environment) and sends it to the
   // configured catalog URL. For the five BYO providers it gets the /connect key or nothing: no key = no network refresh.
@@ -538,7 +538,7 @@ export function guardModelRuntime(
     const resolved = (await getAuth(target, overrides)) as { auth?: { baseUrl?: string }; source?: string } | undefined;
     // Belt and braces for the env rule above: a BYO provider uses only the key stored by /connect.
     if (isByoProvider(id) && resolved && resolved.source !== "stored credential") {
-      throw new Error(`Refused: free-pi uses only a ${id} key added with /connect, not one from ${resolved.source ?? "elsewhere"}. Nothing was sent.`);
+      throw new Error(`Refused: Freepi uses only a ${id} key added with /connect, not one from ${resolved.source ?? "elsewhere"}. Nothing was sent.`);
     }
     if (isByoProvider(id) && resolved?.auth?.baseUrl) {
       const after = originProblem(id, [resolved.auth.baseUrl], env);
@@ -571,11 +571,11 @@ export function guardModelRuntime(
       const stored = await store.read(id);
       const sent = (prepared as { options?: { apiKey?: string } }).options?.apiKey;
       if (!stored || stored.type !== "api_key" || sent !== stored.key) {
-        throw new Error(`Refused: free-pi sends a ${id} request only with the key added with /connect. Nothing was sent.`);
+        throw new Error(`Refused: Freepi sends a ${id} request only with the key added with /connect. Nothing was sent.`);
       }
     }
     if (ours && trimSlash(prepared.model.baseUrl) !== freePiBase) {
-      throw new Error(`Refused: free-pi's model is configured to send requests to ${prepared.model.baseUrl}, not ${freePiBase}. Nothing was sent.`);
+      throw new Error(`Refused: Freepi's model is configured to send requests to ${prepared.model.baseUrl}, not ${freePiBase}. Nothing was sent.`);
     }
     return prepared;
   };
@@ -593,7 +593,7 @@ export async function createGuardedModelRuntime(o: { agentDir: string; backend: 
   // pi does not export its auth.json store; a runtime built without `credentials` creates exactly that store, so take it from one.
   const piRuntime = await ModelRuntime.create({ authPath: join(o.agentDir, "auth.json"), modelsPath: null, refreshOnCreate: false });
   const piStore = (piRuntime as unknown as { credentials?: { store?: PiCredentialStore } }).credentials?.store;
-  if (!piStore) throw new Error("free-pi: pi's credential store changed shape; refusing to start without it.");
+  if (!piStore) throw new Error("Freepi: pi's credential store changed shape; refusing to start without it.");
   const store = createByoCredentialStore(o.backend, piStore);
   const runtime = await ModelRuntime.create({ credentials: store as never, modelsPath: join(o.agentDir, "models.json") });
   guardModelRuntime(runtime as never, store, o.freePi);
@@ -746,8 +746,8 @@ export function byoConsentText(where: string): string {
   // Four short lines, so the notice and its Yes/No fit an 80x24 terminal.
   return [
     `Your key stays on this computer (${where}) and is sent only to the provider you pick.`,
-    "The provider bills you; your free-pi allowance is not used.",
-    "No ads on a turn that runs only on your key. A turn that also uses a free-pi tool or subagent shows ads.",
+    "The provider bills you; your Freepi allowance is not used.",
+    "No ads on a turn that runs only on your key. A turn that also uses a Freepi tool or subagent shows ads.",
     "/disconnect removes the key here; revoke it on the provider's site.",
   ].join("\n");
 }
@@ -828,7 +828,7 @@ export async function byoScopedModels(runtime: ByoRuntime, agentDir?: string): P
 /** Shown when the user picks a model on their own key. */
 export function byoModelNotice(model: { provider?: string; id?: string }): string | undefined {
   if (!isByoModel(model)) return undefined;
-  return `Model: ${model.id} on your ${byoProviderLabel(model.provider)} key. No ads, unless a turn uses a free-pi tool or subagent.`;
+  return `Model: ${model.id} on your ${byoProviderLabel(model.provider)} key. No ads, unless a turn uses a Freepi tool or subagent.`;
 }
 
 /** Replace the BYO part of the running session's picker scope. An empty scope means "show everything" in pi, so it is left alone. */
@@ -853,9 +853,9 @@ export function nextCycleModel(session: ByoMode["session"], direction: string = 
   return list[direction === "backward" ? (i - 1 + list.length) % list.length : (i + 1) % list.length];
 }
 
-export const SWITCH_NOTICE_TITLE = "Switching to a free-pi model";
+export const SWITCH_NOTICE_TITLE = "Switching to a Freepi model";
 export const SWITCH_NOTICE =
-  "The conversation so far, including the turns on your own key, will be sent to free-pi. Continue?";
+  "The conversation so far, including the turns on your own key, will be sent to Freepi. Continue?";
 /** Shown as a status line, not an error, when the user answers No. */
 export const SWITCH_DECLINED = "Model not changed. The conversation stays on your own key.";
 
@@ -1016,7 +1016,7 @@ export function createByoController(opts: { agentDir: string; where?: string; ch
       const note =
         check === "limited" ? "Saved; this key can't list models, so it wasn't checked. Your first message will check it."
         : check === "unreachable" ? `Saved, but ${provider.label} could not be reached to check it.`
-        : check === "unchecked" ? `free-pi cannot check ${provider.label} keys; your first message will.`
+        : check === "unchecked" ? `Freepi cannot check ${provider.label} keys; your first message will.`
         : "Pick a model to use with your key.";
       m.showStatus(`Connected ${provider.label}. ${note}`);
       // Straight to the next step: a list of exactly this provider's models (pi's /model search would also match look-alike provider

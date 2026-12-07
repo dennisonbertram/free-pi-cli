@@ -197,10 +197,10 @@ describe("maybeSelfUpdate — only an exact server-reported version is installed
     },
   );
 
-  test("prints one short 'Updating free-pi to X…' line while the install runs", async () => {
+  test("prints one short 'Updating Freepi to X…' line while the install runs", async () => {
     const logs: string[] = [];
     await maybeSelfUpdate("notice", "0.3.0", baseDeps({ log: (m) => logs.push(m) }));
-    expect(logs[0]).toBe("Updating free-pi to 0.3.0…");
+    expect(logs[0]).toBe("Updating Freepi to 0.3.0…");
   });
 });
 

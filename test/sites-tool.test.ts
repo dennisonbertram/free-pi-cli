@@ -162,7 +162,7 @@ describe("publishSiteDir", () => {
       const { impl, calls } = fakeFetch((c) => c.url.endsWith("/sites/config") ? route() : undefined);
       const r = await publish(impl);
       expect(r.ok).toBe(false);
-      expect(r.text).toBe("FreePi Sites is not enabled on this server yet.");
+      expect(r.text).toBe("Freepi Sites is not enabled on this server yet.");
       expect(calls.length).toBe(1);
     }
   });
@@ -296,7 +296,7 @@ describe("manage_websites tool", () => {
     expect((await run(t, { action: "list" })).content[0]!.text).toContain("/login");
     resetSitesProbeCache();
     const d = tools(fakeFetch((c) => c.url.endsWith("/sites/config") ? json(200, { enabled: false }) : undefined).impl)[MANAGE_WEBSITES_TOOL_NAME];
-    expect((await run(d, { action: "list" })).content[0]!.text).toBe("FreePi Sites is not enabled on this server yet.");
+    expect((await run(d, { action: "list" })).content[0]!.text).toBe("Freepi Sites is not enabled on this server yet.");
   });
   test("network failure never throws", async () => {
     const t = tools((async () => { throw new TypeError("fetch failed"); }) as unknown as typeof fetch)[MANAGE_WEBSITES_TOOL_NAME];

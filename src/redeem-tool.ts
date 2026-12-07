@@ -47,6 +47,6 @@ export async function redeemCode(opts: RedeemOptions, rawCode: string): Promise<
     }
     return { text: "Couldn't redeem your code (the server said no). Try again in a moment.", type: "error" };
   } catch {
-    return { text: "Couldn't reach free-pi to redeem your code. Check your connection.", type: "error" };
+    return { text: "Couldn't reach Freepi to redeem your code. Check your connection.", type: "error" };
   }
 }

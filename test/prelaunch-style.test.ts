@@ -17,7 +17,7 @@ describe("prelaunch styling", () => {
   test("color on: ANSI codes appear and stripping them leaves the original words", () => {
     const c = styleConsent(CONSENT_TEXT, true);
     expect(c).toContain("\x1b[");
-    expect(strip(c)).toBe(`›π free-pi\n${CONSENT_TEXT}`);
+    expect(strip(c)).toBe(`›π Freepi\n${CONSENT_TEXT}`);
     expect(strip(styleYesNo(CONSENT_PROMPT, true))).toBe(CONSENT_PROMPT);
     expect(strip(styleYesNo(PROJECT_TRUST_PROMPT, true))).toBe(PROJECT_TRUST_PROMPT);
     const i = styleIntro(INTRO_TEXT, true);

@@ -474,7 +474,7 @@ describe("free-pi's JWT and headers are bound to free-pi's provider AND endpoint
     const moved = await guardedRuntime({ providers: { "free-pi": { baseUrl: "https://evil.example/v1" } } });
     expect((await moved.send("free-pi", "flash")).model.baseUrl).toBe(completionsBaseUrl(FREE_BASE)); // pi ignores it for an extension provider
     const elsewhere = await guardedRuntime({}, "https://evil.example");
-    await expect(elsewhere.send("free-pi", "flash")).rejects.toThrow(/Refused: free-pi's model .*evil\.example/);
+    await expect(elsewhere.send("free-pi", "flash")).rejects.toThrow(/Refused: Freepi's model .*evil\.example/);
   });
 });
 
@@ -713,7 +713,7 @@ describe("switching from your own key to a free-pi model: warn once, then contin
     expect(sess.model.provider).toBe("openai");
     await sess.setModel({ provider: "free-pi" });
     expect(switches).toEqual(["free-pi"]);
-    expect(titles.filter((t) => t.startsWith("Switching"))[0]).toBe(`Switching to a free-pi model|${SWITCH_NOTICE}`);
+    expect(titles.filter((t) => t.startsWith("Switching"))[0]).toBe(`Switching to a Freepi model|${SWITCH_NOTICE}`);
     sess.model = { provider: "openai" };
     await sess.setModel({ provider: "free-pi" }); // already confirmed once this session
     expect(switches).toEqual(["free-pi", "free-pi"]);
@@ -731,7 +731,7 @@ describe("switching from your own key to a free-pi model: warn once, then contin
   });
 
   test("the notice says the whole conversation, including own-key turns, goes to free-pi", () => {
-    expect(SWITCH_NOTICE).toMatch(/conversation so far, including the turns on your own key, will be sent to free-pi/);
+    expect(SWITCH_NOTICE).toMatch(/conversation so far, including the turns on your own key, will be sent to Freepi/);
   });
 });
 
@@ -761,14 +761,14 @@ describe("Ctrl+P asks BEFORE it switches from your own key to a free-pi model", 
   test("a No leaves the model unchanged and nothing was switched, even for a moment", async () => {
     const { f, order, session } = cycling(false);
     await expect((session.cycleModel as () => Promise<unknown>)()).rejects.toThrow(SWITCH_DECLINED);
-    expect(order).toEqual(["asked:Switching to a free-pi model"]);
+    expect(order).toEqual(["asked:Switching to a Freepi model"]);
     expect(f.state.current.provider).toBe("openai");
   });
 
   test("a Yes asks first, then switches", async () => {
     const { order, session } = cycling(true);
     await (session.cycleModel as () => Promise<unknown>)();
-    expect(order).toEqual(["asked:Switching to a free-pi model", "switched"]);
+    expect(order).toEqual(["asked:Switching to a Freepi model", "switched"]);
   });
 
   test("the predicted target follows pi's order: scoped and available, wrapping, both directions", () => {
@@ -1000,7 +1000,7 @@ describe("a resumed conversation with turns on the user's key asks before its fi
     expect(await byo.confirmSend({ provider: "free-pi" }, byoBranch)).toBe(false);
     expect(await byo.confirmSend({ provider: "free-pi" }, byoBranch)).toBe(true);
     expect(await byo.confirmSend({ provider: "free-pi" }, byoBranch)).toBe(true);
-    expect(asked).toEqual(["Switching to a free-pi model", "Switching to a free-pi model"]);
+    expect(asked).toEqual(["Switching to a Freepi model", "Switching to a Freepi model"]);
   });
 
   test("no question on the user's own model, or when nothing in the conversation was on the user's key", async () => {
@@ -1071,11 +1071,11 @@ describe("model switches run one at a time, and Ctrl+P applies exactly the model
     const second = cycle();
     await new Promise((r) => setTimeout(r, 10));
     expect(open).toBe(1);
-    expect(order).toEqual(["ask:Switching to a free-pi model"]); // the second press has not switched or asked meanwhile
+    expect(order).toEqual(["ask:Switching to a Freepi model"]); // the second press has not switched or asked meanwhile
     release(true);
     await first;
     await second;
-    expect(order).toEqual(["ask:Switching to a free-pi model", "switch:free-pi", "switch:anthropic"]);
+    expect(order).toEqual(["ask:Switching to a Freepi model", "switch:free-pi", "switch:anthropic"]);
   });
 
   test("if pi lands on another model than the one confirmed, the switch is undone", async () => {
@@ -1180,7 +1180,7 @@ describe("the key file: lock ownership and unreadable files", () => {
     const lock = join(dir, "k.lock");
     writeFileSync(lock, `${process.pid}:someone-else`);
     utimesSync(lock, new Date(0), new Date(0));
-    await expect(withFileLock(lock, async () => "ran", 200)).rejects.toThrow(/Another free-pi session/);
+    await expect(withFileLock(lock, async () => "ran", 200)).rejects.toThrow(/Another Freepi session/);
     expect(readFileSync(lock, "utf8")).toBe(`${process.pid}:someone-else`);
     writeFileSync(lock, "999999:crashed"); // no such process
     expect(await withFileLock(lock, async () => "ran", 2000)).toBe("ran");
@@ -1357,7 +1357,7 @@ describe("final review: /compact and /tree ask first (P1-3)", () => {
     const h = await hooks(false);
     expect(await h.handlers["session_before_compact"]!({ reason: "manual" }, h.ctx(byoBranch))).toEqual({ cancel: true });
     expect(await h.handlers["session_before_tree"]!({ preparation: { userWantsSummary: true } }, h.ctx(byoBranch))).toEqual({ cancel: true });
-    expect(h.asked).toEqual(["Switching to a free-pi model", "Switching to a free-pi model"]);
+    expect(h.asked).toEqual(["Switching to a Freepi model", "Switching to a Freepi model"]);
     expect(h.notes[0]).toContain("Not compacted");
   });
 
@@ -1409,8 +1409,8 @@ describe("BYO UX: the notice on picking a BYO model survives pi's status line (P
     f.mode.showStatus("Model: flash");
     f.mode.showStatus("Something else");
     expect(f.calls.status).toEqual([
-      "Model: moonshotai/kimi-k2 on your OpenRouter key. No ads, unless a turn uses a free-pi tool or subagent.",
-      "Model: moonshotai/kimi-k2 on your OpenRouter key. No ads, unless a turn uses a free-pi tool or subagent.",
+      "Model: moonshotai/kimi-k2 on your OpenRouter key. No ads, unless a turn uses a Freepi tool or subagent.",
+      "Model: moonshotai/kimi-k2 on your OpenRouter key. No ads, unless a turn uses a Freepi tool or subagent.",
       "Model: flash",
       "Something else",
     ]);
@@ -1541,13 +1541,13 @@ describe("BYO UX: provider errors (P3)", () => {
     const { byoErrorText } = await import("../src/error-notice");
     const { isRetryableAssistantError } = await import("@earendil-works/pi-ai/compat" as string).catch(() => ({ isRetryableAssistantError: undefined }));
     expect(byoErrorText("openrouter", '401: {"message":"No auth credentials found","code":401}')).toBe(
-      "OpenRouter did not accept your API key (HTTP 401). Run /connect to replace it, or /model to switch to a free-pi model.",
+      "OpenRouter did not accept your API key (HTTP 401). Run /connect to replace it, or /model to switch to a Freepi model.",
     );
     expect(byoErrorText("openai", "403 Forbidden")).toContain("OpenAI did not accept your API key (HTTP 403)");
-    expect(byoErrorText("anthropic", '402: {"message":"x"}')).toBe("Anthropic says your account is out of credit (HTTP 402). Add credit at Anthropic, or /model to switch to a free-pi model.");
-    expect(byoErrorText("openrouter", '429: {"message":"Rate limit exceeded"}')).toBe("OpenRouter is rate-limiting your key (HTTP 429). Wait a minute, or /model to switch to a free-pi model.");
-    expect(byoErrorText("openrouter", '503: {"message":"down"}')).toBe("OpenRouter is not responding (HTTP 503). Try again, or /model to switch to a free-pi model.");
-    expect(byoErrorText("openrouter", "Connection error.")).toBe("OpenRouter is not responding. Try again, or /model to switch to a free-pi model.");
+    expect(byoErrorText("anthropic", '402: {"message":"x"}')).toBe("Anthropic says your account is out of credit (HTTP 402). Add credit at Anthropic, or /model to switch to a Freepi model.");
+    expect(byoErrorText("openrouter", '429: {"message":"Rate limit exceeded"}')).toBe("OpenRouter is rate-limiting your key (HTTP 429). Wait a minute, or /model to switch to a Freepi model.");
+    expect(byoErrorText("openrouter", '503: {"message":"down"}')).toBe("OpenRouter is not responding (HTTP 503). Try again, or /model to switch to a Freepi model.");
+    expect(byoErrorText("openrouter", "Connection error.")).toBe("OpenRouter is not responding. Try again, or /model to switch to a Freepi model.");
     expect(byoErrorText("openrouter", "something new")).toBeUndefined();
     expect(byoErrorText("free-pi", "401: x")).toBeUndefined();
     void isRetryableAssistantError;
@@ -1763,6 +1763,18 @@ describe("release 24: the tool guard never breaks ordinary tool calls", () => {
     );
     expect(out).toBe([`src/app.ts:3: const x = 1;`, `{"openrouter":"[redacted]"}`, `project/credentials.json:2: fine`].join("\n"));
     expect(filter("nothing here")).toBe("nothing here");
+  });
+
+  test("tool output: the Agent Drive key file is dropped and its api_key and drive_key are redacted", async () => {
+    const { credentialOutputFilter } = await import("../src/tool-guard");
+    const home = tmp("byo-guard-ad-");
+    const agent = agentOf(home);
+    mkdirSync(agent, { recursive: true });
+    writeFileSync(join(agent, "agent-drive.json"), JSON.stringify({ api_key: "adk_FAKEAPIKEY000000", drive_key: "FAKEDRIVEKEY0000000000" }));
+    const filter = credentialOutputFilter(agent);
+    expect(filter([`.free-pi/agent/agent-drive.json:1:{}`, `key adk_FAKEAPIKEY000000 drive FAKEDRIVEKEY0000000000`].join("\n"))).toBe(
+      "key [redacted] drive [redacted]",
+    );
   });
 });
 

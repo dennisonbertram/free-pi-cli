@@ -180,7 +180,7 @@ describe("createUsageToolExtension", () => {
     const tool = registerAndGetTool(fetchImpl);
 
     const result = await tool.execute("call-1", {}, undefined, undefined, {});
-    expect(result.content[0]!.text).toBe("Your free-pi sign-in has expired. Run /login.");
+    expect(result.content[0]!.text).toBe("Your Freepi sign-in has expired. Run /login.");
     expect(result.details).toEqual({ ok: false });
   });
 
@@ -206,8 +206,8 @@ describe("fetchUsageText friendly errors", () => {
   const { fetchUsageText } = require("../src/usage-tool");
   const o = (fetchImpl: unknown) => ({ baseUrl: "https://api.test", getToken: () => "jwt", fetchImpl });
   test("network error, timeout and 503 HTML become plain sentences", async () => {
-    expect((await fetchUsageText(o(async () => { throw new TypeError("fetch failed"); }))).text).toBe("Couldn't reach free-pi — check your connection.");
-    expect((await fetchUsageText(o(async () => { throw new DOMException("t", "TimeoutError"); }))).text).toBe("free-pi took too long to answer. Try again.");
-    expect((await fetchUsageText(o(async () => new Response("<html>bad gateway</html>", { status: 503 })))).text).toBe("free-pi is having trouble right now (HTTP 503). Try again in a minute.");
+    expect((await fetchUsageText(o(async () => { throw new TypeError("fetch failed"); }))).text).toBe("Couldn't reach Freepi — check your connection.");
+    expect((await fetchUsageText(o(async () => { throw new DOMException("t", "TimeoutError"); }))).text).toBe("Freepi took too long to answer. Try again.");
+    expect((await fetchUsageText(o(async () => new Response("<html>bad gateway</html>", { status: 503 })))).text).toBe("Freepi is having trouble right now (HTTP 503). Try again in a minute.");
   });
 });

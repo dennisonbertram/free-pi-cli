@@ -143,7 +143,7 @@ describe("createBuyToolExtension", () => {
     const tool = registerAndGetTool(fetchImpl);
 
     const result = await tool.execute("call-1", {}, undefined, undefined, {});
-    expect(result.content[0]!.text).toBe("free-pi is having trouble right now (HTTP 500). Try again in a minute.");
+    expect(result.content[0]!.text).toBe("Freepi is having trouble right now (HTTP 500). Try again in a minute.");
     expect(result.details).toEqual({ ok: false });
   });
 
@@ -162,7 +162,7 @@ describe("createBuyToolExtension", () => {
     }
     expect(threw).toBe(false);
     expect(result?.details).toEqual({ ok: false });
-    expect(result?.content[0]!.text).toBe("Couldn't reach free-pi — check your connection.");
+    expect(result?.content[0]!.text).toBe("Couldn't reach Freepi — check your connection.");
   });
 
   test("makes exactly one GET request to /me, no write request of any kind", async () => {

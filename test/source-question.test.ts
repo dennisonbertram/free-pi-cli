@@ -180,7 +180,7 @@ describe("source question in the TUI", () => {
     await t.end("error");
     expect(t.titles).toEqual([]);
     await t.end("stop");
-    expect(t.titles).toEqual(["How did you find free-pi? (optional)"]);
+    expect(t.titles).toEqual(["How did you find Freepi? (optional)"]);
     expect(t.file().signup_src).toBe("asked-friend");
     await t.end("stop");
     expect(t.titles).toHaveLength(1);

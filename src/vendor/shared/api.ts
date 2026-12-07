@@ -740,6 +740,40 @@ export const ToolSvgResponseSchema = z.object({
 });
 export type ToolSvgResponse = z.infer<typeof ToolSvgResponseSchema>;
 
+/** POST /tools/tweet: request body for human-voice tweet drafting (Inkling-2-Mini-tweet-v5). */
+export const ToolTweetRequestSchema = z.object({
+  spark: z.string().trim().min(4).max(600),
+  num_candidates: z.number().int().min(4).max(12).default(8),
+  top_k: z.number().int().min(1).max(5).default(3),
+  temperature: z.number().min(0.3).max(1.2).default(0.76),
+});
+export type ToolTweetRequest = z.infer<typeof ToolTweetRequestSchema>;
+
+export const ToolTweetDraftSchema = z.object({
+  text: z.string().max(2000),
+  human_score: z.number(),
+  gate_score: z.number(),
+  violations: z.array(z.string()),
+  spark_faithful: z.boolean(),
+  logic_ok: z.boolean().nullable(),
+  logic_faithful: z.boolean().nullable(),
+});
+export type ToolTweetDraft = z.infer<typeof ToolTweetDraftSchema>;
+
+/** POST /tools/tweet: ranked human-voice tweet drafts returned by the RunPod worker. */
+export const ToolTweetResponseSchema = z.object({
+  drafts: z.array(ToolTweetDraftSchema),
+  candidates_generated: z.number().int().min(0),
+  model: z.string(),
+  elapsed_ms: z.number().int().min(0),
+  usage: z.object({
+    prompt_tokens: z.number().int().min(0),
+    completion_tokens: z.number().int().min(0),
+  }),
+  cost_usd: z.string(),
+});
+export type ToolTweetResponse = z.infer<typeof ToolTweetResponseSchema>;
+
 // Extra wallet fields on POST /internal/account-stats. The split fields are sent only when CREDIT_TIERS_ENABLED=true.
 export type AccountStatsWallet = {
   balance_credits: number;

@@ -142,7 +142,7 @@ async function resolveAttribution(agentDir: string, argv: readonly string[]) {
   return { attribution: merged };
 }
 
-export const GUEST_SIGNIN_PROMPT = `You're using free-pi as a guest. ${LOGIN_REWARD_LINE}\nPress Enter to sign in, or Esc to keep going as a guest.`;
+export const GUEST_SIGNIN_PROMPT = `You're using Freepi as a guest. ${LOGIN_REWARD_LINE}\nPress Enter to sign in, or Esc to keep going as a guest.`;
 
 /** Enter = sign in, a bare Esc = stay a guest, Ctrl-C = abort. Anything else (arrow keys, letters) is ignored. */
 export function parseGuestSigninKey(raw: string): "signin" | "guest" | "aborted" | undefined {
@@ -217,14 +217,14 @@ async function loginFlow(
 
 export const SIGNIN_UNFINISHED_LINE = "Sign-in didn't finish. Run npx -y free-pi-cli@latest again when you're ready.";
 export const SIGNIN_NEEDS_TERMINAL_LINE =
-  "Your free-pi sign-in has expired and this run can't prompt. Run free-pi interactively to sign in.";
+  "Your Freepi sign-in has expired and this run can't prompt. Run Freepi interactively to sign in.";
 
 /** Pre-TUI end of a sign-in the user cancelled or let time out. */
 function loginEndLine(err: unknown): string {
   return err instanceof LoginDeniedError ? LOGIN_DENIED_LINE : LOGIN_TIMEOUT_LINE;
 }
-export const SIGNIN_EXPIRED_LINE = `Your free-pi sign-in has expired. ${LOGIN_REWARD_LINE}`;
-export const DECLINED_CALM_LINE = "OK, free-pi won't start. Run it again if you change your mind.";
+export const SIGNIN_EXPIRED_LINE = `Your Freepi sign-in has expired. ${LOGIN_REWARD_LINE}`;
+export const DECLINED_CALM_LINE = "OK, Freepi won't start. Run it again if you change your mind.";
 
 function validateSessionId(value: string): string | undefined {
   try {
@@ -381,7 +381,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
 
   let stored = await loadCredentials(deps.credentialsPath).catch((err) => {
     const reason = err instanceof Error ? err.message : String(err);
-    deps.log(`Couldn't read ${deps.credentialsPath}: ${reason}. Resolve the file error and run free-pi again.`);
+    deps.log(`Couldn't read ${deps.credentialsPath}: ${reason}. Resolve the file error and run Freepi again.`);
     return undefined;
   });
   if (stored === undefined) return 1;
@@ -404,7 +404,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   }
   let credentialIssuer = stored?.issuer;
   if (credentialIssuer && credentialIssuer !== startupOrigin) {
-    deps.log(`The stored sign-in belongs to a different free-pi server (${credentialIssuer}). Restore that server URL or run free-pi-cli logout to clear the stored sign-in.`);
+    deps.log(`The stored sign-in belongs to a different Freepi server (${credentialIssuer}). Restore that server URL or run free-pi-cli logout to clear the stored sign-in.`);
     return 1;
   }
 

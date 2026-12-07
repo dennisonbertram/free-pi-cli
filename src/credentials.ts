@@ -102,7 +102,7 @@ async function withCredentialsLock<T>(credentialsPath: string, fn: () => Promise
       await unlink(lockPath).catch(() => {});
       continue;
     }
-    if (Date.now() > deadline) throw new Error(`credentials are locked by another free-pi (${lockPath}); try again`);
+    if (Date.now() > deadline) throw new Error(`credentials are locked by another Freepi (${lockPath}); try again`);
     await new Promise((r) => setTimeout(r, 25));
   }
   try {
@@ -114,7 +114,7 @@ async function withCredentialsLock<T>(credentialsPath: string, fn: () => Promise
 
 export class CredentialsChangedError extends Error {
   constructor() {
-    super("Credentials changed because another terminal signed in. Run free-pi again to use that sign-in.");
+    super("Credentials changed because another terminal signed in. Run Freepi again to use that sign-in.");
   }
 }
 

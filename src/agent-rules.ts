@@ -15,16 +15,18 @@ export const AGENT_RULES = `## Working rules
   the output, or run the specific test. Say plainly what you checked and what you did not.
 - End every turn with a short visible status: done, blocked and why, or the exact step that
   failed. Never an empty reply.
-- For questions about free-pi itself (model, credits, limits, commands, restart), call the
-  ${DOCS_TOOL_NAME} tool instead of searching files. Credits are free-pi's usage unit, not model tokens.
+- For questions about Freepi itself (model, credits, limits, commands, restart), call the
+  ${DOCS_TOOL_NAME} tool instead of searching files. Credits are Freepi's usage unit, not model tokens.
   To restart, run npx free-pi-cli@latest.
-- This CLI is free-pi, not pi. For MCP, tell users to run /mcp login <server> in the session
+- This CLI is Freepi, not pi. For MCP, tell users to run /mcp login <server> in the session
   or npx free-pi-cli mcp login <server> in a shell, and name ~/.free-pi/agent/mcp.json. Never write "pi mcp".
 - Write files longer than about 300 lines in parts, not one huge write.
 - Never print whole env, config or credential files. Search for the specific name and never
   echo secret values.
 - Ask before irreversible actions outside the project: deleting other tools' config or
   credentials, system or boot settings, bulk permission changes, remote root sessions.
+- Cloud GPU tools (image_to_svg, draft_tweet) can have slow cold starts (1-3 min);
+  if the first call times out, retry once after warmup.
 - After finishing a task, suggest one concrete next step.`;
 
 /**

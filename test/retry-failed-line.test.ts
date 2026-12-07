@@ -67,7 +67,7 @@ test("trust warning says restart free-pi-cli", () => {
   expect(children[1].build!()).toBe("not trusted. Use /trust, then restart free-pi-cli.");
 });
 
-test("bug hint says free-pi", () => {
+test("bug hint says Freepi", () => {
   const children: { build?: () => string }[] = [];
   const mode = {
     showError() {},
@@ -79,7 +79,7 @@ test("bug hint says free-pi", () => {
   };
   installRetryFailedLine(mode);
   mode.suggestBugReport();
-  expect(children[0].build!()).toBe("If this looks like a free-pi bug, /bug sends a report.");
+  expect(children[0].build!()).toBe("If this looks like a Freepi bug, /bug sends a report.");
 });
 
 describe("repeated retry errors", () => {

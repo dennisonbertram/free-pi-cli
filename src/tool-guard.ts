@@ -33,11 +33,11 @@ export interface GuardPlace {
 const pathsFor = (platform: NodeJS.Platform) => (platform === "win32" ? win32 : posix);
 const hereNow = (cwd: string = process.cwd()): GuardPlace => ({ cwd, home: homedir(), platform: process.platform });
 
-/** The files that hold free-pi credentials: the free-pi JWT, pi's auth.json, and the BYO key file used where there is no Keychain. */
+/** The files that hold free-pi credentials: the free-pi JWT, pi's auth.json, the Agent Drive key and token (agent-drive.json), and the BYO key file used where there is no Keychain. */
 export function credentialFiles(agentDir: string, platform: NodeJS.Platform = process.platform): string[] {
   const P = pathsFor(platform);
   const dir = P.resolve(agentDir);
-  return [P.join(dir, "credentials.json"), P.join(dir, "auth.json"), P.join(P.dirname(dir), "byo-credentials.json")];
+  return [P.join(dir, "credentials.json"), P.join(dir, "auth.json"), P.join(dir, "agent-drive.json"), P.join(P.dirname(dir), "byo-credentials.json")];
 }
 
 /** pi's normalizeWindowsShellPath (dist/utils/paths.js): Git Bash, MSYS, Cygwin and WSL drive paths become C:\... paths. */
@@ -226,7 +226,7 @@ export function credentialAccessReason(agentDir: string, toolName: string, input
   try {
     const at: GuardPlace = { ...hereNow(), ...place };
     const args = (input ?? {}) as Record<string, unknown>;
-    const reason = "free-pi's stored credentials are off limits to tools";
+    const reason = "Freepi's stored credentials are off limits to tools";
     const creds = credentialTargets(agentDir, at.platform);
     if (toolName === "bash") {
       const cmd = typeof args.command === "string" ? args.command : "";
@@ -252,10 +252,10 @@ export function credentialAccessReason(agentDir: string, toolName: string, input
 
 // Fields that hold a secret in free-pi's credentials.json and pi's auth.json. Anything else (issuer URLs, ids, emails, expiry times,
 // types) is never redacted.
-const SECRET_FIELD = /^(?:token|key|api_?key|secret|client_?secret|password|access|refresh|access_?token|refresh_?token|id_?token)$/i;
+const SECRET_FIELD = /^(?:token|key|api_?key|drive_?key|secret|client_?secret|password|access|refresh|access_?token|refresh_?token|id_?token)$/i;
 
 /**
- * The secret values in free-pi's credential files, read fresh each time: credentials.json and auth.json secret fields (SECRET_FIELD, at
+ * The secret values in free-pi's credential files, read fresh each time: credentials.json, auth.json and agent-drive.json secret fields (SECRET_FIELD, at
  * any depth), and every value of the BYO key file (it maps a provider to its key).
  */
 function secretValues(agentDir: string): string[] {
@@ -270,8 +270,8 @@ function secretValues(agentDir: string): string[] {
       else if (x && typeof x === "object") collect(x);
     }
   };
-  const [credentials, auth, byoFile] = credentialFiles(agentDir);
-  for (const f of [credentials!, auth!]) {
+  const [credentials, auth, agentDrive, byoFile] = credentialFiles(agentDir);
+  for (const f of [credentials!, auth!, agentDrive!]) {
     try {
       collect(JSON.parse(readFileSync(f, "utf8")));
     } catch {
@@ -371,7 +371,7 @@ export function createToolGuardExtension(opts: CreateToolGuardOptions): InlineEx
         // maximally-destructive terminate would hard-kill a live session on
         // the false-positive path where the SDK ever emits a legit tool under
         // an unlisted name. Blocking the one call already stops the rogue tool.
-        return { block: true, reason: "tool not permitted in the free-pi distro" };
+        return { block: true, reason: "tool not permitted in the Freepi distro" };
       });
     },
   };

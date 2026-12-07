@@ -150,7 +150,7 @@ export function createSitesToolExtension(opts: CreateSitesToolOptions): InlineEx
         label: "Manage Websites",
         description:
           "Look after the user's published websites: list them, show one site's status and versions, roll back to an earlier version, read what visitors submitted (only when the user asks), or unpublish (only after the user confirms; pass confirm: true).",
-        promptSnippet: "List, check, roll back, read visitor data from, or unpublish the user's FreePi websites",
+        promptSnippet: "List, check, roll back, read visitor data from, or unpublish the user's Freepi websites",
         parameters: MANAGE_PARAMS,
         async execute(_id, params, signal) {
           const r = await runManageWebsitesAction(client(), params as ManageParams, signal);

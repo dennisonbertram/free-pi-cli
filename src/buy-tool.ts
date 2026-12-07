@@ -75,8 +75,8 @@ export function createBuyToolExtension(opts: CreateBuyToolOptions): InlineExtens
         name: BUY_TOOL_NAME,
         label: "Buy Credits",
         description:
-          "Opens the free-pi buy-credits page in your browser (and prints the URL, for SSH sessions with no browser). Read-only against the server, takes no arguments.",
-        promptSnippet: "Buy more free-pi credits",
+          "Opens the Freepi buy-credits page in your browser (and prints the URL, for SSH sessions with no browser). Read-only against the server, takes no arguments.",
+        promptSnippet: "Buy more Freepi credits",
         parameters: PARAMS,
         async execute() {
           const page = await resolveBuyPage(opts);

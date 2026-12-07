@@ -20,9 +20,9 @@ export function createDocsToolExtension(): InlineExtension {
     factory(pi: ExtensionAPI) {
       pi.registerTool({
         name: DOCS_TOOL_NAME,
-        label: "About free-pi",
-        description: "Returns the built-in free-pi guide. Read-only, takes no arguments, makes no network calls.",
-        promptSnippet: "Explain free-pi itself: what it is, how the free allowance and ads work, credits, and the free-pi slash commands",
+        label: "About Freepi",
+        description: "Returns the built-in Freepi guide. Read-only, takes no arguments, makes no network calls.",
+        promptSnippet: "Explain Freepi itself: what it is, how the free allowance and ads work, credits, and the Freepi slash commands",
         parameters: PARAMS,
         async execute() {
           return {
@@ -40,7 +40,7 @@ export function createDocsToolExtension(): InlineExtension {
 // binary. Keep pi's pointers and append this short correction (it is in the
 // system prompt of every request). Skipped when a custom prompt replaced pi's.
 export const FREE_PI_DOCS_SECTION = `
-- free-pi: for questions about free-pi itself call ${DOCS_TOOL_NAME}. In pi docs, replace \`pi mcp login <server>\` with \`npx -y free-pi-cli mcp login <server>\` (or /mcp login inside a session), and ~/.pi with ~/.free-pi/agent.`;
+- Freepi: for questions about Freepi itself call ${DOCS_TOOL_NAME}. In pi docs, replace \`pi mcp login <server>\` with \`npx -y free-pi-cli mcp login <server>\` (or /mcp login inside a session), and ~/.pi with ~/.free-pi/agent.`;
 
 export function createDocsSectionExtension(): InlineExtension {
   return {

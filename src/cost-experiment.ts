@@ -83,12 +83,12 @@ export function trimToolOutput(
       ? `The full output is saved in ${fullOutputPath}; read it with offset/limit or search it with grep.`
       : "Rerun the command with head, tail, sed -n or grep to see other parts.";
     const cut = partial ? " The first line shown is cut partway because the line is very long." : "";
-    return `${shown}\n\n[free-pi trimmed this output to its last ${shown.split("\n").length} of ${total} lines.${cut} ${where}]${tail}`;
+    return `${shown}\n\n[Freepi trimmed this output to its last ${shown.split("\n").length} of ${total} lines.${cut} ${where}]${tail}`;
   }
   const offset = Number(input.offset) > 0 ? Number(input.offset) : 1;
   const last = offset + shown.split("\n").length - 1;
   const cut = partial ? ` Line ${last} is cut partway because the line is very long; use grep to find what you need in it.` : "";
-  return `${shown}\n\n[free-pi trimmed this output to lines ${offset}-${last}.${cut} Use read with offset=${partial ? last : last + 1} and a limit, or grep, to see more.]${tail}`;
+  return `${shown}\n\n[Freepi trimmed this output to lines ${offset}-${last}.${cut} Use read with offset=${partial ? last : last + 1} and a limit, or grep, to see more.]${tail}`;
 }
 
 /** Counts consecutive identical failing tool calls; true on every REPEAT_LIMIT-th. */

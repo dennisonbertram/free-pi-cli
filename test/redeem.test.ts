@@ -96,7 +96,7 @@ describe("/redeem", () => {
       throw new Error("ECONNREFUSED");
     });
     expect(notes).toHaveLength(1);
-    expect(notes[0]!.msg).toContain("Couldn't reach free-pi");
+    expect(notes[0]!.msg).toContain("Couldn't reach Freepi");
     expect(notes[0]!.msg).not.toContain("ECONNREFUSED");
   });
 

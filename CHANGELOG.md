@@ -5,16 +5,32 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.31] - 2026-12-07
+
+### Added
+- Agent Drive for signed-in users: the `agent_drive_save`, `agent_drive_get` and `agent_drive_list` tools let Freepi save plans, reports and handoff notes to encrypted storage that follows you across machines. The encryption key stays on your machine. Guest sessions do not get Agent Drive.
+- `/drive` command with `status`, `ls`, `backup`, `import` and `help` subcommands to see and manage your Agent Drive. `/drive status` is shown as information, not a warning.
+- New bundled skills: `documents-pdf`, `presentations`, `spreadsheets-finance`, `data-models`, `knowledge-work`, and the CAD skills `3d-cad`, `cad-dxf`, `cad-gltf`, `cad-print-mesh` and `cad-step`.
+
+### Changed
+- Public display text now says "Freepi" instead of the previous product spelling.
+- The agent prompt now notes that cloud GPU tools can take extra time on a cold start.
+
+## [0.6.30] - 2026-12-02
+
+### Fixed
+- `image_to_svg` (image to editable SVG) is now available to the agent. In 0.6.29 it was registered but left off the tool allowlist, so `tool_search` could not find it. It also now counts as a Freepi server tool for ads on bring-your-own-key turns.
+
 ## [0.6.29] - 2026-12-02
 
 ### Added
-- Native [Herdr](https://herdr.dev) support: when running inside a Herdr pane, FreePi automatically reports `idle`, `working`, and `blocked` state to the sidebar and registers `npx --yes free-pi-cli@latest --session <id>` for session restore after a Herdr restart. Off outside Herdr (`FREEPI_HERDR=0` or `{"herdr": false}` disables it).
+- Native [Herdr](https://herdr.dev) support: when running inside a Herdr pane, Freepi automatically reports `idle`, `working`, and `blocked` state to the sidebar and registers `npx --yes free-pi-cli@latest --session <id>` for session restore after a Herdr restart. Off outside Herdr (`FREEPI_HERDR=0` or `{"herdr": false}` disables it).
 - Free-first `/model` picker: free models appear at the top with access labels and a divider above credit-only models.
 - `create_svg` deferred tool (RunPod Unlimited-SVG) and `/gift` owner credit-code minting.
 - `create_video` takes video LINKS as camera references too: `reference_video_links` accepts `{url, start_seconds, end_seconds}` entries (e.g. a YouTube watch link), downloads only that section at up to 720p with yt-dlp + ffmpeg, re-encodes it to mp4 and attaches it exactly like a local `reference_videos` clip — up to 3 references counting files and links, billed per clip second. Both binaries must be on PATH; when they are missing the tool prints the install command for your OS and never installs anything itself.
 
 ### Changed
-- In an upcoming trial, FreePi may add a small test file before a coding change if your project has no tests. You can ask it to skip the test.
+- In an upcoming trial, Freepi may add a small test file before a coding change if your project has no tests. You can ask it to skip the test.
 - `create_artifact` no longer publishes to a public URL: it saves the page into the project's `artifacts/` folder (in a topic subfolder the model picks) and rebuilds `artifacts/index.html` so every artifact is browsable from disk. Nothing is uploaded. here.now support is removed entirely.
 - `free_pi_sites` is split into two tools: `create_website` publishes or updates a site from a folder, and `manage_websites` lists, checks status, rolls back, reads visitor data (only when asked) and unpublishes (with `confirm: true`). Same server API, checks and result text as before. The `freepi-sites` skill is updated to match, including the rule for choosing between `create_artifact` and `create_website`.
 - Published sites no longer show an ad bar: the bar above a free site is a thin "Made on" link and a Report link, no ads. The publish notice and the `freepi-sites` skill say so.
@@ -23,7 +39,7 @@ build); this file is the fuller human record.
 ## [0.6.28] - 2026-11-23
 
 ### Added
-- A `freepi_stack` tool lets the agent ask which developer tools and services coding agents actually use: `top_tools` (most-used packages across FreePi sessions), `model_recommendations` (what each model recommends when asked to pick a database, payment provider and so on), and `product_report` for a product you track. Each report costs 10 cents ($0.10) of premium credits and is refused, not charged, when you have none. Tracking a product (`track_product`, `list_tracked`, `untrack_product`) is free.
+- A `freepi_stack` tool lets the agent ask which developer tools and services coding agents actually use: `top_tools` (most-used packages across Freepi sessions), `model_recommendations` (what each model recommends when asked to pick a database, payment provider and so on), and `product_report` for a product you track. Each report costs 10 cents ($0.10) of premium credits and is refused, not charged, when you have none. Tracking a product (`track_product`, `list_tracked`, `untrack_product`) is free.
 - Experimental and hidden for now: a `create_video` tool renders a short clip from a structured spec and saves it under `videos/`. You pick the model and resolution from the server's catalog (`/tools/video/models` — Wan, Seedance, Veo, Kling and 30+ more); the tool prices the render in whole premium credits at provider cost — no markup — and asks you to confirm before anything is charged. On the models that take them (Wan 3.0, Seedance 2.5), `reference_videos` attaches mp4/mov clips as camera and motion references; their seconds are billed too, so they ride the price check as well as the submit. It registers only when the server enables video for the account and the catalog loads. A companion `resume_video` tool picks up an interrupted render by job id at no charge. The bundled `create-video` skill walks the agent through writing the spec.
 
 ### Changed
@@ -44,7 +60,7 @@ build); this file is the fuller human record.
 - Long sessions use less CPU: unchanged transcript lines are no longer re-rendered and re-measured on every frame.
 
 ### Fixed
-- Inside herdr, the pane's agent label now reads `free-pi` instead of `pi` (via herdr's display-name metadata).
+- Inside herdr, the pane's agent label now reads `Freepi` instead of `pi` (via herdr's display-name metadata).
 - The "update required" message names the version you need and gives the update command that matches how you installed (npx vs global), so a stale cached copy can't keep launching the old version.
 - When an MCP server needs sign-in, the agent now suggests `npx free-pi-cli mcp login` (or `/mcp login` inside a session), not `pi mcp login`.
 - The agent clears a finished todo list instead of carrying it into later turns.
@@ -62,12 +78,12 @@ build); this file is the fuller human record.
 ### Added
 - Web search shows one short sponsored line under its results. It follows your ad opt-out, and your search text is scrubbed before it is used.
 - The agent can publish an HTML page to a public here.now link when you ask for a page, demo or report (`create_artifact`). The link is public and expires in 24 hours unless you open the claim link. It refuses content that looks like a secret.
-- Inside a Herdr pane, free-pi reports idle/working/blocked and a resume command (`npx --yes free-pi-cli@latest --session <id>`) so Herdr can show status and restore the session. Off with `FREEPI_HERDR=0` or `{"herdr":false}` in `~/.free-pi/config.json`. Outside Herdr it does nothing.
+- Inside a Herdr pane, Freepi reports idle/working/blocked and a resume command (`npx --yes free-pi-cli@latest --session <id>`) so Herdr can show status and restore the session. Off with `FREEPI_HERDR=0` or `{"herdr":false}` in `~/.free-pi/config.json`. Outside Herdr it does nothing.
 
 ## [0.6.25] - 2026-11-19
 
 ### Added
-- Before you send a big message on a premium model, free-pi estimates its cost. When it would use more than a quarter of your premium credits, it asks first: send it, cancel, or start a fresh session.
+- Before you send a big message on a premium model, Freepi estimates its cost. When it would use more than a quarter of your premium credits, it asks first: send it, cancel, or start a fresh session.
 
 ### Changed
 - The startup header shows the folder and git branch, dim, under the title (a long folder keeps its end).
@@ -78,7 +94,7 @@ build); this file is the fuller human record.
 ## [0.6.24] - 2026-11-18
 
 ### Added
-- /dashboard opens your free-pi dashboard in the browser.
+- /dashboard opens your Freepi dashboard in the browser.
 
 ### Changed
 - /usage points to the dashboard.
@@ -88,10 +104,10 @@ build); this file is the fuller human record.
 - The footer starts with the active model's name, then the folder (dropped when it would be cut to a few letters). Credit statuses are separated by `·` (the premium credits count no longer runs into the reset time). The context meter appears once the context is half full.
 - `/model` confirms with the model's name: `✓ Model set to DeepSeek V4 Flash` instead of `Model: flash`.
 - `FREEPI_KEEP_ENV_PROVIDERS=1` no longer uses OpenAI, Anthropic, OpenCode or OpenRouter keys from your environment.
-- Safer updates and saved logins: updates run through the Node install that runs free-pi, and a saved login is tied to the server that issued it.
+- Safer updates and saved logins: updates run through the Node install that runs Freepi, and a saved login is tied to the server that issued it.
 
 ### Fixed
-- Searches from your home folder (or any folder above free-pi's settings) work again; free-pi's own credentials are left out of the results.
+- Searches from your home folder (or any folder above Freepi's settings) work again; Freepi's own credentials are left out of the results.
 - Commands with a `file://` URL or a regular expression in them no longer fail with a guard error.
 - Tool output no longer hides ordinary text: only stored secrets are replaced with `[redacted]`, so URLs such as https://api.freepi.ai show normally.
 
@@ -100,7 +116,7 @@ build); this file is the fuller human record.
 ### Changed
 - /remote is shown to everyone.
 - When the server moves a free user to a cheaper model, the CLI says so and suggests trying the original model again in a little while.
-- The terminal window and process title say free-pi instead of pi. The agent is told to use free-pi's MCP login commands.
+- The terminal window and process title say Freepi instead of pi. The agent is told to use Freepi's MCP login commands.
 - Free-credit wording says "up to 15,000 free credits a day". The bonus-credit notice and the subagents tip are clearer.
 - The refusal for a model that needs premium credits now says so directly instead of "At capacity for free users".
 
@@ -144,8 +160,8 @@ build); this file is the fuller human record.
 ## [0.6.17] - 2026-11-10
 
 ### Changed
-- free-pi now runs full screen. Click an ad to open it. Selecting text still copies it to the clipboard, and the mouse wheel scrolls the conversation. Only http and https links open.
-- The questions before free-pi starts (terms, how you found free-pi, folder trust) now use color: a bold question, a highlighted `[y/N]`, and underlined links. The wording is unchanged, and colors are off when `NO_COLOR` is set or output is not a terminal.
+- Freepi now runs full screen. Click an ad to open it. Selecting text still copies it to the clipboard, and the mouse wheel scrolls the conversation. Only http and https links open.
+- The questions before Freepi starts (terms, how you found Freepi, folder trust) now use color: a bold question, a highlighted `[y/N]`, and underlined links. The wording is unchanged, and colors are off when `NO_COLOR` is set or output is not a terminal.
 
 ## [0.6.16] - 2026-11-07
 
@@ -153,18 +169,18 @@ build); this file is the fuller human record.
 - New premium model: DeepSeek V4.1 Flash Ultrafast. Find it in `/model` as `🔥🔥🔥 ultrafast`. It uses premium credits only.
 
 ### Changed
-- Subagents now need credits. They use premium credit, and up to 4 run at once. Without credit, free-pi says "Subagents need credits. Run /buy-credits."
+- Subagents now need credits. They use premium credit, and up to 4 run at once. Without credit, Freepi says "Subagents need credits. Run /buy-credits."
 - Fusion plans with DeepSeek Flash. It used a Claude model for planning before, and those models are retired.
-- When a request is refused because another stream is already running, free-pi shows the server's explanation instead of a generic error.
+- When a request is refused because another stream is already running, Freepi shows the server's explanation instead of a generic error.
 
 ## [0.6.15] - 2026-11-05
 
 ### Changed
-- A cleaner start. free-pi clears the screen and shows one header line, for example `›π free-pi v0.6.15 · 🔥 Particle · Free Unlimited: limited time`. The welcome text, command list and terms reminder are gone from the start screen. Run `/help` for every command. The first-run terms screen is unchanged.
+- A cleaner start. Freepi clears the screen and shows one header line, for example `›π Freepi v0.6.15 · 🔥 Particle · Free Unlimited: limited time`. The welcome text, command list and terms reminder are gone from the start screen. Run `/help` for every command. The first-run terms screen is unchanged.
 - The input box shows `Try "explain this repo" · /help for commands` while it is empty.
 - The status line shows your folder on the left and your credits on the right, with `🔥 model · free` on a free model. The context meter and "thinking off" are gone.
 - Tool calls show as one dim line each (for example `● Bash  ls apps  (104 lines · 0.0s)`); a failed call shows its error. Press ctrl+o to see a call in full. `/tools compact|full|hidden` changes this and is remembered; `hidden` shows only a count such as `· 4 tool calls`.
-- When a long conversation is compacted automatically, free-pi prints a one-line note saying earlier steps were summarized.
+- When a long conversation is compacted automatically, Freepi prints a one-line note saying earlier steps were summarized.
 
 ### Added
 - `/help` lists every command, including `/tos` and `/privacy-policy`.
@@ -177,33 +193,33 @@ build); this file is the fuller human record.
 ## [0.6.13] - 2026-11-05
 
 ### Added
-- Particle, a free model that uses no credits, when it is available. When free-pi starts on it, the startup header says so.
+- Particle, a free model that uses no credits, when it is available. When Freepi starts on it, the startup header says so.
 
 ## [0.6.12] - 2026-11-05
 
 ### Added
-- `/exit` quits free-pi, the same as `/quit`.
-- On a first run, free-pi asks how you found it. The question is optional; press Enter to skip.
+- `/exit` quits Freepi, the same as `/quit`.
+- On a first run, Freepi asks how you found it. The question is optional; press Enter to skip.
 
 ### Changed
-- free-pi now needs Node 22.15 or newer (it was 22.19).
-- When free-pi cannot be reached, you see "Can't reach free-pi right now. It may be restarting, or your connection may be down. Retrying automatically." and then "Reconnected to free-pi." when it is back.
-- If the first response takes more than 16 seconds, free-pi says it is still waiting and that nothing has failed.
-- The restart notice now says "free-pi is restarting — short delay."
-- When a model's provider fails in the middle of a reply, free-pi shows a clear message: "This model's provider is failing right now. Try again in a moment, or switch models with /model."
+- Freepi now needs Node 22.15 or newer (it was 22.19).
+- When Freepi cannot be reached, you see "Can't reach Freepi right now. It may be restarting, or your connection may be down. Retrying automatically." and then "Reconnected to Freepi." when it is back.
+- If the first response takes more than 16 seconds, Freepi says it is still waiting and that nothing has failed.
+- The restart notice now says "Freepi is restarting — short delay."
+- When a model's provider fails in the middle of a reply, Freepi shows a clear message: "This model's provider is failing right now. Try again in a moment, or switch models with /model."
 
 ## [0.6.11] - 2026-10-31
 
 ### Added
-- `/redeem <code>` claims a credit code, such as the one in the email about the 2026-10-31 outage. You can also start with `npx free-pi-cli@latest --redeem <code>`. A code works only on the GitHub account it was issued to, and only once. If it was already used, has expired, or belongs to another account, free-pi says so in plain words.
+- `/redeem <code>` claims a credit code, such as the one in the email about the 2026-10-31 outage. You can also start with `npx free-pi-cli@latest --redeem <code>`. A code works only on the GitHub account it was issued to, and only once. If it was already used, has expired, or belongs to another account, Freepi says so in plain words.
 
 ### Changed
-- Long sessions now compact earlier. free-pi reports a 200,000-token context window for every model (it was about 1 million, so compaction never ran). Compaction starts when the conversation passes about 183,600 tokens. A request over 250,000 tokens is refused with "This conversation is too long. Run /compact or start a new session with /new."
+- Long sessions now compact earlier. Freepi reports a 200,000-token context window for every model (it was about 1 million, so compaction never ran). Compaction starts when the conversation passes about 183,600 tokens. A request over 250,000 tokens is refused with "This conversation is too long. Run /compact or start a new session with /new."
 
 ## [0.6.10] - 2026-10-29
 
 ### Added
-- `/import` continues a Claude Code or Codex session in free-pi. Run `/import` for a picker, or `/import claude` or `/import codex`. Start with `--import` to pick a session at startup. free-pi asks before sending anything, and it removes secrets from the session on your machine first.
+- `/import` continues a Claude Code or Codex session in Freepi. Run `/import` for a picker, or `/import claude` or `/import codex`. Start with `--import` to pick a session at startup. Freepi asks before sending anything, and it removes secrets from the session on your machine first.
 - A short random tip appears at startup on some launches. Set `FREEPI_NO_TIPS=1` to turn tips off.
 - `/usage` shows your streak when the server reports one.
 
@@ -225,14 +241,14 @@ build); this file is the fuller human record.
 ## [0.6.8] - 2026-10-27
 
 ### Added
-- While free-pi's server is being upgraded, the CLI says "free-pi is upgrading — short delay. Your request will continue automatically." If a reply is slow to start, it shows a short waiting note. The request continues on its own; nothing is lost.
+- While Freepi's server is being upgraded, the CLI says "Freepi is upgrading — short delay. Your request will continue automatically." If a reply is slow to start, it shows a short waiting note. The request continues on its own; nothing is lost.
 - Guest trials show a bonus code in a box: sign in with GitHub (`/login`) for a one-time +10,000 credits on your first GitHub sign-in.
 - `/usage` now shows your bonus credits (from promotions and sign-in bonuses) on their own line, matching the footer.
 
 ## [0.6.7] - 2026-10-26
 
 ### Changed
-- `/logout` inside free-pi now signs you out of free-pi. It removes the saved sign-in and exits with "Signed out of free-pi. Restart free-pi to sign in again." Guests are told they are not signed in.
+- `/logout` inside Freepi now signs you out of Freepi. It removes the saved sign-in and exits with "Signed out of Freepi. Restart Freepi to sign in again." Guests are told they are not signed in.
 - The confirmation code shown during browser sign-in is now bold bright text, so it is easier to compare with the code on freepi.ai.
 
 ### Fixed
@@ -246,7 +262,7 @@ build); this file is the fuller human record.
 - The credits shown in the footer refresh right after you sign in with `/login`.
 
 ### Fixed
-- When the server refuses sign-in or setup because free-pi is not available in your region, the CLI now shows that message instead of "HTTP 403". Other refusals that carry a message, such as "too many requests", are shown the same way.
+- When the server refuses sign-in or setup because Freepi is not available in your region, the CLI now shows that message instead of "HTTP 403". Other refusals that carry a message, such as "too many requests", are shown the same way.
 - Guests who use `look_at_image` or `generate_image` now get a clear message to run `/login`, instead of a raw HTTP 403.
 
 ## [0.6.4] - 2026-10-26
@@ -269,7 +285,7 @@ build); this file is the fuller human record.
 ### Added
 - Windows: the bash tool falls back to PowerShell when bash is not installed.
 - Termux: `/login` can open the browser.
-- The agent follows clearer working rules: a plain status at the end of each turn, answers questions about free-pi from the built-in docs, writes large files in parts, does not print credential files, asks before risky actions, and suggests a next step.
+- The agent follows clearer working rules: a plain status at the end of each turn, answers questions about Freepi from the built-in docs, writes large files in parts, does not print credential files, asks before risky actions, and suggests a next step.
 
 ### Fixed
 - Tool calls cut off by the output limit are retried in parts.
@@ -289,13 +305,13 @@ build); this file is the fuller human record.
 ## [0.6.0] - 2026-10-24
 
 ### Added
-- `/feedback <text>` sends feedback to the free-pi team.
+- `/feedback <text>` sends feedback to the Freepi team.
 - Thinking can be turned on with pi's thinking-level control (Shift+Tab). It starts off.
 - Treatment users (server A/B) may be asked to continue the last session in this folder. One keypress, default Yes. `--continue` resumes it; `--new` starts fresh.
 - Treatment users (server A/B) see remaining credits at startup, after `/model`, and in the footer, with a warning near the end of the allowance.
 
 ### Changed
-- Signed-in users can run free-pi in more than one terminal at once.
+- Signed-in users can run Freepi in more than one terminal at once.
 - The Defense models show their real model names.
 - Sign-in is required; the guest trial is off.
 
@@ -313,13 +329,13 @@ build); this file is the fuller human record.
 ## [0.5.1] - 2026-10-23
 
 ### Added
-- Invite friends with `/invite`: it shows your invite code and link. When a friend signs in through your link and starts using free-pi, you both get +5,000 credits/day for 30 days.
+- Invite friends with `/invite`: it shows your invite code and link. When a friend signs in through your link and starts using Freepi, you both get +5,000 credits/day for 30 days.
 - `/referrals` shows your referral status: signups through your link, how many qualified, and your active bonuses.
 
 ## [0.5.0] - 2026-10-23
 
 ### Added
-- Try free-pi before signing in: a short guest trial runs without GitHub, then asks you to sign in to keep going.
+- Try Freepi before signing in: a short guest trial runs without GitHub, then asks you to sign in to keep going.
 - A Defense section in `/model` for signed-in users: models suited to security work on systems you own or are authorized to test, plus a bundled security-audit skill.
 - New users get a first-session refill card, and returning users get day-2 and day-7 bonuses.
 
@@ -347,7 +363,7 @@ build); this file is the fuller human record.
 
 ### Added
 - `generate_image` tool: the agent can create images (mockups, icons, illustrations) through the
-  free-pi server and saves each one into `images/` in your project. Each image counts toward your
+  Freepi server and saves each one into `images/` in your project. Each image counts toward your
   daily allowance.
 
 ### Changed
@@ -358,7 +374,7 @@ build); this file is the fuller human record.
 ## [0.4.7] - 2026-10-20
 
 ### Changed
-- free-pi now updates itself when a new version is required: it relaunches through
+- Freepi now updates itself when a new version is required: it relaunches through
   `npx --yes free-pi-cli@<latest>` instead of asking you to run `npx free-pi-cli@latest`.
   Set `FREEPI_NO_AUTO_UPDATE=1` to opt out.
 - The ad box redraws at your terminal's width after a resize, and never overflows with wide
@@ -371,7 +387,7 @@ build); this file is the fuller human record.
 
 ### Added
 - Free web search and free documentation lookup: the agent can now search the web (`web_search`)
-  and look up current library docs (`docs_lookup`). Both run on the free-pi server and count
+  and look up current library docs (`docs_lookup`). Both run on the Freepi server and count
   toward your daily allowance.
 
 ## [0.4.5] - 2026-10-19
@@ -386,12 +402,12 @@ build); this file is the fuller human record.
 
 ### Changed
 - Consent version 4: the terms now also say that Gravity keeps a session and visitor ID in
-  `~/.free-pi/gravity` and receives usage events from free-pi. Existing users are asked to accept
+  `~/.free-pi/gravity` and receives usage events from Freepi. Existing users are asked to accept
   once.
 - Ads served by Gravity are measured with Gravity's terminal pixel, which starts only after you
   accept the current terms. Disable it with `FREEPI_NO_GRAVITY_PIXEL=1`.
 - The CLI now fires Gravity's impression pixel itself when a Gravity ad is shown.
-- No other ad is shown beside a Gravity ad (Gravity's publisher rule): free-pi's own banner and
+- No other ad is shown beside a Gravity ad (Gravity's publisher rule): Freepi's own banner and
   inline ads step aside while a Gravity ad is on screen.
 
 ## [0.4.3] - 2026-10-19
@@ -427,7 +443,7 @@ build); this file is the fuller human record.
   The open items show live above the input box (a one-line form, or a short list in a narrow
   terminal), each todo change prints a progress line in the conversation, and the list is stored in
   the session, so it follows branches and comes back on resume.
-- MCP server support. You add your own servers (free-pi bundles none) in
+- MCP server support. You add your own servers (Freepi bundles none) in
   `~/.free-pi/agent/mcp.json`, or in a trusted project's `.pi/mcp.json`. The agent reaches their
   tools through its `codemode` tool, and `/mcp` manages the servers inside a session.
 - `free-pi-cli mcp add|remove|list|login|logout`: manage MCP servers from a shell.
@@ -438,7 +454,7 @@ build); this file is the fuller human record.
 - Upgraded the underlying pi agent engine to 1.2.0; pi's install telemetry is disabled.
 
 ### Added
-- `/bug` sends bug reports to the free-pi server.
+- `/bug` sends bug reports to the Freepi server.
 
 ### Fixed
 - `free-pi-cli --session <id>` resumes a session. It was rejected as an unknown argument, and the
@@ -463,13 +479,13 @@ build); this file is the fuller human record.
 ### Added
 - The whole ad card is one clickable link. Every row of the card carries the same link, so a
   click anywhere on the card opens the advertiser.
-- `free_pi_docs` tool: the agent can answer questions about free-pi itself (what it is, the
+- `free_pi_docs` tool: the agent can answer questions about Freepi itself (what it is, the
   free allowance, credits, and the slash commands) from a built-in guide.
 
 ## [0.2.15] - 2026-09-03
 
 ### Added
-- A free-pi startup screen: name and model, a welcome line, and the five free-pi commands
+- A Freepi startup screen: name and model, a welcome line, and the five Freepi commands
   (`/usage`, `/support`, `/buy-credits`, `/close-other-session`, `/update`). `ctrl+o` shows one line
   of key hints. pi's own startup header, skill list, and extension list no longer print.
 - `/support` slash command: opens the advertiser currently shown in the banner. It grants nothing.
@@ -507,10 +523,10 @@ build); this file is the fuller human record.
 ## [0.2.10] - 2026-08-29
 
 ### Changed
-- **free-pi now pins the exact agent version it was tested against.** The dependency on
+- **Freepi now pins the exact agent version it was tested against.** The dependency on
   `@earendil-works/pi-coding-agent` was a `^0.84.2` range, and because the build marks it
   external it resolved on *your* machine at install time — so a fresh install was already
-  pulling 0.84.4, a version free-pi had never run a test against. Nobody chose that; npm did.
+  pulling 0.84.4, a version Freepi had never run a test against. Nobody chose that; npm did.
   It is now pinned to `0.84.4` (tested: 178 CLI tests, typecheck, build, and a real session with
   the ad banner, model-lock and all five extensions loaded). Adopting a newer agent is now a
   deliberate release rather than something that happens to you.
@@ -552,7 +568,7 @@ Windows fixes and the first cross-platform CI, all from community pull requests 
 
 ### Added
 - Model picker. When the server offers more than one model, `/model` lists them and lets you
-  switch; the picker is scoped to exactly the free-pi models. Backed by a server-side model
+  switch; the picker is scoped to exactly the Freepi models. Backed by a server-side model
   catalog, so models can be added or changed without a CLI release. Older CLIs are unaffected —
   they keep using the single active model.
 
@@ -564,22 +580,22 @@ Windows fixes and the first cross-platform CI, all from community pull requests 
   (its token is `HF_TOKEN`, not `*_API_KEY`) and (b) could not hide providers discovered from
   dual-use credentials (AWS Bedrock, Google Vertex) without also deleting those credentials —
   which the agent's shell tool legitimately needs. The lock now leaves every credential in your
-  shell intact and instead scopes the model picker to just the free-pi model. Set
+  shell intact and instead scopes the model picker to just the Freepi model. Set
   `FREEPI_KEEP_ENV_PROVIDERS=1` to unlock the picker and use your own providers.
 
 ## [0.2.6] - 2026-08-21
 
 ### Added
 - `/close-other-session` — clear a stuck or orphaned session yourself, instead of waiting out the
-  timeout, when you hit "you've already got a free-pi session running somewhere". Force-releases
+  timeout, when you hit "you've already got a Freepi session running somewhere". Force-releases
   only your own account's session lease; the one-session-per-account limit is unchanged.
 - `/whats-new` — show recent release highlights on demand.
 - `/update` — update free-pi-cli to the latest version (a no-op on `npx`, which is always latest).
 - "What's new" note shown once at startup after you update to a newer version.
 
 ### Changed
-- The model list is now limited to the free-pi model instead of inheriting every provider whose
-  API key happens to be in your shell (which silently bypassed free-pi). Bring your own key
+- The model list is now limited to the Freepi model instead of inheriting every provider whose
+  API key happens to be in your shell (which silently bypassed Freepi). Bring your own key
   deliberately with `/login`, or set `FREEPI_KEEP_ENV_PROVIDERS=1` to keep your shell's provider
   keys.
 

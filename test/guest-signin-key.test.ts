@@ -13,7 +13,7 @@ describe("parseGuestSigninKey", () => {
 
   test("the prompt text offers Enter for GitHub and Esc for guest", () => {
     expect(GUEST_SIGNIN_PROMPT).toBe(
-      "You're using free-pi as a guest. Sign in on freepi.ai. GitHub recommended: accounts with GitHub history get the larger daily allowance. Google or email work too.\nPress Enter to sign in, or Esc to keep going as a guest.",
+      "You're using Freepi as a guest. Sign in on freepi.ai. GitHub recommended: accounts with GitHub history get the larger daily allowance. Google or email work too.\nPress Enter to sign in, or Esc to keep going as a guest.",
     );
   });
 });

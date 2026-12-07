@@ -287,7 +287,7 @@ describe("narrow terminal fallback", () => {
 describe("mapErrorCode", () => {
   test("daily_cap contains the exact reset-time message", () => {
     expect(mapErrorCode("daily_cap")).toBe("out of free credits today — refills at UTC midnight");
-    expect(mapErrorCode("queue_wait")).toBe("free-pi is near its daily budget — wait and retry");
+    expect(mapErrorCode("queue_wait")).toBe("Freepi is near its daily budget — wait and retry");
   });
 
   test("every error code maps to a non-empty message", () => {

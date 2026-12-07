@@ -116,7 +116,7 @@ export async function publishSiteDir(o: PublishSiteDirOptions): Promise<ToolOutc
   if (!res.ok) return outcome(false, `${res.text} Nothing was published.`, { code: res.code, suggestion: res.suggestion });
 
   const url = safeUrl(res.data.site?.url);
-  if (!url) return outcome(false, "free-pi sent an unexpected reply. Try again.");
+  if (!url) return outcome(false, "Freepi sent an unexpected reply. Try again.");
   const collections = Object.entries(manifest?.collections ?? {}).map(([n, c]) => `${n} (${c.rule})`);
   const lines = [
     `Published "${o.name}" (version ${cleanText(String(res.data.versionId))}, ${res.data.created ? "new site" : "updated"}).`,

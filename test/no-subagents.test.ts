@@ -35,12 +35,14 @@ import { IMAGE_TOOL_NAME } from "../src/image-tool";
 import { ARTIFACT_TOOL_NAME } from "../src/artifact-tool";
 import { CREATE_WEBSITE_TOOL_NAME, MANAGE_WEBSITES_TOOL_NAME } from "../src/sites-tool";
 import { VISION_TOOL_NAME } from "../src/vision-tool";
+import { SVG_TOOL_NAME } from "../src/svg-tool";
 import { BUY_TOOL_NAME } from "../src/buy-tool";
 import { DOCS_TOOL_NAME } from "../src/docs-tool";
 import { TODO_TOOL_NAME } from "../src/todo-tool";
 import { FUSION_PLAN_TOOL } from "../src/fusion";
 import { SEND_MESSAGE_TOOL, SUBAGENT_TOOL } from "../src/subagents";
 import { STACK_TOOL_NAME } from "../src/stack-tool";
+import { AGENT_DRIVE_TOOL_NAMES } from "../src/agent-drive-tool";
 import { resetAllowanceCache } from "../src/allowance-counter";
 
 function tempDir(prefix: string): string {
@@ -72,7 +74,7 @@ describe("closed extension list", () => {
     // tool, U2). Any further addition must be a reviewed, deliberate edit —
     // never accidental. 2026-10-17: free-pi-hive (hive mode; its tool_call gate only
     // acts after a guest prompt). 2026-10-20: free-pi-web-tools (web_search, docs_lookup)
-    // and free-pi-image-tool (generate_image), reaching eighteen; 2026-10-25: free-pi-output-limit (clearer tool error when a call is cut off by the output limit); 2026-10-26: free-pi-vision-tool (look_at_image), twenty; free-pi-upgrade-notice (restart notice + slow-server hint, UI only), twenty-one; 2026-10-29: free-pi-tool-outcomes (reports failed tool-call ids in a request header for traces), twenty-two; 2026-11-02: free-pi-cost-experiment (cost A/B arms, inert without a server-assigned arm), twenty-three; 2026-11-05: free-pi-subagents (the `subagent` and `send_message` tools, in-process subagents; active only on Particle or with purchased credit), twenty-four; 2026-11-12: free-pi-remote (the Telegram remote; its command is always shown and its tool_call gate only acts in a turn started from Telegram), twenty-five; 2026-11-18: free-pi-ads-tool-gate (part of the ads extension: registered last, so its tool_call handler sees only calls every guard let through; a BYO run becomes an ad run there), twenty-six, and it must stay last; 2026-11-20: free-pi-artifact-tool (create_artifact, publishes a page to here.now), twenty-seven; free-pi-docs-section (replaces pi's <docs> prompt section, whose docs/mcp.md pointer taught the model `pi mcp login`, #1928), twenty-eight; 2026-11-23: free-pi-stack-tool (freepi_stack, the paid GEO report tools through POST /tools/stack), twenty-nine; 2026-11-25: free-pi-compact-fallback (recovery continues when the compaction summary itself hits the output token cap, #1943), thirty; 2026-11-24: free-pi-sites-tool (free_pi_sites, FreePi Sites publish and manage through the server), thirty-one — and that same day the list of tool names inside it was split into create_website + manage_websites (one extension still registers both, so the extension count is unchanged); create_artifact became a local-only artifact writer and here.now was dropped entirely; 2026-11-22: free-pi-herdr (native Herdr pane reports; no-op outside Herdr), thirty-two.
+    // and free-pi-image-tool (generate_image), reaching eighteen; 2026-10-25: free-pi-output-limit (clearer tool error when a call is cut off by the output limit); 2026-10-26: free-pi-vision-tool (look_at_image), twenty; free-pi-upgrade-notice (restart notice + slow-server hint, UI only), twenty-one; 2026-10-29: free-pi-tool-outcomes (reports failed tool-call ids in a request header for traces), twenty-two; 2026-11-02: free-pi-cost-experiment (cost A/B arms, inert without a server-assigned arm), twenty-three; 2026-11-05: free-pi-subagents (the `subagent` and `send_message` tools, in-process subagents; active only on Particle or with purchased credit), twenty-four; 2026-11-12: free-pi-remote (the Telegram remote; its command is always shown and its tool_call gate only acts in a turn started from Telegram), twenty-five; 2026-11-18: free-pi-ads-tool-gate (part of the ads extension: registered last, so its tool_call handler sees only calls every guard let through; a BYO run becomes an ad run there), twenty-six, and it must stay last; 2026-11-20: free-pi-artifact-tool (create_artifact, publishes a page to here.now), twenty-seven; free-pi-docs-section (replaces pi's <docs> prompt section, whose docs/mcp.md pointer taught the model `pi mcp login`, #1928), twenty-eight; 2026-11-23: free-pi-stack-tool (freepi_stack, the paid GEO report tools through POST /tools/stack), twenty-nine; 2026-11-25: free-pi-compact-fallback (recovery continues when the compaction summary itself hits the output token cap, #1943), thirty; 2026-11-24: free-pi-sites-tool (free_pi_sites, FreePi Sites publish and manage through the server), thirty-one — and that same day the list of tool names inside it was split into create_website + manage_websites (one extension still registers both, so the extension count is unchanged); create_artifact became a local-only artifact writer and here.now was dropped entirely; 2026-11-22: free-pi-herdr (native Herdr pane reports; no-op outside Herdr), thirty-two; 2026-12-07: free-pi-agent-drive-tool (agent_drive_save/_get/_list, the user's free encrypted Agent Drive), thirty-three.
     expect(opts.extensionNames.at(-1)).toBe("free-pi-ads-tool-gate");
     expect([...opts.extensionNames].sort()).toEqual(
       [
@@ -94,9 +96,11 @@ describe("closed extension list", () => {
         "free-pi-image-tool",
         "free-pi-artifact-tool",
         "free-pi-sites-tool",
+        "free-pi-agent-drive-tool",
         "free-pi-stack-tool",
         "free-pi-subagents",
         "free-pi-svg-tool",
+        "free-pi-tweet-tool",
         "free-pi-output-limit",
         "free-pi-tool-outcomes",
         "free-pi-provider",
@@ -139,9 +143,11 @@ describe("closed extension list", () => {
         DOCS_LOOKUP_TOOL_NAME,
         IMAGE_TOOL_NAME,
         VISION_TOOL_NAME,
+        SVG_TOOL_NAME,
         ARTIFACT_TOOL_NAME,
         CREATE_WEBSITE_TOOL_NAME,
         MANAGE_WEBSITES_TOOL_NAME,
+        ...AGENT_DRIVE_TOOL_NAMES,
         TODO_TOOL_NAME,
         FUSION_PLAN_TOOL,
         SUBAGENT_TOOL,
@@ -196,7 +202,7 @@ describe("closed extension list", () => {
   });
 
   test("codemode and tool_search are the only new non-MCP names beyond the 2026-10-13 todo tool", () => {
-    const known = [...SAFE_TOOLS, USAGE_TOOL_NAME, BUY_TOOL_NAME, DOCS_TOOL_NAME, STACK_TOOL_NAME, WEB_SEARCH_TOOL_NAME, DOCS_LOOKUP_TOOL_NAME, IMAGE_TOOL_NAME, VISION_TOOL_NAME, ARTIFACT_TOOL_NAME, CREATE_WEBSITE_TOOL_NAME, MANAGE_WEBSITES_TOOL_NAME, TODO_TOOL_NAME, FUSION_PLAN_TOOL, SUBAGENT_TOOL, SEND_MESSAGE_TOOL];
+    const known = [...SAFE_TOOLS, USAGE_TOOL_NAME, BUY_TOOL_NAME, DOCS_TOOL_NAME, STACK_TOOL_NAME, WEB_SEARCH_TOOL_NAME, DOCS_LOOKUP_TOOL_NAME, IMAGE_TOOL_NAME, VISION_TOOL_NAME, SVG_TOOL_NAME, ARTIFACT_TOOL_NAME, CREATE_WEBSITE_TOOL_NAME, MANAGE_WEBSITES_TOOL_NAME, ...AGENT_DRIVE_TOOL_NAMES, TODO_TOOL_NAME, FUSION_PLAN_TOOL, SUBAGENT_TOOL, SEND_MESSAGE_TOOL];
     expect(ALLOWED_TOOL_NAMES.filter((n) => !known.includes(n)).sort()).toEqual(["codemode", "tool_search"]);
     expect(ALLOWED_TOOL_NAMES.some((n) => n.startsWith("mcp__"))).toBe(false);
   });

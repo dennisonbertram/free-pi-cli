@@ -34,7 +34,7 @@ export function mapErrorCode(code: ErrorCode): string {
     case "daily_cap":
       return "out of free credits today — refills at UTC midnight";
     case "queue_wait":
-      return "free-pi is near its daily budget — wait and retry";
+      return "Freepi is near its daily budget — wait and retry";
     case "rolling_cap":
       return "over the rolling spend cap on the free tier — wait for the Retry-After window";
     case "concurrent":
@@ -42,13 +42,13 @@ export function mapErrorCode(code: ErrorCode): string {
     case "concurrent_session":
       return "this account is already at its session limit — run /close-other-session or wait for a slot";
     case "context_ceiling":
-      return "this conversation is too large for free-pi's context limit";
+      return "this conversation is too large for Freepi's context limit";
     case "upstream_error":
       return "upstream model provider had an issue — retry";
     case "global_cap":
-      return "free-pi is over its daily budget — back tomorrow";
+      return "Freepi is over its daily budget — back tomorrow";
     case "consent_required":
-      return "consent required — restart free-pi to review the terms";
+      return "consent required — restart Freepi to review the terms";
     case "upgrade_required":
       return "your free-pi-cli is out of date — run `npx free-pi-cli@latest`";
     case "hourly_ceiling":
@@ -56,14 +56,14 @@ export function mapErrorCode(code: ErrorCode): string {
     case "account_review":
       return "this account is under review — contact support";
     case "ads_required":
-      return "ads aren't displaying for this account, so free completions are paused — run free-pi through `npx free-pi-cli@latest`, then retry";
+      return "ads aren't displaying for this account, so free completions are paused — run Freepi through `npx free-pi-cli@latest`, then retry";
     case "guest_allowance":
       return "guest trial used up — run /login to sign in (GitHub recommended for the larger daily allowance)";
     case "guest_unavailable":
     case "guest_login_required":
       return "this needs a sign-in — run /login (GitHub recommended for the larger daily allowance)";
     case "region_unavailable":
-      return "free-pi is not available in your region";
+      return "Freepi is not available in your region";
     case "model_requires_credits":
       return "this model needs purchased credits in your region — run /buy-credits, or switch to the default model";
     case "premium_allowance":

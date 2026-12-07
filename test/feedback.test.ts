@@ -83,7 +83,7 @@ describe("registration", () => {
       registerMcpServer: () => {},
       getMcpServers: () => [],
     });
-    expect(cmds.feedback?.description).toBe("Send feedback to the free-pi team");
+    expect(cmds.feedback?.description).toBe("Send feedback to the Freepi team");
   });
 
   test("bug wording is unchanged", () => {

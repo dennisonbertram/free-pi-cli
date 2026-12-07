@@ -3,10 +3,10 @@
 // 2026-10-13: added the todo and MCP sections and the /todos and /mcp command
 // lines (CLI 0.4.0). Added a "Model and restarting" section for questions the
 // agent kept searching files for; the rest is unchanged.
-export const FREE_PI_DOCS = `# free-pi
+export const FREE_PI_DOCS = `# Freepi
 
-## What free-pi is
-free-pi is a free, ad-supported distribution of the pi coding agent.
+## What Freepi is
+Freepi is a free, ad-supported distribution of the pi coding agent.
 You run \`npx -y free-pi-cli@latest\`, sign in on freepi.ai (GitHub recommended; Google or email work too), and get free inference with
 exciting models. Ads shown in the terminal pay for it. You never handle a
 model API key. Config and the sign-in token live under \`~/.free-pi/agent\`,
@@ -23,7 +23,7 @@ at first run, before sign-in.
 Each user gets a free allowance every day. The allowance can change with
 supply and demand. \`/usage\` shows how much of today's allowance is spent, as
 a percentage, with token counts.
-You can run free-pi in more than one terminal. If a previous session is stuck,
+You can run Freepi in more than one terminal. If a previous session is stuck,
 \`/close-other-session\` frees it.
 
 ## Credits
@@ -32,19 +32,19 @@ first. Purchased credits cover use beyond it and do not expire.
 
 ## Model and restarting
 \`/model\` shows the current model and lets you switch it; the model can change
-during a session. Credits are free-pi's usage unit, not model tokens. To
+during a session. Credits are Freepi's usage unit, not model tokens. To
 restart, exit and run \`npx -y free-pi-cli@latest\` again; \`--continue\` resumes the last
 session.
 
 ## Commands
 - \`/usage\` — spend and remaining budget today
 - \`/dashboard\` — open your dashboard (usage, credits, privacy) at freepi.ai/dashboard
-- \`/feedback <text>\` — send feedback to the free-pi team
+- \`/feedback <text>\` — send feedback to the Freepi team
 - \`/tos\` — open the Terms of Service
 - \`/privacy-policy\` — open the Privacy Policy
 - \`/buy-credits\` — get more usage
 - \`/close-other-session\` — free a stuck session on another machine
-- \`/update\` — get the latest free-pi
+- \`/update\` — get the latest Freepi
 - \`/whats-new\` — what changed in recent releases
 - \`/todos\` — show the agent's todo list
 - \`/mcp\` — manage your MCP servers (connect, sign in, turn on or off)
@@ -58,7 +58,7 @@ it.
 
 ## MCP servers
 MCP (Model Context Protocol) servers give the agent extra tools, such as a
-database, a browser, or an internal API. free-pi includes none; you add your
+database, a browser, or an internal API. Freepi includes none; you add your
 own. The agent reaches their tools by writing a short script for its
 \`codemode\` tool.
 Servers live in \`~/.free-pi/agent/mcp.json\`. A project can have its own

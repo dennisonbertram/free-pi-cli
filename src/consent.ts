@@ -1,8 +1,8 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 
 export const CONSENT_TEXT = `
-free-pi is free. In exchange, we show you ads and may train on your data.
-If you want to use free-pi, you accept that. If you don't, don't use it.
+Freepi is free. In exchange, we show you ads and may train on your data.
+If you want to use Freepi, you accept that. If you don't, don't use it.
 You must be at least 13 in the US, 16 in the EEA/UK, or 18 elsewhere.
 Terms: https://freepi.ai/terms   Privacy: https://freepi.ai/privacy
 `.trim();
@@ -16,7 +16,7 @@ export const CONSENT_VERSION = "4";
  * answer that piped/CI stdin will never deliver.
  */
 export const NON_INTERACTIVE_CONSENT_TEXT =
-  "free-pi first-run consent needs an interactive terminal (stdin is not a TTY). " +
+  "Freepi first-run consent needs an interactive terminal (stdin is not a TTY). " +
   "Run `npx -y free-pi-cli@latest` in a terminal once to review and accept; " +
   "after that, non-interactive runs work.";
 
@@ -27,7 +27,7 @@ export function parseConsentAnswer(answer: string): boolean {
 }
 
 /** Consent screen for an already-signed-in user: the same text, plus what declining does. */
-export const REPROMPT_CONSENT_TEXT = `${CONSENT_TEXT}\nIf you decline, free-pi exits and asks again next time.`;
+export const REPROMPT_CONSENT_TEXT = `${CONSENT_TEXT}\nIf you decline, Freepi exits and asks again next time.`;
 
 const receiptPath = (agentDir: string) => `${agentDir}/consent.json`;
 

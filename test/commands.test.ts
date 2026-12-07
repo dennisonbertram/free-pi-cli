@@ -113,7 +113,7 @@ describe("/whats-new (showWhatsNew)", () => {
     const expected = CHANGELOG_HIGHLIGHTS.slice(0, 3);
     expect(expected.length).toBeGreaterThan(0);
     for (const entry of expected) {
-      expect(notes[0]?.msg).toContain(`free-pi ${entry.version}:`);
+      expect(notes[0]?.msg).toContain(`Freepi ${entry.version}:`);
       for (const highlight of entry.highlights) {
         expect(notes[0]?.msg).toContain(highlight);
       }
@@ -123,7 +123,7 @@ describe("/whats-new (showWhatsNew)", () => {
   test("stops at three entries even when more exist", () => {
     const { ctx, notes } = notifyCtx();
     showWhatsNew(ctx);
-    const shown = (notes[0]?.msg ?? "").split("\n").filter((l) => l.startsWith("free-pi "));
+    const shown = (notes[0]?.msg ?? "").split("\n").filter((l) => l.startsWith("Freepi "));
     expect(shown).toHaveLength(Math.min(3, CHANGELOG_HIGHLIGHTS.length));
   });
 });
@@ -299,11 +299,11 @@ describe("/buy-credits (buyCredits)", () => {
     const c = ctx();
     await buyCredits(o, c.ctx);
     expect(c.notes[0]!.t).toBe("error");
-    expect(c.notes[0]!.m).toBe("free-pi is having trouble right now (HTTP 500). Try again in a minute.");
+    expect(c.notes[0]!.m).toBe("Freepi is having trouble right now (HTTP 500). Try again in a minute.");
     const throwing = { baseUrl: "https://api.test", getToken: () => "jwt", fetchImpl: (async () => { throw new Error("offline"); }) as unknown as typeof fetch, openBrowserImpl: () => {} };
     const c2 = ctx();
     await buyCredits(throwing, c2.ctx);
-    expect(c2.notes[0]!.m).toBe("Couldn't reach free-pi — check your connection.");
+    expect(c2.notes[0]!.m).toBe("Couldn't reach Freepi — check your connection.");
   });
 });
 
@@ -683,7 +683,7 @@ describe("pi /login dispatch", () => {
     await (mode.handleLoginCommand as () => Promise<void>)();
     server.stop(true);
     expect(shown.join("\n")).toContain("HTTP 503");
-    expect(shown.join("\n")).toContain("Couldn't finish sign-in: free-pi is having trouble right now (HTTP 503). Try again in a minute. Run /login to try again.");
+    expect(shown.join("\n")).toContain("Couldn't finish sign-in: Freepi is having trouble right now (HTTP 503). Try again in a minute. Run /login to try again.");
   });
 });
 
@@ -787,7 +787,7 @@ describe("installLogoutHandler (/logout)", () => {
     await (t.mode.showOAuthSelector as (m: string) => Promise<void>)("logout");
     expect(await Bun.file(t.credentialsPath).exists()).toBe(false);
     expect(t.shown).toEqual([LOGOUT_DONE_LINE]);
-    expect(LOGOUT_DONE_LINE).toBe("Signed out of free-pi. Restart free-pi to sign in again.");
+    expect(LOGOUT_DONE_LINE).toBe("Signed out of Freepi. Restart Freepi to sign in again.");
     expect(t.shutdowns()).toBe(1);
     expect(t.atExit).toEqual([LOGOUT_DONE_LINE]);
   });
@@ -801,7 +801,7 @@ describe("installLogoutHandler (/logout)", () => {
     expect(await Bun.file(t.credentialsPath).exists()).toBe(false);
     expect(t.shown).toHaveLength(1);
     // The sign-out line stands, but the attribution miss is surfaced — no false clean sweep.
-    expect(t.shown[0]).toContain("Signed out of free-pi");
+    expect(t.shown[0]).toContain("Signed out of Freepi");
     expect(t.shown[0]).toContain("attribution");
     expect(t.errors).toEqual([]);
     expect(t.shutdowns()).toBe(1);
@@ -823,7 +823,7 @@ describe("installLogoutHandler (/logout)", () => {
     await (t.mode.showOAuthSelector as (m: string) => Promise<void>)("logout");
     expect(await Bun.file(t.credentialsPath).exists()).toBe(true);
     expect(t.shown).toEqual([LOGOUT_NOT_SIGNED_IN_LINE]);
-    expect(LOGOUT_NOT_SIGNED_IN_LINE).toBe("You're not signed in to free-pi.");
+    expect(LOGOUT_NOT_SIGNED_IN_LINE).toBe("You're not signed in to Freepi.");
     expect(t.shutdowns()).toBe(0);
   });
 
@@ -895,7 +895,7 @@ describe("installLogoutHandler (/logout)", () => {
     expect(seen).toHaveLength(0); // never sent to the wrong origin
     expect(await Bun.file(t.credentialsPath).exists()).toBe(false); // local sign-out still happens
     expect(t.shown).toHaveLength(1);
-    expect(t.shown[0]).toContain("different free-pi server");
+    expect(t.shown[0]).toContain("different Freepi server");
     expect(t.shutdowns()).toBe(1);
   });
 
@@ -921,7 +921,7 @@ describe("installLogoutHandler (/logout)", () => {
     await (t.mode.showOAuthSelector as (m: string) => Promise<void>)("logout");
     expect(await Bun.file(t.credentialsPath).exists()).toBe(false);
     expect(t.shown).toEqual([LOGOUT_LOCAL_ONLY_LINE]);
-    expect(LOGOUT_LOCAL_ONLY_LINE).toContain("could not reach FreePi");
+    expect(LOGOUT_LOCAL_ONLY_LINE).toContain("could not reach Freepi");
     expect(LOGOUT_LOCAL_ONLY_LINE).toContain("Sign out of all terminals");
     expect(t.atExit).toEqual([LOGOUT_LOCAL_ONLY_LINE]);
     expect(t.errors).toEqual([]);

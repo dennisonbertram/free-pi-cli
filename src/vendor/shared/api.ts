@@ -792,7 +792,7 @@ export type AccountRedeemResponse = { ok: true; credits_added: number; balance: 
 // Video error bodies are `{error: <code>, message: string}` on the statuses the contract lists;
 // those codes are contract vocabulary, not the shared ErrorCode union.
 
-const toolVideoImage = z.object({
+export const toolVideoImage = z.object({
   /** Base64 image data, at most ~10 MiB decoded; the server verifies the type by magic bytes. */
   data_b64: z.string().min(1).max(15_000_000),
   media_type: z.enum(["image/png", "image/jpeg", "image/webp"]),

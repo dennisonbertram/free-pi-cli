@@ -995,11 +995,20 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
   installSafeUrlOpen(mode);
   installRetryFailedLine(mode);
   installFooterRightAlign(mode, () => {
-    const model = (runtime as { session?: { model?: { id?: string; name?: string; provider?: string } } }).session?.model;
+    const session = (runtime as { session?: { model?: { id?: string; name?: string; provider?: string }; thinkingLevel?: string } }).session;
+    const model = session?.model;
+    // pi resets the level per session (and a model without reasoning runs "off"); read it every draw so shift+tab shows at once.
+    // A level read can throw while /new or /resume tears the session down; the footer then shows the model without one.
+    let thinking: string | undefined;
+    try {
+      thinking = session?.thinkingLevel;
+    } catch {
+      thinking = undefined;
+    }
     // A model on the user's key is never "free": it shows the model id and whose key it is.
-    if (isByoProvider(model?.provider)) return { name: model?.id, tag: footerTag(opts, model) };
+    if (isByoProvider(model?.provider)) return { name: model?.id, tag: footerTag(opts, model), thinking };
     const name = pickerModelName(opts, model?.id, model?.provider) ?? model?.name ?? model?.id;
-    return { name, free: freeModelBase(name) !== undefined };
+    return { name, free: freeModelBase(name) !== undefined, thinking };
   });
   // Only free-pi's own models get the "✓ Model set to <name>" wording; a BYO pick keeps its own notice (byo.ts).
   installModelStatus(mode, (id) => pickerModelName(opts, id, (runtime as { session?: { model?: { provider?: string } } }).session?.model?.provider));

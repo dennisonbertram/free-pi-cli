@@ -462,6 +462,13 @@ describe("the subagent tool (2026-11-05: deliberate change to the old no-subagen
     const { settingsManager, resourceLoaderOptions, tools } = buildRuntimeOptions(opts, "session-sub-off");
     const services = await createAgentSessionServices({ cwd, agentDir: opts.agentDir, settingsManager, resourceLoaderOptions });
     const { session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory(cwd), tools: [...tools] });
+    // session_start handlers really fetch (the launch ad, then /me). Against
+    // the fake baseUrl those requests only ever fail, but a resolver that
+    // blackholes an unknown TLD instead of answering takes ~6.5s per request,
+    // which is longer than the default per-test timeout. Refuse them here so
+    // the test stays hermetic and fast; nothing else in it touches the network.
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (() => Promise.reject(new Error("network touched"))) as unknown as typeof fetch;
     try {
       await session.bindExtensions({});
       const info = session.getAllTools().find((t) => t.name === SUBAGENT_TOOL) as { exposure?: string } | undefined;
@@ -469,6 +476,7 @@ describe("the subagent tool (2026-11-05: deliberate change to the old no-subagen
       expect(session.getActiveToolNames()).not.toContain(SUBAGENT_TOOL);
       expect(session.getActiveToolNames()).not.toContain(SEND_MESSAGE_TOOL);
     } finally {
+      globalThis.fetch = realFetch;
       session.dispose();
     }
   });

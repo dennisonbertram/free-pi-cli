@@ -6,6 +6,7 @@
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { friendlyStatus, friendlyThrown } from "./friendly-error";
+import { callMediaJob } from "./media-job";
 
 export const TWEET_TOOL_NAME = "draft_tweet";
 
@@ -15,13 +16,11 @@ export interface CreateTweetToolOptions {
   fetchImpl?: typeof fetch;
 }
 
-const TIMEOUT_MS = 130_000;
-
 export const TWEET_GUIDELINES = [
   "Use draft_tweet to turn a short rough spark (8-30 words works best) into ranked, human-sounding X (Twitter) post drafts.",
   "Pass only the core idea, facts, or angle in `spark` — do NOT add copywriter instructions like 'write a viral hook' or 'make it bookmark-worthy'.",
   "This tool only drafts and ranks candidates (with human-detector score, voice_gate_v5 status, and logic check); it never posts to X.",
-  "Cold starts on the GPU worker can take 1-3 minutes on the first call; if it times out, retry once after warmup.",
+  "The first call after a quiet period can take 2-4 minutes while the GPU worker starts; the tool waits for it, so do not retry a call that is still running.",
 ];
 
 const ERROR_TEXT: Record<string, string> = {
@@ -107,22 +106,20 @@ export function createTweetToolExtension(opts: CreateTweetToolOptions): InlineEx
           ),
         }),
         async execute(_id, params, signal) {
-          const timeout = AbortSignal.timeout(TIMEOUT_MS);
           let res: Response;
           try {
-            res = await (opts.fetchImpl ?? fetch)(`${opts.baseUrl}/tools/tweet`, {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${await opts.getToken()}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
+            res = await callMediaJob({
+              fetchImpl: opts.fetchImpl ?? fetch,
+              baseUrl: opts.baseUrl,
+              path: "/tools/tweet",
+              token: await opts.getToken(),
+              body: {
                 spark: params.spark,
                 ...(params.top_k !== undefined ? { top_k: params.top_k } : {}),
                 ...(params.num_candidates !== undefined ? { num_candidates: params.num_candidates } : {}),
                 ...(params.temperature !== undefined ? { temperature: params.temperature } : {}),
-              }),
-              signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+              },
+              signal,
             });
           } catch (e) {
             return fail(friendlyThrown(e));

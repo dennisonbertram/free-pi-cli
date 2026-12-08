@@ -8,7 +8,7 @@ describe("createTweetToolExtension", () => {
       baseUrl: "https://api.freepi.ai",
       getToken: () => "jwt-token",
       fetchImpl: (async (url: string, init?: RequestInit) => {
-        expect(url).toBe("https://api.freepi.ai/tools/tweet");
+        expect(url).toBe("https://api.freepi.ai/tools/tweet/jobs?wait=20");
         expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer jwt-token");
         const body = JSON.parse(String(init?.body ?? "{}"));
         expect(body.spark).toBe("built a 50-question eval from prod bugs in 10 min");

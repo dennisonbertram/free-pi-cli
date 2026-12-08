@@ -11,6 +11,7 @@ import { basename, extname, join } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { friendlyStatus, friendlyThrown } from "./friendly-error";
+import { callMediaJob } from "./media-job";
 import { load as loadLocalImage, type VisionFs } from "./vision-tool";
 
 export const SVG_TOOL_NAME = "image_to_svg";
@@ -24,13 +25,11 @@ export interface CreateSvgToolOptions {
   fs?: VisionFs;
 }
 
-const TIMEOUT_MS = 200_000;
-
 export const SVG_GUIDELINES = [
   "Use image_to_svg to vectorize an existing PNG, JPEG, or WebP image inside the project folder into a clean, editable SVG.",
   "Pick style='precise' (default) for logos, icons, UI mockups, charts, and diagrams; pick style='creative' for photos or artistic illustrations.",
   "The tool saves the SVG to svgs/<name>-<hex>.svg and returns the path; read or reference that file directly instead of regenerating.",
-  "Cold starts on the GPU worker can take 1-2 minutes on the first call; if it times out, retry once after warmup.",
+  "The first call after a quiet period can take 2-4 minutes while the GPU worker starts; the tool waits for it, so do not retry a call that is still running.",
 ];
 
 const ERROR_TEXT: Record<string, string> = {
@@ -90,22 +89,20 @@ export function createSvgToolExtension(opts: CreateSvgToolOptions): InlineExtens
           const loaded = loadLocalImage(cwd, params.path, opts.fs);
           if (!loaded.ok) return fail(loaded.text);
 
-          const timeout = AbortSignal.timeout(TIMEOUT_MS);
           let res: Response;
           try {
-            res = await (opts.fetchImpl ?? fetch)(`${opts.baseUrl}/tools/svg`, {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${await opts.getToken()}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
+            res = await callMediaJob({
+              fetchImpl: opts.fetchImpl ?? fetch,
+              baseUrl: opts.baseUrl,
+              path: "/tools/svg",
+              token: await opts.getToken(),
+              body: {
                 image_b64: loaded.data.toString("base64"),
                 media_type: loaded.type,
                 style: params.style ?? "precise",
                 ...(params.max_tokens !== undefined ? { max_tokens: params.max_tokens } : {}),
-              }),
-              signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+              },
+              signal,
             });
           } catch (e) {
             return fail(friendlyThrown(e));

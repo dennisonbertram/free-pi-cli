@@ -27,7 +27,8 @@ describe("image_to_svg CLI tool", () => {
         baseUrl: "https://api.freepi.test",
         getToken: () => "jwt-test",
         cwd: dir,
-        fetchImpl: (async (_url, init) => {
+        fetchImpl: (async (url, init) => {
+          expect(String(url)).toBe("https://api.freepi.test/tools/svg/jobs?wait=20");
           seenBody = JSON.parse(String(init?.body ?? "{}"));
           return new Response(
             JSON.stringify({

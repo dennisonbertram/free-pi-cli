@@ -23,15 +23,15 @@ export const AGENT_DRIVE_TIP =
   "Your free Agent Drive is ready — encrypted storage for your work that follows you across machines. Its key lives only on this computer. Back it up now with: /drive backup ~/agent-drive-recovery.txt";
 
 /** First-start offer (once per computer, signed-in users without a drive). The prompt is the feature announcement. */
-export const OFFER_TITLE = "New: free Agent Drive";
+export const OFFER_TITLE = "New: a private cloud drive for your agent";
 export const OFFER_BODY =
-  "Encrypted storage for your plans, reports and handoff notes, kept across sessions and computers. 5 GB free. Only this computer holds the key.\n\nSet it up now?";
+  "Your agent gets an encrypted cloud drive to keep its work: 5 GB, free. Files are encrypted on this computer and private to you. No one at Freepi can open them. Ask your agent any time to get a file back.\n\nSet it up now? You can also type /drive later, or let your agent set it up when it needs it (it will ask you first).";
 export const OFFER_DECLINED_TEXT =
-  "No problem. If Freepi wants to save something to Agent Drive later, it will ask you first. You can also set it up any time with /drive.";
+  "No problem. Type /drive any time to set it up. If your agent wants to use it, it will ask you first.";
 /** Asked before a tool would create the drive, when the user has not said yes yet. */
 export const USE_TITLE = "Set up Agent Drive?";
 export const USE_BODY =
-  "Freepi wants to use Agent Drive, your free encrypted storage (5 GB). Only this computer holds the key.\n\nSet it up now?";
+  "Your agent wants to save files to Agent Drive, a free encrypted cloud drive (5 GB). Files are encrypted on this computer and private to you. No one at Freepi can open them.\n\nSet it up now?";
 export const NOT_SET_UP_TEXT =
   "Agent Drive is not set up, and the user has not agreed to set it up. Do not call Agent Drive tools again unless the user asks. They can set it up with /drive.";
 
@@ -42,6 +42,15 @@ export const AGENT_DRIVE_GUIDELINES = [
   "Never save secrets, .env files or credentials to Agent Drive unless the user asks.",
 ];
 
+/** Said once, when FreePi reports the drive or the whole account was deleted on the Agent Drive website. */
+export const DRIVE_DELETED_TEXT = "Your Agent Drive was deleted on agentdrive.xyz. Agent Drive is now off. Run /drive setup to start a new one.";
+/** After that: the tools and /drive answer this without contacting anyone, until the user runs /drive setup. */
+export const DRIVE_OFF_TEXT = "Agent Drive is off on this computer. Only the user can turn it back on, with /drive setup.";
+export const DRIVE_DELETING_TEXT = "Your Agent Drive is being deleted on agentdrive.xyz, so it cannot be used.";
+/** /drive setup when the drive was deleted but the Agent Drive account still exists: Agent Drive will not grant a second drive. */
+export const SETUP_DELETED_TEXT =
+  "Your Agent Drive was deleted on agentdrive.xyz, and Freepi cannot set up a new one while that Agent Drive account exists. Email legal@freepi.ai for help.";
+
 export const SECOND_MACHINE_TEXT =
   "This Agent Drive already has files, but its key is not on this computer. Run /drive import <recovery-file> with the recovery file you made with /drive backup on your other computer.";
 
@@ -51,7 +60,7 @@ const RECOVERY_MAX_BYTES = 64 * 1024;
 const BUNDLE_PREFIX = "adcred1.";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** .env*, *.pem, *.key, private ssh keys (id_rsa, not id_rsa.pub), credentials files, this tool's own state. */
-const SECRET_NAME = /^(\.env(\..*)?|.*\.pem|.*\.key|id_[^.]+|.*credentials.*|\.npmrc|\.netrc|\.pgpass|agent-drive\.json)$/i;
+const SECRET_NAME = /^(\.env(\..*)?|.*\.pem|.*\.key|id_[^.]+|.*credentials.*|\.npmrc|\.netrc|\.pgpass|agent-drive\.json(\.deleted-.*)?)$/i;
 
 export type DriveState = {
   api_url: string;
@@ -87,22 +96,25 @@ const bounded = (o: AgentDriveOptions, ms: number, own?: AbortSignal | null) =>
 const boundedFetch = (o: AgentDriveOptions, ms: number) => (input: Request | string | URL, init?: RequestInit) =>
   (o.fetchImpl ?? fetch)(input, { ...init, signal: bounded(o, ms, init?.signal) });
 
-type Fail = { ok: false; text: string };
-const fail = (text: string): Fail => ({ ok: false, text });
+/** `code` is set when FreePi says the drive was deleted, or is being deleted, on the Agent Drive website. */
+type Fail = { ok: false; text: string; code?: "deleted" | "deleting" };
+const fail = (text: string, code?: Fail["code"]): Fail => ({ ok: false, text, ...(code ? { code } : {}) });
 const errorCode = (e: unknown) => (typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : undefined);
 
 export const agentDriveStatePath = (agentDir: string) => join(agentDir, "agent-drive.json");
-/** The user's answer to the Agent Drive offer: "yes" or "no". Not a secret; absent until they answer. */
+/** The user's answer to the Agent Drive offer: "yes" or "no", or "off" after the drive was deleted on the Agent Drive website
+ * (never asked again; only /drive setup turns it back on). Not a secret; absent until they answer. */
 export const agentDriveOfferPath = (agentDir: string) => join(agentDir, "agent-drive-offer.json");
-export async function readOffer(agentDir: string): Promise<"yes" | "no" | null> {
+type Offer = "yes" | "no" | "off";
+export async function readOffer(agentDir: string): Promise<Offer | null> {
   try {
     const v = (JSON.parse(await readFile(agentDriveOfferPath(agentDir), "utf8")) as { answer?: unknown }).answer;
-    return v === "yes" || v === "no" ? v : null;
+    return v === "yes" || v === "no" || v === "off" ? v : null;
   } catch {
     return null;
   }
 }
-export async function writeOffer(agentDir: string, answer: "yes" | "no"): Promise<void> {
+export async function writeOffer(agentDir: string, answer: Offer): Promise<void> {
   await mkdir(agentDir, { recursive: true });
   await writeFile(agentDriveOfferPath(agentDir), `${JSON.stringify({ answer, at: new Date().toISOString() })}\n`);
 }
@@ -221,12 +233,14 @@ async function updateDriveState(path: string, driveKey: string, patch: Partial<P
 
 type Account = { api_url: string; api_key: string; account_id: string; drive_id: string; plan: string; created: boolean };
 
-/** POST /me/agent-drive: this user's Agent Drive account and a freshly minted scoped key. */
-export async function requestAccount(o: AgentDriveOptions): Promise<{ ok: true; account: Account } | Fail> {
+/** POST /me/agent-drive: this user's Agent Drive account and a freshly minted scoped key. With `driveId` (a key refresh) Agent Drive
+ * only refreshes that drive and never creates an account: a deleted drive or account answers 410 instead. */
+export async function requestAccount(o: AgentDriveOptions, driveId?: string): Promise<{ ok: true; account: Account } | Fail> {
   try {
     const res = await (o.fetchImpl ?? fetch)(`${o.baseUrl}/me/agent-drive`, {
       method: "POST",
-      headers: { authorization: `Bearer ${await o.getToken()}` },
+      headers: { authorization: `Bearer ${await o.getToken()}`, ...(driveId ? { "content-type": "application/json" } : {}) },
+      ...(driveId ? { body: JSON.stringify({ drive_id: driveId }) } : {}),
       signal: bounded(o, METADATA_TIMEOUT_MS),
     });
     if (res.status === 404) return fail("Agent Drive is not available on this FreePi server yet.");
@@ -234,6 +248,8 @@ export async function requestAccount(o: AgentDriveOptions): Promise<{ ok: true; 
       if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) throw e; // not "an unexpected reply"
       return null;
     })) as Record<string, unknown> | null;
+    if (body?.code === "agent_drive_deleted") return fail(SETUP_DELETED_TEXT, "deleted");
+    if (body?.code === "agent_drive_deleting") return fail(DRIVE_DELETING_TEXT, "deleting");
     if (!res.ok) return fail(friendlyStatus(res.status, "user", typeof body?.message === "string" ? body.message : undefined));
     const str = (k: string) => typeof body?.[k] === "string" && (body[k] as string).length > 0;
     if (!str("api_url") || !str("api_key") || !str("account_id") || !str("drive_id")) return fail("FreePi sent an unexpected reply. Try again.");
@@ -256,8 +272,8 @@ export async function openDrive(o: AgentDriveOptions): Promise<Drive | Fail> {
   try {
     return await claimDrive(o, d);
   } catch (e) {
-    if (!(e instanceof AgentDriveApiError && e.status === 401)) throw e;
-    const fresh = await refreshDrive(o, d);
+    const fresh = await recover(o, d, e);
+    if (!fresh) throw e;
     return fresh.ok ? claimDrive(o, fresh) : fresh;
   }
 }
@@ -271,8 +287,13 @@ async function localDrive(o: AgentDriveOptions): Promise<Drive | Fail> {
     if (existing.freepi_user_id !== user) return fail(OTHER_ACCOUNT_TEXT);
     return { ok: true, state: existing, client: clientFor(existing, o), created: false };
   }
+  // Off (the drive was deleted on the website): never make an account, even for a call that passed its check before the turn-off.
+  if ((await readOffer(o.agentDir)) === "off") return fail(DRIVE_OFF_TEXT);
   const acc = await requestAccount(o);
-  if (!acc.ok) return acc;
+  if (!acc.ok) {
+    if (acc.code === "deleted") await writeOffer(o.agentDir, "off"); // the tools and the first-start offer stop asking
+    return acc;
+  }
   const probe = new AgentDriveClient({ apiUrl: acc.account.api_url, apiKey: acc.account.api_key, fetch: boundedFetch(o, METADATA_TIMEOUT_MS) });
   if ((await probe.list(acc.account.drive_id, undefined, 1)).items.length > 0) return fail(SECOND_MACHINE_TEXT);
   const { plan: _plan, created: _created, ...rest } = acc.account;
@@ -330,24 +351,65 @@ async function claimDrive(o: AgentDriveOptions, d: Drive): Promise<Drive | Fail>
   return { ...d, state, client: clientFor(state, o) };
 }
 
-/** A fresh Agent Drive API key from FreePi for the same drive, keeping the drive key. */
+/** A fresh Agent Drive API key from FreePi for the same drive, keeping the drive key. When the drive or the whole account was
+ * deleted on the Agent Drive website, Agent Drive is turned off instead (see turnOff). An older Agent Drive ignores drive_id and,
+ * after an account purge, hands back a brand-new drive: that is the same case, and the new drive is never adopted. */
 async function refreshDrive(o: AgentDriveOptions, d: Drive): Promise<Drive | Fail> {
-  const acc = await requestAccount(o);
-  if (!acc.ok) return acc;
-  if (acc.account.drive_id !== d.state.drive_id) return fail("This computer's Agent Drive key belongs to a different drive than your FreePi account's. Nothing was changed.");
+  const acc = await requestAccount(o, d.state.drive_id);
+  if (!acc.ok) return acc.code === "deleted" ? turnOff(o, d) : acc;
+  if (acc.account.drive_id !== d.state.drive_id) return turnOff(o, d);
   const state = await updateDriveState(agentDriveStatePath(o.agentDir), d.state.drive_key, { api_url: acc.account.api_url, api_key: acc.account.api_key });
   return { ...d, state, client: clientFor(state, o) };
 }
 
-/** Runs `fn` against the drive. A rejected Agent Drive key (401) is replaced once with a fresh one from FreePi. */
+/**
+ * The drive was deleted on the Agent Drive website (or the whole account, whose keys and files are gone): this computer's key no
+ * longer opens anything. Its state file is renamed to agent-drive.json.deleted-<date> (never deleted: the key may still open a
+ * backup somewhere) and Agent Drive is turned off ("off"), so nothing asks again, nothing uploads with the old key and no new
+ * account is made. Only /drive setup turns it back on.
+ */
+async function turnOff(o: AgentDriveOptions, d: Drive): Promise<Fail> {
+  const path = agentDriveStatePath(o.agentDir);
+  const cur = await readDriveState(path).catch(() => null);
+  if (cur?.drive_key !== d.state.drive_key) return fail("The Agent Drive key on this computer changed during this command. Nothing was changed; try again.");
+  let dest = `${path}.deleted-${new Date().toISOString().slice(0, 10)}`;
+  if (await lstat(dest).catch(() => null)) dest = `${dest}-${Date.now()}`;
+  await writeOffer(o.agentDir, "off"); // first: once the key file is gone, nothing may provision with a stale "yes"
+  await rename(path, dest);
+  return fail(`${DRIVE_DELETED_TEXT} The old key file was kept at ${dest}.`, "deleted");
+}
+
+/** Whether the drive itself is gone: a 404 on a one-item list (a missing file never 404s a list). */
+async function driveGone(d: Drive): Promise<boolean> {
+  try {
+    await d.client.list(d.state.drive_id, undefined, 1);
+    return false;
+  } catch (e) {
+    return e instanceof AgentDriveApiError && e.status === 404;
+  }
+}
+
+/** After an Agent Drive error: a rejected key (401) or a key that lost the drive (403: the drive was deleted on the website while
+ * the key stays active) is refreshed from FreePi, which turns Agent Drive off when the drive is gone; the caller retries once
+ * with the fresh key and shows a second failure as it is. A 404 for the whole drive asks FreePi the same way. null = not
+ * recoverable here, rethrow the original error. */
+async function recover(o: AgentDriveOptions, d: Drive, e: unknown): Promise<Drive | Fail | null> {
+  if (!(e instanceof AgentDriveApiError)) return null;
+  if (e.status === 401 || e.status === 403) return refreshDrive(o, d);
+  if (e.status !== 404 || !(await driveGone(d))) return null;
+  const fresh = await refreshDrive(o, d);
+  return fresh.ok ? null : fresh;
+}
+
+/** Runs `fn` against the drive. A rejected Agent Drive key (401 or 403) is replaced once with a fresh one from FreePi. */
 export async function withDrive<T>(o: AgentDriveOptions, fn: (d: Drive) => Promise<T>): Promise<{ ok: true; value: T; drive: Drive } | Fail> {
   const d = await openDrive(o);
   if (!d.ok) return d;
   try {
     return { ok: true, value: await fn(d), drive: d };
   } catch (e) {
-    if (!(e instanceof AgentDriveApiError && e.status === 401)) throw e;
-    const fresh = await refreshDrive(o, d);
+    const fresh = await recover(o, d, e);
+    if (!fresh) throw e;
     if (!fresh.ok) return fresh;
     return { ok: true, value: await fn(fresh), drive: fresh };
   }
@@ -390,7 +452,7 @@ const fmtBytes = (n: number) =>
 
 // ---- tool actions -----------------------------------------------------------------------------------------------
 
-export type ActionResult = { ok: boolean; text: string; created?: boolean };
+export type ActionResult = { ok: boolean; text: string; created?: boolean; code?: Fail["code"] };
 
 export async function saveFile(o: AgentDriveOptions, cwd: string, p: { local_path: string; remote_path?: string; allow_secret?: boolean }): Promise<ActionResult> {
   let root: string, real: string;
@@ -443,7 +505,7 @@ export async function getFile(o: AgentDriveOptions, cwd: string, p: { remote_pat
   const target = resolve(root, p.local_path);
   const OUTSIDE = { ok: false, text: "agent_drive_get only writes inside the project folder. Nothing was written." };
   if (!inside(root, target) || target === root) return OUTSIDE;
-  if (basename(target) === "agent-drive.json") return { ok: false, text: "agent_drive_get never writes a file named agent-drive.json. Nothing was written." };
+  if (basename(target).startsWith("agent-drive.json")) return { ok: false, text: "agent_drive_get never writes a file named agent-drive.json. Nothing was written." };
   // The nearest existing folder must already resolve inside the project before anything is created.
   let existingDir = dirname(target);
   while (!(await lstat(existingDir).catch(() => null))) existingDir = dirname(existingDir);
@@ -535,16 +597,30 @@ export function createAgentDriveToolExtension(o: AgentDriveOptions & { cwd?: () 
   let declinedThisSession = false;
   type Ctx = { hasUI?: boolean; mode?: string; ui?: { confirm(title: string, message: string): Promise<boolean>; notify(m: string, t?: "info" | "warning" | "error"): void } } | undefined;
   /** Before a tool would create the drive: ask, unless the user already said yes or a drive exists. Never creates one silently. */
-  const allowed = async (ctx: Ctx): Promise<boolean> => {
+  const allowed = async (ctx: Ctx): Promise<boolean | "off"> => {
     if (await hasLocalDrive(o.agentDir)) return true;
-    if ((await readOffer(o.agentDir)) === "yes") return true;
+    const offer = await readOffer(o.agentDir);
+    if (offer === "off") return "off";
+    if (offer === "yes") return true;
     if (declinedThisSession || !ctx?.hasUI || !ctx.ui) return false;
     const yes = (await ctx.ui.confirm(USE_TITLE, USE_BODY)) === true;
     if (yes) await writeOffer(o.agentDir, "yes");
     else declinedThisSession = true;
     return yes;
   };
-  const notSetUp = () => ({ content: [{ type: "text" as const, text: NOT_SET_UP_TEXT }], details: { ok: false } });
+  /** Runs a tool action when allowed; otherwise the not-set-up or off text, so the model stops calling. */
+  const gated = async (ctx: unknown, action: () => Promise<ActionResult>) => {
+    const ok = await allowed(ctx as Ctx);
+    if (ok !== true) return { content: [{ type: "text" as const, text: ok === "off" ? DRIVE_OFF_TEXT : NOT_SET_UP_TEXT }], details: { ok: false } };
+    const r = await action();
+    const ui = (ctx as Ctx)?.ui;
+    // A deletion on the website is told to the user, on screen; the model only learns that Agent Drive is off.
+    if (r.code === "deleted" && ui) {
+      ui.notify(r.text, "warning");
+      return finish({ ok: false, text: DRIVE_OFF_TEXT }, ctx as Ctx);
+    }
+    return finish(r, ctx as Ctx);
+  };
   return {
     name: "free-pi-agent-drive-tool",
     factory(pi: ExtensionAPI) {
@@ -569,8 +645,7 @@ export function createAgentDriveToolExtension(o: AgentDriveOptions & { cwd?: () 
         promptGuidelines: AGENT_DRIVE_GUIDELINES,
         parameters: SAVE_PARAMS,
         async execute(_id, params, signal, _onUpdate, ctx) {
-          if (!(await allowed(ctx as Ctx))) return notSetUp();
-          return finish(await saveFile({ ...o, signal }, ctx?.cwd ?? cwd(), params), ctx);
+          return gated(ctx, () => saveFile({ ...o, signal }, ctx?.cwd ?? cwd(), params));
         },
       });
       pi.registerTool({
@@ -580,8 +655,7 @@ export function createAgentDriveToolExtension(o: AgentDriveOptions & { cwd?: () 
         promptSnippet: "Download a file from the user's Agent Drive into the project",
         parameters: GET_PARAMS,
         async execute(_id, params, signal, _onUpdate, ctx) {
-          if (!(await allowed(ctx as Ctx))) return notSetUp();
-          return finish(await getFile({ ...o, signal }, ctx?.cwd ?? cwd(), params), ctx);
+          return gated(ctx, () => getFile({ ...o, signal }, ctx?.cwd ?? cwd(), params));
         },
       });
       pi.registerTool({
@@ -591,8 +665,7 @@ export function createAgentDriveToolExtension(o: AgentDriveOptions & { cwd?: () 
         promptSnippet: "List the user's Agent Drive files (earlier notes, handoffs, saved work)",
         parameters: LIST_PARAMS,
         async execute(_id, params, signal, _onUpdate, ctx) {
-          if (!(await allowed(ctx as Ctx))) return notSetUp();
-          return finish(await listFiles({ ...o, signal }, params.prefix), ctx);
+          return gated(ctx, () => listFiles({ ...o, signal }, params.prefix));
         },
       });
     },
@@ -607,9 +680,15 @@ export const DRIVE_HELP = [
   "  /drive ls [prefix]      list files",
   "  /drive backup <file>    write a recovery file (keep it somewhere safe, off this computer)",
   "  /drive import <file>    use a recovery file on this computer",
+  "  /drive setup            set up Agent Drive (or start a new one after deleting the old one)",
+  "  /drive delete           how to delete your drive and its files",
   "  /drive help             this help",
   "The drive key lives only on this computer. Without a backup, losing this computer loses access to your files.",
 ].join("\n");
+
+/** Deletion happens on the Agent Drive website, never from the CLI or by the model (owner 2026-12-08). */
+export const DRIVE_DELETE_TEXT =
+  "To delete your Agent Drive and its files, open https://freepi.ai/dashboard, sign in with your Freepi account, and click Agent Drive. That signs you in to the Agent Drive website; open Settings there to delete your drive. Deleted files cannot be recovered.";
 
 const expandHome = (p: string, home: string) => resolve(p === "~" ? home : p.startsWith("~/") ? join(home, p.slice(2)) : p);
 
@@ -657,6 +736,7 @@ async function driveStatus(o: AgentDriveOptions): Promise<Notice> {
   let storage = "unavailable right now";
   try {
     const u = await withDrive(o, (dd) => dd.client.usage(dd.state.drive_id));
+    if (!u.ok && u.code) return { text: u.text, type: "error" };
     if (u.ok) {
       plan = u.value.plan || plan;
       const used = u.value.drives.find((x) => x.id === d.state.drive_id)?.storageBytes ?? u.value.storageBytes;
@@ -723,10 +803,7 @@ async function driveImport(o: AgentDriveOptions, arg: string, home: string): Pro
   if (raw === null) return { text: `Could not read ${source}.`, type: "error" };
   const keys = decodeRecovery(raw);
   if (!keys) return { text: `${source} is not an Agent Drive recovery file.`, type: "error" };
-  const acc = await requestAccount(o);
-  if (!acc.ok) return { text: acc.text, type: "error" };
-  const key = keys[acc.account.drive_id];
-  if (!key) return { text: "That recovery file is for a different Agent Drive than your FreePi account's. Nothing was changed.", type: "error" };
+  // The local key is checked first: with one in place nothing contacts FreePi (an account call without drive_id could make a new account).
   const path = agentDriveStatePath(o.agentDir);
   let local: DriveState | null;
   try {
@@ -734,8 +811,12 @@ async function driveImport(o: AgentDriveOptions, arg: string, home: string): Pro
   } catch (e) {
     return { text: driveErrorText(e), type: "error" };
   }
-  if (local?.drive_key === key) return { text: "This computer already has this Agent Drive key. Nothing to do.", type: "info" };
+  if (local && Object.values(keys).includes(local.drive_key)) return { text: "This computer already has this Agent Drive key. Nothing to do.", type: "info" };
   if (local) return { text: `This computer already has a different Agent Drive key in ${path}. Nothing was changed. If you are sure that key is not needed, back it up with /drive backup first, move that file away, and import again.`, type: "error" };
+  const acc = await requestAccount(o);
+  if (!acc.ok) return { text: acc.text, type: "error" };
+  const key = keys[acc.account.drive_id];
+  if (!key) return { text: "That recovery file is for a different Agent Drive than your FreePi account's. Nothing was changed.", type: "error" };
   // Check the key against the drive's key-check file, when the drive has one.
   const { plan: _p, created: _c, ...rest } = acc.account;
   let claimed = false; // the key-check file opened with this key: the drive is already claimed for it
@@ -757,10 +838,20 @@ async function driveImport(o: AgentDriveOptions, arg: string, home: string): Pro
 export async function driveCommand(o: AgentDriveOptions, args: string, home = homedir()): Promise<Notice> {
   const [sub = "", ...rest] = args.trim().split(/\s+/).filter(Boolean);
   const arg = rest.join(" ");
+  const cmd = sub.toLowerCase();
+  const wasOff = (await readOffer(o.agentDir)) === "off";
   try {
-    // Typing /drive (status or ls) is the user choosing Agent Drive: record it so the tools never ask.
-    if (["", "status", "ls", "list"].includes(sub.toLowerCase())) await writeOffer(o.agentDir, "yes").catch(() => {});
-    switch (sub.toLowerCase()) {
+    // Off after a deletion on the Agent Drive website: nothing contacts Agent Drive or makes an account until /drive setup.
+    if (!["setup", "help", "delete"].includes(cmd) && wasOff && !(await hasLocalDrive(o.agentDir))) return { text: DRIVE_OFF_TEXT, type: "info" };
+    // Typing /drive (status, ls or setup) is the user choosing Agent Drive: record it so the tools never ask.
+    if (["", "status", "ls", "list", "setup"].includes(cmd)) await writeOffer(o.agentDir, "yes").catch(() => {});
+    switch (cmd) {
+      case "setup": {
+        const r = await driveStatus(o);
+        // Not set up (deletion still pending, or Agent Drive unreachable): stay off, so nothing provisions on its own later.
+        if (r.type === "error" && wasOff) await writeOffer(o.agentDir, "off").catch(() => {});
+        return r;
+      }
       case "":
       case "status":
         return await driveStatus(o);
@@ -775,10 +866,13 @@ export async function driveCommand(o: AgentDriveOptions, args: string, home = ho
         return await driveImport(o, arg, home);
       case "help":
         return { text: DRIVE_HELP, type: "info" };
+      case "delete":
+        return { text: DRIVE_DELETE_TEXT, type: "info" };
       default:
         return { text: `Unknown /drive command "${sub}".\n${DRIVE_HELP}`, type: "error" };
     }
   } catch (e) {
+    if (cmd === "setup" && wasOff) await writeOffer(o.agentDir, "off").catch(() => {});
     return { text: driveErrorText(e), type: "error" };
   }
 }

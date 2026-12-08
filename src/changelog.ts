@@ -13,6 +13,7 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
     version: "0.6.33",
     highlights: [
+      "Get 5 GB of free encrypted storage with Agent Drive! Type /drive to set it up.",
       "Savant 1.4 now keeps up to about 3.4 million tokens of context before compacting (it was 262k).",
       "New: free-pi-cli --model <id> starts on that model and keeps it as your default, e.g. --model savant-1.4.",
     ],

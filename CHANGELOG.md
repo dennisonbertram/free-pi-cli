@@ -8,12 +8,15 @@ build); this file is the fuller human record.
 ## [0.6.33] - 2026-12-08
 
 ### Added
+- New: Freepi offers a free encrypted Agent Drive (5 GB) on first start, and asks before setting one up if the model wants to use it later. Manage it with `/drive`.
 - `free-pi-cli --model <id>` (or `--model=<id>`) starts the session on that model and saves it as your default, like Ctrl+S in `/model`. An id the server does not offer is ignored with a note, and your usual model is used.
 
 ### Changed
 - Savant 1.4 (`savant-1.4`) reports a 3,400,000-token context window, so a session compacts at about 3.4M tokens instead of 262k. The server accepts Savant prompts up to 4,000,000 estimated tokens.
 - The HTTP idle timeout is 15 minutes (pi's default is 5). Savant 1.4 sends nothing until its first token, and on a prompt of several million tokens that can take many minutes.
 - The `compact100` cost arm no longer applies to Savant 1.4, so it keeps its whole window.
+- `/drive delete` explains how to delete your Agent Drive: on the Agent Drive website, reached from freepi.ai/dashboard. Neither the CLI nor the model can delete it.
+- If you delete your Agent Drive (or your whole Agent Drive account) on the website, Freepi says so once and turns Agent Drive off on that computer. It no longer uses the old key, never sets up a new drive on its own, and stops asking. The old key file is renamed to `agent-drive.json.deleted-<date>`, not deleted. While a deletion is still in progress, Agent Drive says so. Run `/drive setup` to start a new drive.
 
 ## [0.6.32] - 2026-12-07
 

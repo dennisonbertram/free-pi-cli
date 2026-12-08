@@ -892,7 +892,7 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
       const agentDir = opts.agentDir;
       if (agentDir) {
         pi.registerCommand("drive", {
-          description: "Your free encrypted Agent Drive: /drive (status), /drive ls, /drive backup <file>, /drive import <file>, /drive help.",
+          description: "Your free encrypted Agent Drive: /drive (status), /drive ls, /drive backup <file>, /drive import <file>, /drive setup, /drive delete, /drive help.",
           handler: async (args, ctx) => {
             const r = await driveCommand({ baseUrl: opts.baseUrl, getToken: opts.getToken, agentDir, fetchImpl: opts.fetchImpl }, args ?? "");
             ctx.ui.notify(r.text, r.type);

@@ -1,7 +1,7 @@
 // agent-drive-tool.ts against an in-memory Agent Drive (agent-drive-fake.ts) that also stands in for the FreePi server's
 // POST /me/agent-drive. Real library crypto, real HTTP, real files in temp folders; nothing touches the user's home.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decryptFile, generateDriveKey } from "@dennisonbertram/agent-drive";
@@ -27,6 +27,10 @@ import {
   USE_TITLE,
   readOffer,
   writeOffer,
+  DRIVE_DELETE_TEXT,
+  DRIVE_DELETED_TEXT,
+  DRIVE_DELETING_TEXT,
+  DRIVE_OFF_TEXT,
 } from "../src/agent-drive-tool";
 import { startFakeAgentDrive, type FakeAgentDrive } from "./agent-drive-fake";
 
@@ -350,6 +354,154 @@ describe("/drive", () => {
     const m = machine();
     expect((await driveCommand(m.opts, "help")).text).toContain("/drive backup <file>");
     expect((await driveCommand(m.opts, "frobnicate")).type).toBe("error");
+    expect((await driveCommand(m.opts, "help")).text).toContain("/drive setup");
+  });
+
+  test("/drive delete only gives directions to the Agent Drive website; it calls nothing and changes nothing", async () => {
+    const m = machine();
+    const r = await driveCommand(m.opts, "delete");
+    expect(r.text).toBe(DRIVE_DELETE_TEXT);
+    expect(r.text).toContain("https://freepi.ai/dashboard");
+    expect(r.text).toContain("Settings");
+    expect(fake.meBodies).toHaveLength(0);
+    expect(m.tools.has("agent_drive_delete")).toBe(false);
+  });
+});
+
+describe("after deletion on the Agent Drive website", () => {
+  const keptFiles = (agentDir: string) => readdirSync(agentDir).filter((f) => f.startsWith("agent-drive.json.deleted-"));
+  async function withDriveSaved() {
+    const m = machine();
+    writeFileSync(join(m.project, "a.txt"), "a");
+    expect(await m.run("agent_drive_save", { local_path: "a.txt" })).toContain("Saved a.txt");
+    return m;
+  }
+  /** Said once, the key file renamed (never deleted), Agent Drive off; afterwards no question, no FreePi call, no new account. */
+  async function expectTurnedOff(m: Awaited<ReturnType<typeof withDriveSaved>>, first: string) {
+    // The user is told on screen; the model only learns that Agent Drive is off.
+    expect(first).toBe(DRIVE_OFF_TEXT);
+    expect(m.notices.filter((n) => n.includes(DRIVE_DELETED_TEXT))).toHaveLength(1);
+    expect(existsSync(agentDriveStatePath(m.agentDir))).toBe(false);
+    expect(keptFiles(m.agentDir)).toHaveLength(1);
+    expect(await readOffer(m.agentDir)).toBe("off");
+    const calls = fake.meBodies.length;
+    m.asked.length = 0;
+    expect(await m.run("agent_drive_list", {})).toBe(DRIVE_OFF_TEXT);
+    await m.start();
+    expect((await driveCommand(m.opts, "")).text).toBe(DRIVE_OFF_TEXT);
+    expect((await driveCommand(m.opts, "ls")).text).toBe(DRIVE_OFF_TEXT);
+    expect((await driveCommand(m.opts, "backup ~/x.txt", temp("ad-home-"))).text).toBe(DRIVE_OFF_TEXT);
+    expect(m.asked).toEqual([]);
+    expect(fake.meBodies.length).toBe(calls);
+    expect(existsSync(agentDriveStatePath(m.agentDir))).toBe(false);
+    expect(m.notices.filter((n) => n.includes(DRIVE_DELETED_TEXT))).toHaveLength(1); // said once
+  }
+
+  test("drive deleted (its key still works, the drive 404s): asks FreePi with the drive id, then turns Agent Drive off", async () => {
+    const m = await withDriveSaved();
+    const driveId = fake.driveId;
+    fake.deleteDrive();
+    const first = await m.run("agent_drive_list", {});
+    expect(fake.meBodies.at(-1)).toEqual({ drive_id: driveId });
+    await expectTurnedOff(m, first);
+  });
+
+  test("drive deleted while its key stays active (Agent Drive answers 403): asks FreePi with the drive id, then turns Agent Drive off", async () => {
+    const m = await withDriveSaved();
+    const driveId = fake.driveId;
+    fake.forbidDrive("deleted");
+    const first = await m.run("agent_drive_list", {});
+    expect(fake.meBodies.at(-1)).toEqual({ drive_id: driveId });
+    await expectTurnedOff(m, first);
+  });
+
+  test("a 403 that a fresh key does not fix is shown as an error after one refresh, never looped", async () => {
+    const m = await withDriveSaved();
+    fake.forbidDrive("stuck");
+    const calls = fake.meBodies.length;
+    const text = await m.run("agent_drive_list", {});
+    expect(text).toContain("not authorized");
+    expect(fake.meBodies.length).toBe(calls + 1);
+    expect(existsSync(agentDriveStatePath(m.agentDir))).toBe(true);
+    expect(await readOffer(m.agentDir)).toBe("yes");
+  });
+
+  test("a missing file on a live drive is still just a missing file (no FreePi call)", async () => {
+    const m = await withDriveSaved();
+    const calls = fake.meBodies.length;
+    expect(await m.run("agent_drive_get", { remote_path: "/nope.txt", local_path: "nope.txt" })).toContain("No file at /nope.txt");
+    expect(fake.meBodies.length).toBe(calls);
+  });
+
+  test("whole account deleted and purged: the old key is never used to upload, kept aside, and no new drive is made", async () => {
+    const m = await withDriveSaved();
+    const old = readFileSync(agentDriveStatePath(m.agentDir), "utf8");
+    fake.purgeAccount();
+    writeFileSync(join(m.project, "b.txt"), "b");
+    const first = await m.run("agent_drive_save", { local_path: "b.txt" });
+    expect(fake.files.size).toBe(0);
+    await expectTurnedOff(m, first);
+    expect(readFileSync(join(m.agentDir, keptFiles(m.agentDir)[0]!), "utf8")).toBe(old);
+  });
+
+  test("an older Agent Drive that ignores drive_id hands back a different drive: treated as deleted, never adopted", async () => {
+    const m = await withDriveSaved();
+    fake.ignoreDriveId = true;
+    fake.purgeAccount();
+    await expectTurnedOff(m, await m.run("agent_drive_list", {}));
+  });
+
+  test("deletion pending: says so, keeps the key file and the answer, turns nothing off", async () => {
+    const m = await withDriveSaved();
+    const before = readFileSync(agentDriveStatePath(m.agentDir), "utf8");
+    fake.setDeleting(true);
+    expect(await m.run("agent_drive_list", {})).toBe(DRIVE_DELETING_TEXT);
+    expect((await driveCommand(m.opts, "")).text).toBe(DRIVE_DELETING_TEXT);
+    expect(readFileSync(agentDriveStatePath(m.agentDir), "utf8")).toBe(before);
+    expect(await readOffer(m.agentDir)).toBe("yes");
+  });
+
+  test("/drive setup while deletion is still pending stays off", async () => {
+    const m = await withDriveSaved();
+    fake.purgeAccount();
+    await m.run("agent_drive_list", {});
+    fake.setDeleting(true);
+    expect((await driveCommand(m.opts, "setup")).text).toBe(DRIVE_DELETING_TEXT);
+    expect(await readOffer(m.agentDir)).toBe("off");
+  });
+
+  test("/drive import with a dead local key refuses without contacting FreePi", async () => {
+    const m = await withDriveSaved();
+    const home = temp("ad-home-");
+    await driveCommand(m.opts, "backup ~/r.txt", home);
+    fake.purgeAccount();
+    const calls = fake.meBodies.length;
+    const other = { v: 1, apiUrl: `${fake.url}/api`, apiKey: "x", driveKeys: { [fake.driveId]: generateDriveKey() }, driveKeyOrigins: {} };
+    writeFileSync(join(home, "other.txt"), `adcred1.${Buffer.from(JSON.stringify(other)).toString("base64url")}`);
+    expect((await driveCommand(m.opts, "import ~/other.txt", home)).text).toContain("already has a different Agent Drive key");
+    expect((await driveCommand(m.opts, "import ~/r.txt", home)).text).toContain("already has this Agent Drive key");
+    expect(fake.meBodies.length).toBe(calls);
+  });
+
+  test("the renamed key file is treated as a secret by agent_drive_save and never written by agent_drive_get", async () => {
+    const m = machine();
+    writeFileSync(join(m.project, "agent-drive.json.deleted-2026-12-08"), "{}");
+    expect(await m.run("agent_drive_save", { local_path: "agent-drive.json.deleted-2026-12-08" })).toContain("looks like a secret");
+    expect(await m.run("agent_drive_get", { remote_path: "/x", local_path: "agent-drive.json.deleted-2026-12-08" })).toContain("never writes");
+  });
+
+  test("/drive setup is the only way back on: it sets up a new drive without the old drive id", async () => {
+    const m = await withDriveSaved();
+    fake.purgeAccount();
+    await m.run("agent_drive_list", {});
+    expect(await readOffer(m.agentDir)).toBe("off");
+    const r = await driveCommand(m.opts, "setup");
+    expect(r.type).toBe("info");
+    expect(r.text).toContain(AGENT_DRIVE_TIP);
+    expect(fake.meBodies.at(-1)).toBeNull();
+    expect((await readDriveState(agentDriveStatePath(m.agentDir)))!.drive_id).toBe(fake.driveId);
+    expect(await readOffer(m.agentDir)).toBe("yes");
+    expect(keptFiles(m.agentDir)).toHaveLength(1);
   });
 });
 

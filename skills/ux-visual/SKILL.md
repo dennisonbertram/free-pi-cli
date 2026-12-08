@@ -54,8 +54,7 @@ docs/ux-visual/
 
 ## Phase 0: Preflight
 
-1. `command -v agent-browser`; if missing use `npx -y agent-browser` throughout. Run
-   `agent-browser install` once if the browser is not installed.
+1. Read the `browser` skill (`$SKILL_DIR/../browser/SKILL.md`) and do its "Set up" steps. Its rules apply to this whole run.
 2. Check the URL with curl. If nothing answers, start the dev server in the background
    with a log and saved PID, pick a free port, and stop only that PID at the end. Delete the saved browser state file (step 3) at the end too.
 3. Auth: find how the app signs in (test users, seed data, e2e helpers). Sign in once in

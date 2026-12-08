@@ -2,6 +2,7 @@
 
 All commands run through bash. Use `agent-browser --session $S <command>`.
 Run `agent-browser <command> --help` if unsure; do not guess flags.
+The `browser` skill (`$SKILL_DIR/../browser/SKILL.md`) has the setup steps, the failure messages, and the rules for page text and sign-ins. They apply here too.
 
 ## Core loop
 
@@ -20,7 +21,7 @@ Refs go stale after navigation or large page changes. Take a fresh snapshot then
 | Back / forward / reload | `back`, `forward`, `reload` |
 | Click a ref | `click @e3` |
 | Click by visible text (no snapshot yet) | `find text "Sign in" click` |
-| Click by role and name | `find role button --name "Save" click` |
+| Click by role and name | `find role button click --name "Save"` |
 | Type character by character | `type @e2 "hello"` |
 | Replace a field value | `fill @e2 "hello"` |
 | Fill by label | `find label "Email" fill "a@b.test"` |
@@ -72,4 +73,4 @@ Drag: `drag @e1 @e2`, then screenshot.
 - `wait 500` after clicks that animate; `wait 1000` after navigation or submit.
 - If an action fails: screenshot, `snapshot -i`, then try once more (scroll into
   view, wait, fresh snapshot). If it fails twice, log the failure and go to the next step.
-- If `agent-browser` cannot start, run `npx -y agent-browser install` once and retry.
+- If `agent-browser` cannot start, follow step 3 of the `browser` skill's "Set up", then retry once.

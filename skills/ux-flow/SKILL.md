@@ -51,9 +51,9 @@ first journey that has no file. Use the `todo` tool for the list.
 
 ### Live pass
 
-Find the browser tool: `command -v agent-browser || echo "use: npx -y agent-browser"`.
-Use whichever works as `agent-browser` below. On first use run `agent-browser install`
-(downloads Chromium). Check the app answers: `curl -sI <url> | head -1`; if it does
+Read the `browser` skill (`../browser/SKILL.md`, relative to the folder that contains this
+SKILL.md) and do its "Set up" steps. Its rules apply to this whole run. Use one session
+name for the run, `ux-flow-<project folder name>`, written as `$S` below. Check the app answers: `curl -sI <url> | head -1`; if it does
 not, start the dev server (from `package.json` scripts) in the background with a
 log file and wait once for it.
 
@@ -61,13 +61,13 @@ Traverse one journey at a time and save one screenshot per distinct screen insid
 the project folder:
 
 ```bash
-agent-browser open <url>
-agent-browser snapshot -i                 # interactive elements with @refs
-agent-browser click @e3                   # or: fill <sel> <text>, type, press, select, scroll
-agent-browser screenshot docs/ux-flow/journeys/{ID}-screens/01-home.png
-agent-browser set viewport 1280 800       # optional; also: set device <name>
-agent-browser get url                     # confirm where you are
-agent-browser close
+agent-browser --session $S open <url>
+agent-browser --session $S snapshot -i                 # interactive elements with @refs
+agent-browser --session $S click @e3                   # or: fill <sel> <text>, type, press, select, scroll
+agent-browser --session $S screenshot docs/ux-flow/journeys/{ID}-screens/01-home.png
+agent-browser --session $S set viewport 1280 800       # optional; also: set device <name>
+agent-browser --session $S get url                     # confirm where you are
+agent-browser --session $S close
 ```
 
 Traversal only. Do not verify each step; that is `ux-walker`'s job.
@@ -95,7 +95,7 @@ Evidence: open each screenshot with
 question per call, for example "List every button and link on this screen with its
 label, and say which looks like the primary action." Do not call it repeatedly on
 the same image. The answer comes from another model and can be wrong; confirm a
-claim that matters with `agent-browser eval` or `agent-browser get text <sel>`.
+claim that matters with `agent-browser --session $S eval` or `agent-browser --session $S get text <sel>`.
 
 Method:
 

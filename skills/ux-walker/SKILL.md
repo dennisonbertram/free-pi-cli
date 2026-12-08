@@ -48,9 +48,8 @@ Screenshots must be saved inside the project folder, or look_at_image refuses th
 
 ## Step 0: Preflight
 
-1. **Browser tool.** `command -v agent-browser`. If missing, use `npx -y agent-browser`
-   everywhere below instead. On first use run `agent-browser install` (or
-   `npx -y agent-browser install`) once. Command patterns: `references/action-patterns.md`.
+1. **Browser tool.** Read the `browser` skill (`$SKILL_DIR/../browser/SKILL.md`) and do its "Set up" steps. Its rules apply to this whole run.
+   Command patterns: `references/action-patterns.md`.
 2. **URL.** `curl -s -o /dev/null -w "%{http_code}" <url>`. If nothing answers, find the
    dev command in package.json (or the README), start it in the background with a log
    and a saved PID (`nohup <cmd> > docs/ux-walker/dev.log 2>&1 & echo $! > docs/ux-walker/dev.pid`),

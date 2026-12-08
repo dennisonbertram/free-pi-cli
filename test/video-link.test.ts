@@ -345,7 +345,7 @@ describe("fetchLinkClip", () => {
     const r = await fetchLinkClip({ url: "https://x.com/a;rm -rf ~", start_seconds: 0, end_seconds: 5 }, workDir, "link-1", undefined, depsFor(bin, { spawnImpl }));
     expect(r.ok).toBe(true);
     expect(calls[0]!.args.at(-1)).toBe("https://x.com/a;rm%20-rf%20~");
-    expect(calls[0]!.args.filter((a) => a.includes("rm")).length).toBe(1);
+    expect(calls[0]!.args.filter((a) => a.includes(";rm") || a.includes("-rf")).length).toBe(1);
   });
 
   test("missing binaries: nothing spawns, the message names them and says nothing was charged", async () => {

@@ -230,7 +230,7 @@
     "test/upgrade-notice.test.ts": "4e0010442e10a8eeecf132476306512b4826efec032f163ce10c633d7c29f762",
     "test/usage-tool.test.ts": "afcebc9cf657942eb05c161cfbe04128aa60697872fa13ec71797f8c084fc484",
     "test/version-fast-path.test.ts": "38f74667d1cff92a3c79852a4dfc4949be40386368ec9d48d3817ad97a6168b7",
-    "test/video-link.test.ts": "6968e2cf03bdb80a430ac65f1f9537f60dc3775884c6e0461322e4b129d4cebd",
+    "test/video-link.test.ts": "f2880dbb714da4ee19ed7d76af84238097deaa40cf43e8847af54f43de2d2147",
     "test/video-tool.test.ts": "8bc6bf908d4a86603ef72f07b00b4a3413adfc49d2297f01e417e68ceb25948d",
     "test/vision-tool.test.ts": "196208e6f9c65acf35e6095effe8ab4b0948e5b65b48558124050ce9a28c901f",
     "test/web-tools.test.ts": "fab9bdb96ed0ae32da6109d3da85c4c0f7f232d2e85e078614f053ccc864ad9b",

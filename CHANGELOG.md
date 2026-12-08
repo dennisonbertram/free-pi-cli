@@ -5,6 +5,17 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.34] - 2026-12-08
+
+### Added
+- New built-in `browser` skill: Freepi can drive a headless browser with the open-source `agent-browser` tool. It opens a page or your local dev server, clicks, fills and submits forms, reads page errors, console messages and failed requests, and takes screenshots. If `agent-browser` is not installed, Freepi tells you and fetches a pinned version with `npx`.
+
+### Changed
+- The `ux-flow`, `ux-visual` and `ux-walker` skills take their browser setup and safety rules from the `browser` skill, and `ux-flow` uses its own browser session.
+
+### Fixed
+- `ux-walker` taught a "click by role and name" command that `agent-browser` rejects. The command is now `find role button click --name "Save"`.
+
 ## [0.6.33] - 2026-12-08
 
 ### Added

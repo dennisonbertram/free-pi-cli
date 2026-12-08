@@ -11,6 +11,12 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.34",
+    highlights: [
+      "Freepi can now use a real browser. Ask it to open your app, click through it and report what happened, including page errors and failed requests.",
+    ],
+  },
+  {
     version: "0.6.33",
     highlights: [
       "Get 5 GB of free encrypted storage with Agent Drive! Type /drive to set it up.",

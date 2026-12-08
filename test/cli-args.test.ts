@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { HELP_TEXT, parseAttributionFlags, parseCliArgs, versionLine } from "../src/cli-args";
+import { HELP_TEXT, parseAttributionFlags, parseCliArgs, parseModelFlag, versionLine } from "../src/cli-args";
 import { CLI_VERSION } from "../src/version";
+import { parseResumeFlags } from "../src/resume-on-launch";
 
 describe("parseCliArgs — local command dispatch", () => {
   test("no args -> run (the agent flow, unchanged default)", () => {
@@ -57,6 +58,26 @@ describe("parseCliArgs — local command dispatch", () => {
     expect(parseCliArgs(["--ref", "Abcd1234"])).toEqual({ kind: "run" });
     expect(parseCliArgs(["--src", "campus"])).toEqual({ kind: "run" });
     expect(parseCliArgs(["--session", "s1", "--ref", "Abcd1234"])).toEqual({ kind: "run" });
+  });
+});
+
+describe("--model", () => {
+  test("is a run flag (space or =), alone or with other run flags", () => {
+    expect(parseCliArgs(["--model", "savant-1.4"])).toEqual({ kind: "run" });
+    expect(parseCliArgs(["--model=savant-1.4", "--new"])).toEqual({ kind: "run" });
+    expect(parseCliArgs(["--src", "x", "--model", "savant-1.4"])).toEqual({ kind: "run" });
+  });
+  test("parseModelFlag reads the id; a missing value is requested with no id", () => {
+    expect(parseModelFlag(["--model", "savant-1.4"])).toEqual({ requested: true, id: "savant-1.4" });
+    expect(parseModelFlag(["--new", "--model=savant-1.4"])).toEqual({ requested: true, id: "savant-1.4" });
+    expect(parseModelFlag(["--model"])).toEqual({ requested: true, id: undefined });
+    expect(parseModelFlag(["--model", "--new"])).toEqual({ requested: true, id: undefined });
+    expect(parseModelFlag(["--new"])).toEqual({ requested: false, id: undefined });
+  });
+  test("HELP_TEXT lists it", () => expect(HELP_TEXT).toContain("--model <id>"));
+  test("its value is not a positional prompt (a prompt would skip the interactive sign-in)", () => {
+    expect(parseResumeFlags(["node", "cli", "--model", "savant-1.4"]).hasPrompt).toBe(false);
+    expect(parseResumeFlags(["node", "cli", "--model=savant-1.4"]).hasPrompt).toBe(false);
   });
 });
 

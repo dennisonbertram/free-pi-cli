@@ -17,7 +17,7 @@ import { Spacer, visibleWidth } from "@earendil-works/pi-tui";
 import { BYO_PROVIDER_IDS, createAdsExtension, createTurnHeaderExtension, isByoProvider, isFreePiRequest } from "@freepi/pi-ads";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { adOptOutHeaders, buildProviderConfig, webSearchAdHeaders, completionsBaseUrl, DEFENSE_PROVIDER_NAME, MODEL_ID, PROVIDER_NAME, SAFE_TOOLS, splitCatalogModels, type CatalogModel } from "./provider";
+import { adOptOutHeaders, buildProviderConfig, webSearchAdHeaders, completionsBaseUrl, DEFENSE_PROVIDER_NAME, HTTP_IDLE_TIMEOUT_MS, MODEL_ID, PROVIDER_NAME, SAFE_TOOLS, splitCatalogModels, type CatalogModel } from "./provider";
 import { createUsageToolExtension, USAGE_TOOL_NAME } from "./usage-tool";
 import { createStackToolExtension, STACK_TOOL_NAME } from "./stack-tool";
 import { createImageToolExtension, IMAGE_TOOL_NAME } from "./image-tool";
@@ -352,6 +352,8 @@ export function buildSettingsManager(opts: LaunchOptions, models: CatalogModel[]
       // Pi's own install ping to pi.dev/api/report-install (interactive-mode.js)
       // is off for free-pi users; PI_TELEMETRY=0 below enforces it too.
       enableInstallTelemetry: false,
+      // Savant 1.4 can be silent for many minutes before its first token on a very long prompt (provider.ts HTTP_IDLE_TIMEOUT_MS).
+      httpIdleTimeoutMs: HTTP_IDLE_TIMEOUT_MS,
       // Cost A/B: only the compact100 arm sets this; otherwise pi's defaults apply.
       ...(compaction ? { compaction } : {}),
   };

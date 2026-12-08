@@ -69,6 +69,8 @@ describe("per-model context window", () => {
     expect(contextWindowFor("qwen3.5-35b-darkbloom")).toBe(262_144);
     expect(contextWindowFor("qwen3.7-flash")).toBe(185_000);
     expect(contextWindowFor("gpt-6.2-astra")).toBe(195_000);
+    // Savant 1.4: 4M-token window, server cap 4,000,000 estimated tokens; the same ~15% margin as 420k under 500k.
+    expect(contextWindowFor("savant-1.4")).toBe(3_400_000);
     expect(contextWindowFor("union-alpha")).toBe(262_144);
     expect(contextWindowFor("some-new-model")).toBe(262_144);
   });

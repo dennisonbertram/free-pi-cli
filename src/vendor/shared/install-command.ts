@@ -18,26 +18,39 @@ export function referralShareLine(creditsPerDay: number, days: number): string {
   return `Invite a friend: you both get +${amount} credits/day for ${days} days.`;
 }
 
-/** `npx -y free-pi-cli@latest` plus optional `--ref` / `--src`, in that order. Invalid values are dropped. */
-export function installCommand(opts: { ref?: string | null; src?: string | null } = {}): string {
+/** Catalog ids a landing URL may preselect with `?model=` (the CLI's `--model`, 0.6.33+). Exact match only: nothing else reaches the command. */
+export const INSTALL_MODEL_IDS: readonly string[] = ["savant-1.4"];
+
+export function parseInstallModel(v: string | null | undefined): string | undefined {
+  return v && INSTALL_MODEL_IDS.includes(v) ? v : undefined;
+}
+
+/** `npx -y free-pi-cli@latest` plus optional `--ref` / `--src` / `--model`, in that order. Invalid values are dropped. */
+export function installCommand(opts: { ref?: string | null; src?: string | null; model?: string | null } = {}): string {
   const parts = ["npx -y free-pi-cli@latest"];
   const ref = parseReferralCode(opts.ref);
   const src = parseSignupSrc(opts.src);
+  const model = parseInstallModel(opts.model);
   if (ref) parts.push("--ref", ref);
   if (src) parts.push("--src", src);
+  if (model) parts.push("--model", model);
   return parts.join(" ");
 }
 
 /**
- * The valid `?ref=` / `?src=` values in a URL query string; anything invalid is left out.
+ * The valid `?ref=` / `?src=` / `?model=` values in a URL query string; anything invalid is left out.
  * `?utm_source=` stands in for `?src=` so standard campaign links are counted without extra work.
  */
-export function parseAttribution(search: string): { ref?: string; src?: string } {
+export function parseAttribution(search: string): { ref?: string; src?: string; model?: string } {
   const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
-  return { ref: parseReferralCode(params.get("ref")), src: parseSignupSrc(params.get("src")) ?? parseSignupSrc(params.get("utm_source")) };
+  return {
+    ref: parseReferralCode(params.get("ref")),
+    src: parseSignupSrc(params.get("src")) ?? parseSignupSrc(params.get("utm_source")),
+    model: parseInstallModel(params.get("model")),
+  };
 }
 
-/** Homepage rewrite from a URL query string; `?ref=` and `?src=` work alone or together. */
+/** Homepage rewrite from a URL query string; `?ref=`, `?src=` and `?model=` work alone or together. */
 export function installCommandFromSearch(search: string): string {
   return installCommand(parseAttribution(search));
 }

@@ -11,8 +11,10 @@ import {
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { getAttributionPath, loadAttribution, mergeAttribution, saveAttribution } from "./attribution";
-import { parseAttributionFlags, parseImportFlag, parseRedeemFlag } from "./cli-args";
+import { parseAttributionFlags, parseImportFlag, parseModelFlag, parseRedeemFlag } from "./cli-args";
 import { redeemCode } from "./redeem-tool";
+import { applyStartModel } from "./default-model";
+import { splitCatalogModels } from "./provider";
 import type { ImportSource } from "./import-sessions";
 import { findLatestSession, getSessionDir } from "./pi-launch";
 import {
@@ -766,6 +768,13 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   if (redeemFlag.requested) {
     const r = await redeemCode({ baseUrl: deps.baseUrl, getToken: () => jwt, isGuest: () => Boolean(me?.guest) }, redeemFlag.code ?? "");
     note(`\n${r.text}\n`);
+  }
+
+  // --model <id> (the homepage copies it for a model's ad): saved as the default when the server serves that id.
+  const modelFlag = parseModelFlag(argv);
+  if (modelFlag.requested) {
+    const problem = applyStartModel(deps.agentDir, modelFlag.id, splitCatalogModels(versionCheck.models ?? []).main);
+    if (problem) note(`\n${problem}\n`);
   }
 
   const importFlag = parseImportFlag(argv);

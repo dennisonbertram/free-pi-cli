@@ -17,12 +17,21 @@ function harness(arm: CostArm | undefined) {
   return handlers;
 }
 
+test("the HTTP idle timeout outlasts Savant's longest first-token wait (SUBQ_TTFT_MAX_MS default 840 s)", () => {
+  expect(buildSettingsManager({} as never, [{ id: "m" }] as never, false).getHttpIdleTimeoutMs()).toBe(900_000);
+});
+
 describe("compact100", () => {
   test("applies to free-pi models only: a model on the user's own key keeps pi's default reserve", () => {
     const sm = buildSettingsManager({ costArm: "compact100" } as never, [{ id: "m" }] as never, false);
     expect(sm.getCompactionSettings({ provider: "free-pi", id: "m" } as never).reserveTokens).toBe(contextWindowFor("m") - 100_000);
     expect(sm.getCompactionSettings({ provider: "openai", id: "gpt-4o" } as never).reserveTokens).toBe(16384);
     expect(sm.getCompactionSettings({ provider: "openai", id: "m" } as never).reserveTokens).toBe(16384);
+  });
+  test("Savant 1.4 keeps its whole window: compact100 does not apply to it", () => {
+    const sm = buildSettingsManager({ costArm: "compact100" } as never, [{ id: "m" }, { id: "savant-1.4" }] as never, false);
+    expect(sm.getCompactionSettings({ provider: "free-pi", id: "savant-1.4" } as never).reserveTokens).toBe(16384);
+    expect(sm.getCompactionSettings({ provider: "free-pi", id: "m" } as never).reserveTokens).toBe(contextWindowFor("m") - 100_000);
   });
   test("pi compacts above 100k tokens, not at 99.9k, and control keeps pi's default", () => {
     const sm = buildSettingsManager({ costArm: "compact100" } as never, [{ id: "m" }] as never, false);

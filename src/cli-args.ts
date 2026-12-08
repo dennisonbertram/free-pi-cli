@@ -40,7 +40,7 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
   else if (first === "--version" || first === "-v") kind = "version";
   else if (first === "logout") kind = "logout";
   else {
-    // --session / --continue / --resume / --new / --ref / --src are run flags.
+    // --session / --continue / --resume / --new / --ref / --src / --model are run flags.
     // Anything else is unknown so a typo cannot start a token-burning session.
     let i = 0;
     while (i < argv.length) {
@@ -58,12 +58,12 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
         i += 1;
         continue;
       }
-      if (arg === "--session" || arg === "--ref" || arg === "--src" || arg === "--redeem") {
+      if (arg === "--session" || arg === "--ref" || arg === "--src" || arg === "--redeem" || arg === "--model") {
         i += 1;
         if (argv[i] && !String(argv[i]).startsWith("--")) i += 1;
         continue;
       }
-      if (arg.startsWith("--session=") || arg.startsWith("--ref=") || arg.startsWith("--src=") || arg.startsWith("--redeem=")) {
+      if (arg.startsWith("--session=") || arg.startsWith("--ref=") || arg.startsWith("--src=") || arg.startsWith("--redeem=") || arg.startsWith("--model=")) {
         i += 1;
         continue;
       }
@@ -134,6 +134,19 @@ export function parseRedeemFlag(argv: readonly string[]): { requested: boolean; 
     if (arg.startsWith("--redeem=")) return { requested: true, code: arg.slice("--redeem=".length) || undefined };
   }
   return { requested: false, code: undefined };
+}
+
+/** `--model <id>` or `--model=<id>`: start on this model (run.ts checks it against the served catalog). A flag with no id is still "requested". */
+export function parseModelFlag(argv: readonly string[]): { requested: boolean; id: string | undefined } {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string;
+    if (arg === "--model") {
+      const next = argv[i + 1];
+      return { requested: true, id: next && !next.startsWith("--") ? next : undefined };
+    }
+    if (arg.startsWith("--model=")) return { requested: true, id: arg.slice("--model=".length) || undefined };
+  }
+  return { requested: false, id: undefined };
 }
 
 /**

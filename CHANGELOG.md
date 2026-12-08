@@ -5,6 +5,16 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.33] - 2026-12-08
+
+### Added
+- `free-pi-cli --model <id>` (or `--model=<id>`) starts the session on that model and saves it as your default, like Ctrl+S in `/model`. An id the server does not offer is ignored with a note, and your usual model is used.
+
+### Changed
+- Savant 1.4 (`savant-1.4`) reports a 3,400,000-token context window, so a session compacts at about 3.4M tokens instead of 262k. The server accepts Savant prompts up to 4,000,000 estimated tokens.
+- The HTTP idle timeout is 15 minutes (pi's default is 5). Savant 1.4 sends nothing until its first token, and on a prompt of several million tokens that can take many minutes.
+- The `compact100` cost arm no longer applies to Savant 1.4, so it keeps its whole window.
+
 ## [0.6.32] - 2026-12-07
 
 ### Fixed

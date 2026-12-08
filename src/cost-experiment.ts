@@ -6,7 +6,7 @@
 import { isFreePiRequest } from "@freepi/pi-ads";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { COST_ARMS, type CostArm } from "@freepi/shared";
-import { DEFENSE_PROVIDER_NAME, PROVIDER_NAME, contextWindowFor } from "./provider";
+import { DEFENSE_PROVIDER_NAME, LONG_CONTEXT_MODEL_ID, PROVIDER_NAME, contextWindowFor } from "./provider";
 
 /** The experiment touches runs on free-pi's own models only, never a model from any other provider. */
 const onFreePiModel = (model: { provider?: string } | undefined) => model?.provider === PROVIDER_NAME || model?.provider === DEFENSE_PROVIDER_NAME;
@@ -25,7 +25,9 @@ export const COMPACT100_TRIGGER_TOKENS = 100_000;
  * ("provider/id" keys), never globally: a model on the user's own key has another context window and keeps pi's defaults.
  */
 export function compactionSettingsFor(arm: CostArm | undefined, modelKeys: readonly string[]): { modelOverrides: Record<string, { reserveTokens: number }> } | undefined {
-  return arm === "compact100" ? { modelOverrides: Object.fromEntries(modelKeys.map((k) => [k, { reserveTokens: contextWindowFor(k.slice(k.indexOf("/") + 1)) - COMPACT100_TRIGGER_TOKENS }])) } : undefined;
+  // Savant 1.4 is picked for its 4M-token window: it keeps pi's default reserve.
+  const keys = modelKeys.filter((k) => k.slice(k.indexOf("/") + 1) !== LONG_CONTEXT_MODEL_ID);
+  return arm === "compact100" ? { modelOverrides: Object.fromEntries(keys.map((k) => [k, { reserveTokens: contextWindowFor(k.slice(k.indexOf("/") + 1)) - COMPACT100_TRIGGER_TOKENS }])) } : undefined;
 }
 
 export const EFFICIENCY_RULE = "- When several independent reads or searches are needed, issue them in the same turn.";

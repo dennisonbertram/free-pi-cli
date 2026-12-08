@@ -30,6 +30,8 @@ const CONTEXT_WINDOWS: Record<string, number> = {
   "ling-3.1-flash": 420_000, "solar-mini-4": 420_000, "fusion": 420_000, "🧨 fusion": 420_000,
   "ling-3.0-tiny": 262_144, "ling-3.0-flash": 262_144, "qwen3.5-35b-darkbloom": 262_144, "gpt-oss-20b": 131_072,
   "qwen3.7-flash": 185_000, "gpt-6.2-astra": 195_000,
+  // Savant 1.4: 4M-token window; the server caps it at 4,000,000 estimated tokens (prompt-size-cap-savant-1-4), 85% of that here.
+  "savant-1.4": 3_400_000,
   // Real windows unverified; pinned low until confirmed.
   "deepseek-v4.1-flash-1017-ultrafast": 200_000, "deepseek-v4.1-flash-600tps": 200_000, "abliterated-large-v2": 200_000,
 };
@@ -38,6 +40,13 @@ export const contextWindowFor = (modelId: string): number => {
   return CONTEXT_WINDOWS[id] ?? (id.startsWith("deepseek-v4.1-flash") || id.startsWith("deepseek-v4-flash") ? CONTEXT_WINDOW : UNKNOWN_MODEL_WINDOW);
 };
 export const MODEL_ID = "deepseek/deepseek-v4-flash";
+/** Savant 1.4, the long-context model (4M-token window). */
+export const LONG_CONTEXT_MODEL_ID = "savant-1.4";
+/**
+ * pi's HTTP idle timeout (header or body), in place of its 300 s default. Savant 1.4 sends nothing until its first token, which on a
+ * multi-million-token prompt can take many minutes; the server waits up to SUBQ_TTFT_MAX_MS (default 840 s) for it.
+ */
+export const HTTP_IDLE_TIMEOUT_MS = 900_000;
 
 // Built-in tool names we enable (pi-coding-agent 1.2.0, docs/settings.md lists
 // read, bash, powershell, edit, write, grep, find, ls; codemode and tool_search

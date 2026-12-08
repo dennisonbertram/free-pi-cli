@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getDefaultModelPath } from "../src/default-model";
+import { applyStartModel, getDefaultModelPath } from "../src/default-model";
 import { buildSettingsManager } from "../src/pi-launch";
 
 const models = [{ id: "a", name: "A" }, { id: "b", name: "B" }];
@@ -45,4 +45,13 @@ test("a default saved under the old fire-emoji Ultrafast id starts on the rename
   expect(sm.getDefaultModel()).toBe(ULTRAFAST_PICKER_ID);
   // Without Ultrafast in the catalog the old id is not offered, so it falls back to the first model.
   expect(build(dir).getDefaultModel()).toBe("a");
+});
+
+test("--model saves a served catalog id as the default, so the session starts on it; an unknown id saves nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fp-default-"));
+  expect(applyStartModel(dir, "nope", models)).toContain("nope");
+  expect(build(dir).getDefaultModel()).toBe("a");
+  expect(applyStartModel(dir, "b", models)).toBeUndefined();
+  expect(JSON.parse(readFileSync(getDefaultModelPath(dir), "utf8"))).toEqual({ provider: "free-pi", model: "b" });
+  expect(build(dir).getDefaultModel()).toBe("b");
 });

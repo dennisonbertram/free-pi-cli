@@ -13,6 +13,7 @@ Usage:
   free-pi-cli --import [claude|codex]
                               continue a Claude Code or Codex session from this folder
                               (inside Freepi, /import does the same)
+  free-pi-cli --model <id>    start on this model and keep it as your default (an id from /model, e.g. savant-1.4)
   free-pi-cli --device-login  sign in with a GitHub device code instead of the browser page
   free-pi-cli --redeem <code> redeem a credit code from an email, then start
                               (inside Freepi, /redeem does the same)

@@ -50,7 +50,7 @@ function net(ads: Partial<Record<"banner" | "inline", ReturnType<typeof ad>>>, i
     }
     return Response.json({});
   }) as unknown as typeof fetch;
-  const deps = (extra: Partial<AdsDeps> = {}): AdsDeps => ({ baseUrl: "https://api.test", getToken: () => "jwt", fetchImpl, ...extra });
+  const deps = (extra: Partial<AdsDeps> = {}): AdsDeps => ({ baseUrl: "https://api.test", getToken: () => "jwt", fetchImpl, isTTY: () => true, ...extra });
   const impressionBodies = () => calls.filter((c) => c.url.endsWith("/ads/impression")).map((c) => JSON.parse(c.body!));
   const impFetches = () => calls.filter((c) => c.url.startsWith("https://api.trygravity"));
   return { calls, deps, impressionBodies, impFetches };
@@ -96,6 +96,13 @@ describe("client-fired Gravity impression", () => {
     expect(t.impFetches().map((c) => c.url)).toEqual([IMP]);
     expect(t.impFetches()[0]!.headers.Authorization).toBeUndefined();
     expect(t.impressionBodies()[0].imp_fired).toBe(true);
+  });
+
+  test("not a TTY: imp_url is not fetched and imp_fired is not posted", async () => {
+    const t = net({ banner: ad({ source: "gravity", imp_url: IMP }) });
+    await createBannerRenderer().render(t.deps({ isTTY: () => false }), ctx().c, config);
+    expect(t.impFetches().length).toBe(0);
+    expect(t.impressionBodies()[0].imp_fired).toBeUndefined();
   });
 
   test("gravity inline ad fires too", async () => {

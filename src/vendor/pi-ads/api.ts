@@ -28,6 +28,8 @@ export interface AdsDeps {
   clientVersion?: string;
   /** Optional: CLI caches /me for the treatment counter (startup + /model). */
   onMe?: (me: MeResponse) => void;
+  /** Whether stdout is a real terminal; defaults to `process.stdout.isTTY === true`. Tests override it. */
+  isTTY?: () => boolean;
 }
 
 // "Never block the chat turn" needs a clock, not just a catch: a hung socket
@@ -281,10 +283,11 @@ function isGravityImpUrl(raw: string | undefined): raw is string {
  * delay a render. Returns true when the fire was ATTEMPTED (not whether it
  * succeeded): the caller then tells the server imp_fired, because a lost
  * impression is acceptable but a double count at Gravity is not. False when
- * there was nothing to fire (own ad, no imp_url, non-Gravity host).
+ * there was nothing to fire (own ad, no imp_url, non-Gravity host) or stdout is not a TTY.
  */
 export function fireGravityImpression(deps: AdsDeps, ad: AdNextResponse): boolean {
   if (ad.source !== "gravity" || !isGravityImpUrl(ad.imp_url)) return false;
+  if (!(deps.isTTY?.() ?? process.stdout.isTTY === true)) return false; // Gravity: skip pipes, scripts and CI
   try {
     void Promise.resolve((deps.fetchImpl ?? fetch)(ad.imp_url, { method: "GET", signal: AbortSignal.timeout(IMP_TIMEOUT_MS) })).catch(() => {});
   } catch {

@@ -43,6 +43,7 @@ session.
 - \`/tos\` — open the Terms of Service
 - \`/privacy-policy\` — open the Privacy Policy
 - \`/buy-credits\` — get more usage
+- \`/spend-bonus-credits\` — ask before a message uses credits you bought or were given
 - \`/close-other-session\` — free a stuck session on another machine
 - \`/update\` — get the latest Freepi
 - \`/whats-new\` — what changed in recent releases

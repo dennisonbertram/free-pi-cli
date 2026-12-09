@@ -54,6 +54,8 @@ import { installModelPicker, orderPicker, setPickerEntries } from "./model-picke
 import { createHeaderExtension, FREE_LABEL, freeModelBase } from "./header";
 import { resolveFreePiScope } from "./provider-lock";
 import { createBigTurnGuard, fetchPremiumBalance, type BigTurnGuard } from "./big-turn";
+import { createSavedCreditsGuard, fetchSavedCreditBalances, type SavedCreditsGuard } from "./saved-credits";
+import { readSpendBonusCredits, writeSpendBonusCredits } from "./cli-config";
 import { byoProviderLabel, byoScopedModels, byoSetup, createGuardedModelRuntime, noKeyBackend, postByoTurn, type ByoController, type KeyBackend } from "./byo";
 import { createFusionExtension, fetchHasPremium, premiumFromMe, FUSION_PICKER_ID, FUSION_PLAN_TOOL, resolveFusionIds } from "./fusion";
 import { DefaultModelStorage, readDefaultModel } from "./default-model";
@@ -132,6 +134,8 @@ export interface LaunchOptions {
   byo?: ByoController;
   /** Premium big-turn warning (big-turn.ts). */
   bigTurn?: BigTurnGuard;
+  /** Ask-before-spending-saved-credits gate (saved-credits.ts). */
+  savedCredits?: SavedCreditsGuard;
   /** FREEPI_BYO=1: register /connect and /disconnect. */
   byoCommands?: boolean;
   /** Where BYO keys live (launchPi picks it). Subagent sessions read keys from the same place. */
@@ -589,6 +593,7 @@ export function buildRuntimeOptions(
     byo: opts.byo,
     byoCommands: opts.byoCommands,
     bigTurn: opts.bigTurn,
+    savedCredits: opts.savedCredits,
   });
   const guestLoginExtension: InlineExtension | undefined = opts.guest
     ? createGuestLoginExtension({
@@ -911,7 +916,16 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     models: () => opts.models ?? [],
     getBalance: () => fetchPremiumBalance({ baseUrl: opts.baseUrl, getToken: () => auth.getJwt() }),
   });
-  const launchOpts: LaunchOptions = { ...opts, sessionAuth: auth, byo, byoCommands: byoOn, keyBackend, byoConnected, bigTurn };
+  // Same dependencies as bigTurn, plus the config file's spendBonusCredits mode (cli-config.ts).
+  const configPath = getConfigPath();
+  const savedCredits = createSavedCreditsGuard({
+    providerName: PROVIDER_NAME,
+    models: () => opts.models ?? [],
+    getBalances: () => fetchSavedCreditBalances({ baseUrl: opts.baseUrl, getToken: () => auth.getJwt() }),
+    readMode: () => (readSpendBonusCredits(configPath) ? "auto" : "ask"),
+    setAuto: (auto) => writeSpendBonusCredits(configPath, auto),
+  });
+  const launchOpts: LaunchOptions = { ...opts, sessionAuth: auth, byo, byoCommands: byoOn, keyBackend, byoConnected, bigTurn, savedCredits };
   let credentialIssuer = opts.credentialIssuer;
   const onLogin = (token: string) => {
     credentialIssuer = normalizeOrigin(opts.baseUrl);

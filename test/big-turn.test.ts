@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { BIG_TURN_PERCENT, CANCEL, createBigTurnGuard, estimateTurnCredits, FRESH, isBigTurn, SEND } from "../src/big-turn";
 
 const models = [
-  { id: "astra", name: "Astra", tier: "premium" as const, input_credits_per_mtok: 200_000, output_credits_per_mtok: 1_000_000 },
-  { id: "flash", name: "Flash", tier: "regular" as const },
+  { id: "astra", name: "Astra", display_name: "GPT-6.2 Astra", tier: "premium" as const, access: "premium_only" as const, input_credits_per_mtok: 200_000, output_credits_per_mtok: 1_000_000 },
+  { id: "flash", name: "Flash", display_name: "DeepSeek V4 Flash", tier: "regular" as const, access: "free" as const },
+  { id: "particle", name: "Particle", tier: "regular" as const, access: "free_unlimited" as const },
 ];
 const mk = (balance: number | "unset" = 30_000) => {
   let cleared = 0;
@@ -83,5 +84,108 @@ describe("big-turn guard", () => {
     expect(a.titles.length).toBe(2);
     await c("s2", 20_000);
     expect(a.titles.length).toBe(3);
+  });
+});
+
+describe("model-switch warnings", () => {
+  const flash = { provider: "free-pi", id: "flash" };
+  const astra = { provider: "free-pi", id: "astra" };
+  const particle = { provider: "free-pi", id: "particle" };
+  const check = (guard: ReturnType<typeof createBigTurnGuard>, model: typeof flash, sessionId: string, inputTokens: number, select: Parameters<typeof guard.check>[0]["select"], notify?: (m: string) => void) =>
+    guard.check({ model, sessionId, inputTokens, select, notify });
+
+  test("the first message of a session never mentions a switch — below the share rule it sends silently", async () => {
+    const a = ask(SEND);
+    const { guard } = mk(100_000); // 30k tokens ≈ 7,000 credits: under 25%, and no previous model to switch from
+    expect(await check(guard, astra, "s1", 30_000, a.select)).toBe("send");
+    expect(a.titles).toEqual([]);
+  });
+
+  test("a premium switch over 20k tokens asks with the switch title even under 25%", async () => {
+    const a = ask(SEND);
+    const { guard } = mk(100_000);
+    await check(guard, flash, "s1", 30_000, a.select);
+    expect(await check(guard, astra, "s1", 30_000, a.select)).toBe("send");
+    expect(a.titles).toEqual([
+      "You switched to GPT-6.2 Astra. This first message sends the whole conversation again: about 7,000 credits. Send it?",
+    ]);
+  });
+
+  test("the same switch at 5,000 tokens does not ask", async () => {
+    const a = ask(SEND);
+    const { guard } = mk(100_000);
+    await check(guard, flash, "s1", 30_000, a.select);
+    expect(await check(guard, astra, "s1", 5_000, a.select)).toBe("send");
+    expect(a.titles).toEqual([]);
+  });
+
+  test("a premium switch does not ask when the balance is unknown or zero", async () => {
+    for (const balance of ["unset", 0] as const) {
+      const a = ask(SEND);
+      const { guard } = mk(balance);
+      await check(guard, flash, "s1", 30_000, a.select);
+      expect(await check(guard, astra, "s1", 30_000, a.select)).toBe("send");
+      expect(a.titles).toEqual([]);
+    }
+  });
+
+  test('"Send it" remembers the switch — no second question at the same size, a Cancel asks again', async () => {
+    const a = ask(SEND);
+    const { guard } = mk(100_000);
+    await check(guard, flash, "s1", 30_000, a.select);
+    await check(guard, astra, "s1", 30_000, a.select);
+    await check(guard, astra, "s1", 30_000, a.select);
+    expect(a.titles).toHaveLength(1);
+    // A cancel never recorded the switch send, so the next send on the new model is still "the first" — asked again.
+    const { guard: g2 } = mk(100_000);
+    const cancel = ask(CANCEL);
+    await check(g2, flash, "s1", 30_000, cancel.select);
+    expect(await check(g2, astra, "s1", 30_000, cancel.select)).toBe("cancel");
+    expect(await check(g2, astra, "s1", 30_000, cancel.select)).toBe("cancel");
+    expect(cancel.titles).toHaveLength(2);
+  });
+
+  test("a free model after a switch notifies once with the exact text and resolves send", async () => {
+    const a = ask(SEND);
+    const notes: string[] = [];
+    const notify = (m: string) => notes.push(m);
+    const { guard } = mk(100_000);
+    await check(guard, astra, "s1", 10_000, a.select); // first model of the session
+    expect(await check(guard, flash, "s1", 30_000, a.select, notify)).toBe("send");
+    expect(notes).toEqual([
+      "You switched to DeepSeek V4 Flash. This first message sends the whole conversation again (about 30,000 tokens), so it uses more of today's credits than usual. /new starts fresh.",
+    ]);
+    expect(a.titles).toEqual([]); // a notice, never a question
+    // Once per (session, model): even a later switch back to it does not repeat.
+    await check(guard, astra, "s1", 10_000, a.select);
+    await check(guard, flash, "s1", 30_000, a.select, notify);
+    expect(notes).toHaveLength(1);
+  });
+
+  test("free_unlimited after a switch neither asks nor notifies", async () => {
+    const a = ask(SEND);
+    const notes: string[] = [];
+    const { guard } = mk(100_000);
+    await check(guard, flash, "s1", 30_000, a.select);
+    expect(await check(guard, particle, "s1", 30_000, a.select, (m) => notes.push(m))).toBe("send");
+    expect(notes).toEqual([]);
+    expect(a.titles).toEqual([]);
+  });
+
+  test("switching back to a model it already asked about follows the twice-as-large rule", async () => {
+    const a = ask(SEND);
+    const { guard } = mk(100_000);
+    await check(guard, flash, "s1", 30_000, a.select);
+    await check(guard, astra, "s1", 30_000, a.select); // switch question, answered Send it
+    expect(a.titles).toHaveLength(1);
+    await check(guard, flash, "s1", 30_000, a.select);
+    // Back on astra at the same size: the earlier yes still covers it, though it is after a switch again.
+    expect(await check(guard, astra, "s1", 30_000, a.select)).toBe("send");
+    expect(a.titles).toHaveLength(1);
+    // Away and back once more: a first message at least twice as large asks again, with the switch title.
+    await check(guard, flash, "s1", 30_000, a.select);
+    expect(await check(guard, astra, "s1", 65_000, a.select)).toBe("send");
+    expect(a.titles).toHaveLength(2);
+    expect(a.titles[1]).toBe("You switched to GPT-6.2 Astra. This first message sends the whole conversation again: about 14,000 credits. Send it?");
   });
 });

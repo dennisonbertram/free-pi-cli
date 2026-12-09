@@ -28,12 +28,25 @@ import {
   resetLoginAttemptForTests,
   runLogin,
   runUpdate,
+  SPEND_BONUS_USAGE,
+  SPEND_MODE_ASK,
+  SPEND_MODE_AUTO,
+  spendBonusCredits,
   showInvite,
   showReferrals,
   showUsage,
   showWhatsNew,
   TERMS_URL,
 } from "../src/commands";
+import {
+  createSavedCreditsGuard,
+  NOT_NOW,
+  SPEND_BONUS_DESCRIPTION,
+  USE_THEM,
+  type SavedCreditsGuard,
+  type SpendMode,
+} from "../src/saved-credits";
+import type { BigTurnGuard } from "../src/big-turn";
 
 beforeEach(() => {
   resetLoginAttemptForTests(); // the sign-in guard is module-wide; an unsettled attempt from an earlier test must not leak
@@ -1026,5 +1039,218 @@ describe("/rename", () => {
     const { ctx } = notifyCtx();
     renameSession(pi, "😀".repeat(RENAME_MAX), ctx);
     expect(state.name).toBe("😀".repeat(RENAME_MAX));
+  });
+});
+
+function spendGuard(opts: { mode?: SpendMode; writeOk?: boolean; check?: SavedCreditsGuard["check"] } = {}) {
+  const state: { mode: SpendMode; resets: number; writes: SpendMode[]; checks: number } = { mode: opts.mode ?? "ask", resets: 0, writes: [], checks: 0 };
+  const guard: SavedCreditsGuard = {
+    check: (args) => {
+      state.checks++;
+      return (opts.check ?? (() => Promise.resolve({ decision: "send" as const })))(args);
+    },
+    reset: () => {
+      state.resets++;
+    },
+    mode: () => state.mode,
+    setMode: (m) => {
+      state.writes.push(m);
+      if (opts.writeOk !== false) state.mode = m;
+      return opts.writeOk !== false;
+    },
+  };
+  return { guard, state };
+}
+
+function selectCtx(pick: string | undefined) {
+  const notes: Array<{ msg: string; type?: string }> = [];
+  const selects: Array<{ title: string; options: string[] }> = [];
+  return {
+    ctx: {
+      ui: {
+        notify: (msg: string, type?: "info" | "warning" | "error") => notes.push({ msg, type }),
+        select: (title: string, options: string[]) => (selects.push({ title, options }), Promise.resolve(pick)),
+      },
+    },
+    notes,
+    selects,
+  };
+}
+
+describe("/spend-bonus-credits", () => {
+  test("registers with its description only when the guard exists, plus its input handler", () => {
+    const wire = (savedCredits?: SavedCreditsGuard) => {
+      const cmds: Record<string, { description?: string }> = {};
+      let inputs = 0;
+      const ext = createFreePiCommandsExtension({ baseUrl: "https://api.test", getToken: () => "t", ...(savedCredits ? { savedCredits } : {}) });
+      (ext as unknown as { factory: (pi: unknown) => void }).factory({
+        on: (name: string) => void (name === "input" && inputs++),
+        registerCommand: (n: string, c: { description?: string }) => (cmds[n] = c),
+        registerMcpServer: () => {},
+        getMcpServers: () => [],
+      });
+      return { cmds, inputs };
+    };
+    const withGuard = wire(spendGuard().guard);
+    expect(withGuard.cmds["spend-bonus-credits"]?.description).toBe(SPEND_BONUS_DESCRIPTION);
+    expect(withGuard.inputs).toBe(1);
+    const without = wire();
+    expect(without.cmds["spend-bonus-credits"]).toBeUndefined();
+    expect(without.inputs).toBe(0);
+  });
+
+  test("auto and on set auto mode and say so; ask and off set ask mode, reset the session answer, and say so", async () => {
+    for (const arg of ["auto", "ON"]) {
+      const { guard, state } = spendGuard();
+      const { ctx, notes } = selectCtx(undefined);
+      await spendBonusCredits(guard, arg, ctx);
+      expect(state.mode).toBe("auto");
+      expect(state.writes).toEqual(["auto"]);
+      expect(state.resets).toBe(0);
+      expect(notes).toEqual([{ msg: "Saved credits will be used without asking.", type: "info" }]);
+    }
+    for (const arg of ["ask", "off"]) {
+      const { guard, state } = spendGuard({ mode: "auto" });
+      const { ctx, notes } = selectCtx(undefined);
+      await spendBonusCredits(guard, arg, ctx);
+      expect(state.mode).toBe("ask");
+      expect(state.writes).toEqual(["ask"]);
+      expect(state.resets).toBe(1);
+      expect(notes).toEqual([{ msg: "You will be asked before a message uses your saved credits.", type: "info" }]);
+    }
+  });
+
+  test("an invalid argument lists the valid ones and changes nothing", async () => {
+    const { guard, state } = spendGuard();
+    const { ctx, notes, selects } = selectCtx(undefined);
+    await spendBonusCredits(guard, "maybe", ctx);
+    expect(state.writes).toEqual([]);
+    expect(state.resets).toBe(0);
+    expect(selects).toEqual([]);
+    expect(notes).toEqual([{ msg: SPEND_BONUS_USAGE, type: "warning" }]);
+  });
+
+  test("no argument offers the two states with the current one marked, then saves the pick", async () => {
+    const { guard, state } = spendGuard({ mode: "auto" });
+    const { ctx, notes, selects } = selectCtx(SPEND_MODE_AUTO);
+    await spendBonusCredits(guard, "", ctx);
+    expect(selects).toHaveLength(1);
+    expect(selects[0]?.options).toEqual([SPEND_MODE_ASK, `${SPEND_MODE_AUTO} (current)`]);
+    expect(state.writes).toEqual(["auto"]);
+    expect(notes).toEqual([{ msg: "Saved credits will be used without asking.", type: "info" }]);
+  });
+
+  test("a dismissed selector changes nothing", async () => {
+    const { guard, state } = spendGuard();
+    const { ctx, notes, selects } = selectCtx(undefined);
+    await spendBonusCredits(guard, "", ctx);
+    expect(selects).toHaveLength(1);
+    expect(state.writes).toEqual([]);
+    expect(notes).toEqual([]);
+  });
+
+  test("a failed save reports the error and keeps the old state", async () => {
+    const { guard, state } = spendGuard({ writeOk: false });
+    const { ctx, notes } = selectCtx(undefined);
+    await spendBonusCredits(guard, "auto", ctx);
+    expect(state.mode).toBe("ask");
+    expect(state.writes).toEqual(["auto"]);
+    expect(notes[0]?.type).toBe("error");
+  });
+
+  test("a failed save to `ask` does not clear the session answer either — reset comes after the save", async () => {
+    const { guard, state } = spendGuard({ mode: "auto", writeOk: false });
+    const { ctx, notes } = selectCtx(undefined);
+    await spendBonusCredits(guard, "ask", ctx);
+    expect(state.writes).toEqual(["ask"]);
+    expect(state.resets).toBe(0);
+    expect(state.mode).toBe("auto");
+    expect(notes[0]?.type).toBe("error");
+  });
+});
+
+describe("saved-credits input handler", () => {
+  type InputHandler = (event: unknown, ctx: unknown) => Promise<{ action: string }>;
+
+  /** Wires the commands extension and records the pi.on handlers it registers, in registration order. */
+  function wire(opts: { savedCredits?: SavedCreditsGuard; bigTurn?: BigTurnGuard }) {
+    const handlers: Array<{ name: string; handler: InputHandler }> = [];
+    const ext = createFreePiCommandsExtension({ baseUrl: "https://api.test", getToken: () => "t", ...opts });
+    (ext as unknown as { factory: (pi: unknown) => void }).factory({
+      on: (name: string, handler: InputHandler) => handlers.push({ name, handler }),
+      registerCommand: () => {},
+      registerMcpServer: () => {},
+      getMcpServers: () => [],
+    });
+    return handlers;
+  }
+
+  /** The ctx an input handler touches; the selector must offer the wanted pick or the test fails. */
+  function inputCtx(pick?: string) {
+    const notes: Array<{ msg: string; type?: string }> = [];
+    const edits: string[] = [];
+    const titles: string[] = [];
+    const ctx = {
+      model: { provider: "free-pi", id: "astra" },
+      ui: {
+        notify: (msg: string, type?: "info" | "warning" | "error") => notes.push({ msg, type }),
+        setEditorText: (t: string) => edits.push(t),
+        select: (title: string, options: string[]) => {
+          titles.push(title);
+          if (pick !== undefined && !options.includes(pick)) return Promise.reject(new Error(`pick "${pick}" is not one of the offered options`));
+          return Promise.resolve(pick);
+        },
+      },
+      sessionManager: { getSessionId: () => "s1" },
+      getContextUsage: () => undefined,
+    };
+    return { ctx, notes, edits, titles };
+  }
+
+  /** A real guard that always has 500 premium credits at stake on `astra`. */
+  const premiumGuard = () =>
+    createSavedCreditsGuard({
+      providerName: "free-pi",
+      models: () => [{ id: "astra", name: "Astra", display_name: "GPT-6.2 Astra", access: "premium_only" as const }],
+      getBalances: () => Promise.resolve({ premium_credits: 500 }),
+      readMode: () => "ask" as const,
+      setAuto: () => true,
+    });
+
+  test("a declined message returns handled, restores the editor text, and notifies the exact decline line", async () => {
+    const inputs = wire({ savedCredits: premiumGuard() }).filter((h) => h.name === "input");
+    expect(inputs).toHaveLength(1);
+    const { ctx, notes, edits } = inputCtx(NOT_NOW);
+    expect(await inputs[0]!.handler({ text: "draft message" }, ctx)).toEqual({ action: "handled" });
+    expect(edits).toEqual(["draft message"]);
+    expect(notes).toEqual([{ msg: "Not sent. Your credits are untouched and your message is back in the editor.", type: "info" }]);
+  });
+
+  test('"Use them" returns continue and sends', async () => {
+    const inputs = wire({ savedCredits: premiumGuard() }).filter((h) => h.name === "input");
+    const { ctx } = inputCtx(USE_THEM);
+    expect(await inputs[0]!.handler({ text: "draft message" }, ctx)).toEqual({ action: "continue" });
+  });
+
+  test("a message queued while a run streams (streamingBehavior set) returns continue without calling the guard", async () => {
+    const { guard, state } = spendGuard();
+    const inputs = wire({ savedCredits: guard }).filter((h) => h.name === "input");
+    const { ctx } = inputCtx();
+    expect(await inputs[0]!.handler({ text: "queued draft", streamingBehavior: "steer" }, ctx)).toEqual({ action: "continue" });
+    expect(state.checks).toBe(0);
+  });
+
+  test("the saved-credits handler is registered before the big-turn handler", async () => {
+    const { guard, state } = spendGuard({ check: () => Promise.resolve({ decision: "cancel" }) });
+    const bigTurn: BigTurnGuard = { attach: () => {}, check: () => Promise.resolve("send"), startFresh: () => Promise.resolve() };
+    const inputs = wire({ savedCredits: guard, bigTurn }).filter((h) => h.name === "input").map((h) => h.handler);
+    expect(inputs).toHaveLength(2);
+    // Index 0 must be the saved-credits handler: only it can decline this premium-model message.
+    const { ctx } = inputCtx();
+    expect(await inputs[0]!({ text: "draft" }, ctx)).toEqual({ action: "handled" });
+    expect(state.checks).toBe(1);
+    // Index 1 is the big-turn handler, which sends here.
+    const second = inputCtx();
+    expect(await inputs[1]!({ text: "draft" }, second.ctx)).toEqual({ action: "continue" });
   });
 });

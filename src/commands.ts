@@ -39,6 +39,15 @@ import { giftCommand } from "./gift-tool";
 import { runImportCommand, type ImportCommandEnv } from "./import-handoff";
 import { homedir } from "node:os";
 import { roughTokens, type BigTurnGuard } from "./big-turn";
+import {
+  AUTO_NOTIFY,
+  AUTO_SAVE_FAILED_NOTIFY,
+  NOT_SENT_NOTIFY,
+  SPEND_BONUS_DESCRIPTION,
+  type SavedCreditsCheck,
+  type SavedCreditsGuard,
+  type SpendMode,
+} from "./saved-credits";
 import { byoModelNotice, type ByoController } from "./byo";
 import { BYO_SUMMARY_ENTRY, privateMessageIndexes } from "@freepi/pi-ads";
 import { notifyAllowance } from "./allowance-counter";
@@ -81,6 +90,8 @@ export interface CreateCommandsOptions {
   byoCommands?: boolean;
   /** Warns before one message on a premium model would use a large share of the premium credits (big-turn.ts). */
   bigTurn?: BigTurnGuard;
+  /** Asks before a message would spend the bought-or-given credits (saved-credits.ts). Absent = no gate and no /spend-bonus-credits. */
+  savedCredits?: SavedCreditsGuard;
   /** Owner accounts only (the startup /me says owner_unlimited): register /gift. Everyone else never sees it. */
   gift?: boolean;
   /** /login uses the GitHub device code. Defaults to the startup --device-login flag (FREEPI_DEVICE_LOGIN is read by runLoginAuto). */
@@ -810,6 +821,55 @@ export function createGuestLoginExtension(opts: CreateCommandsOptions): InlineEx
   };
 }
 
+// ---- /spend-bonus-credits ---------------------------------------------------
+
+export const SPEND_BONUS_USAGE = "Usage: /spend-bonus-credits ask|off|auto|on";
+export const SPEND_MODE_ASK = "Ask before a message uses them";
+export const SPEND_MODE_AUTO = "Use them without asking";
+const SPEND_BONUS_SELECT_TITLE = "Spend the credits you bought or were given:";
+const CURRENT_MARK = " (current)";
+
+/** Command context for /spend-bonus-credits: notify plus the select dialog. */
+export interface SpendBonusContext extends NotifyContext {
+  ui: {
+    notify(message: string, type?: "info" | "warning" | "error"): void;
+    select(title: string, options: string[]): Promise<string | undefined>;
+  };
+}
+
+/**
+ * The saved-credits gate's mode: `ask`/`off` and `auto`/`on` (case-insensitive), anything else lists the valid
+ * arguments, and no argument offers the two states with the current one marked. Switching to ask also clears this
+ * process's "Use them" answer. Never throws.
+ */
+export async function spendBonusCredits(guard: SavedCreditsGuard, args: string, ctx: SpendBonusContext): Promise<void> {
+  const arg = args.trim().toLowerCase();
+  let target: SpendMode;
+  if (arg === "ask" || arg === "off") target = "ask";
+  else if (arg === "auto" || arg === "on") target = "auto";
+  else if (arg !== "") {
+    ctx.ui.notify(SPEND_BONUS_USAGE, "warning");
+    return;
+  } else {
+    const current = guard.mode();
+    const pick = await ctx.ui
+      .select(SPEND_BONUS_SELECT_TITLE, [
+        current === "ask" ? SPEND_MODE_ASK + CURRENT_MARK : SPEND_MODE_ASK,
+        current === "auto" ? SPEND_MODE_AUTO + CURRENT_MARK : SPEND_MODE_AUTO,
+      ])
+      .catch(() => undefined);
+    if (pick === undefined) return; // a dismissed dialog changes nothing
+    target = pick.startsWith(SPEND_MODE_AUTO) ? "auto" : "ask";
+  }
+  if (!guard.setMode(target)) {
+    ctx.ui.notify("Could not save that setting — it is unchanged.", "error");
+    return;
+  }
+  // Only once the new mode is on disk: a failed save must leave this process's "Use them" answer alone too.
+  if (target === "ask") guard.reset();
+  ctx.ui.notify(target === "auto" ? "Saved credits will be used without asking." : "You will be asked before a message uses your saved credits.", "info");
+}
+
 export function createFreePiCommandsExtension(opts: CreateCommandsOptions): InlineExtension {
   return {
     name: "free-pi-commands",
@@ -871,6 +931,13 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
         description: "Redeem a credit code from an email: /redeem FREEPI-XXXX-XXXX.",
         handler: (args, ctx) => showRedeem(opts, args, ctx),
       });
+      if (opts.savedCredits) {
+        const guard = opts.savedCredits;
+        pi.registerCommand("spend-bonus-credits", {
+          description: SPEND_BONUS_DESCRIPTION,
+          handler: (args, ctx) => spendBonusCredits(guard, args, ctx),
+        });
+      }
       if (opts.gift) {
         pi.registerCommand("gift", {
           description: "Owner: make a single-use credit code to give away: /gift 50000, or /gift list.",
@@ -962,6 +1029,39 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
           summaryFromPrivate = false;
         });
       }
+      if (opts.savedCredits) {
+        const guard = opts.savedCredits;
+        // Registered before the big-turn input handler (pi runs handlers in registration order, and "handled"
+        // short-circuits): a message declined here is never also asked about its size.
+        pi.on("input", async (event, ctx) => {
+          const e = event as { source?: string; text?: string; streamingBehavior?: string };
+          const text = e.text ?? "";
+          // Same skips as the big-turn handler: prompts injected by Remote/Hive (nobody at the screen), empty text,
+          // commands. A message queued while a run streams (streamingBehavior set) is also never gated: the ads
+          // handler is registered before this one and already used its text as ad context, so "Not sent" would be a
+          // lie — and two queued messages would fight over pi's one selector slot. Known limit: only a message that
+          // starts a run is asked about.
+          if (e.streamingBehavior || e.source === "extension" || !text.trim() || (text.trimStart().startsWith("/") && !text.trimStart().startsWith("/skill:"))) return { action: "continue" as const };
+          let result: SavedCreditsCheck;
+          try {
+            result = await guard.check({ model: ctx.model, select: (title, options) => ctx.ui.select(title, options) });
+          } catch {
+            return { action: "continue" as const }; // the guard's own failure must never block a turn
+          }
+          if (result.decision === "send") {
+            if (result.savedAlways === true) ctx.ui.notify(AUTO_NOTIFY, "info");
+            else if (result.savedAlways === false) ctx.ui.notify(AUTO_SAVE_FAILED_NOTIFY, "error");
+            return { action: "continue" as const };
+          }
+          try {
+            ctx.ui.setEditorText(text);
+            ctx.ui.notify(NOT_SENT_NOTIFY, "info");
+          } catch {
+            // A failed editor restore or notice must not send a declined message either.
+          }
+          return { action: "handled" as const };
+        });
+      }
       if (opts.bigTurn) {
         const guard = opts.bigTurn;
         pi.on("input", async (event, ctx) => {
@@ -980,6 +1080,7 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
             sessionId: ctx.sessionManager.getSessionId(),
             inputTokens: context + roughTokens(text),
             select: (title, options) => ctx.ui.select(title, options),
+            notify: (m) => ctx.ui.notify(m, "info"),
           });
           if (choice === "send") return { action: "continue" as const };
           if (choice === "fresh") {

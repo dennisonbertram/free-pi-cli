@@ -23,7 +23,7 @@ export function getLastTipPath(agentDir: string = getFreePiAgentDir()): string {
   return join(agentDir, "last-tip");
 }
 
-/** The self-update opt-out config file, `~/.free-pi/config.json`. Read-only — never created. */
+/** The opt-out config file, `~/.free-pi/config.json`. Written only by writeSpendBonusCredits (cli-config.ts). */
 export function getConfigPath(): string {
   return join(homedir(), FREE_PI_DIR_NAME, "config.json");
 }

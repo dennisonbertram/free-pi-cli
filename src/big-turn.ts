@@ -1,10 +1,13 @@
 // Warn before one message on a premium model would spend a large share of the user's premium credits (a long session switched to a
-// premium model resends the whole context at that model's price). Asks Send / Start fresh / Cancel; never blocks. Credits are whole
-// integers; the rates come from /client-version (server-computed), the balance from /me.
+// premium model resends the whole context at that model's price), and warn after any model switch when the first message resends a
+// long conversation: premium models get the same Send / Start fresh / Cancel question even under the share threshold, free models a
+// one-line notice. Never blocks. Credits are whole integers; the rates come from /client-version (server-computed), the balance from /me.
 import type { CatalogModel } from "./provider";
 
 /** A turn estimated above this share of the premium balance is asked about first. */
 export const BIG_TURN_PERCENT = 25;
+/** Below this context size a model switch is never mentioned — the resend is small. */
+export const SWITCH_MIN_TOKENS = 20_000;
 /** Output is small next to a long context; counted as this many tokens. */
 const EXPECTED_OUTPUT_TOKENS = 1_000;
 
@@ -39,6 +42,8 @@ export interface BigTurnGuard {
     sessionId: string;
     inputTokens: number;
     select: (title: string, options: string[]) => Promise<string | undefined>;
+    /** Shown once per (session, model) when a free model resends a long conversation after a switch. */
+    notify?: (message: string) => void;
   }): Promise<BigTurnChoice>;
   startFresh(): Promise<void>;
 }
@@ -47,6 +52,11 @@ export function createBigTurnGuard(opts: { providerName: string; models: () => C
   let mode: { handleClearCommand?: () => Promise<void> } | undefined;
   // Once per conversation and model, unless a later turn is at least twice as large as the one asked about.
   const asked = new Map<string, number>();
+  // The model of the last message the guard let through, per session: a different current model means the first send resends the
+  // whole conversation. A declined or fresh start never updates it — the switch has not happened yet.
+  const lastSentModel = new Map<string, string>();
+  // Free models got the switch notice already (a notice has no "twice as large" rule: it is once per session and model).
+  const notified = new Set<string>();
   return {
     attach: (m) => {
       mode = m;
@@ -54,25 +64,45 @@ export function createBigTurnGuard(opts: { providerName: string; models: () => C
     async startFresh() {
       await mode?.handleClearCommand?.();
     },
-    async check({ model, sessionId, inputTokens, select }) {
+    async check({ model, sessionId, inputTokens, select, notify }) {
       if (!model?.id || model.provider !== opts.providerName) return "send"; // a model on the user's own key is not billed in credits
-      const entry = opts.models().find((m) => m.id === model.id);
-      if (entry?.tier !== "premium" || entry.input_credits_per_mtok === undefined || entry.output_credits_per_mtok === undefined) return "send";
-      const rates = { input: entry.input_credits_per_mtok, output: entry.output_credits_per_mtok };
-      const estimate = estimateTurnCredits(inputTokens, rates);
-      const key = `${sessionId}\0${model.id}`;
-      const before = asked.get(key);
-      if (before !== undefined && estimate < before * 2) return "send";
-      const balance = await opts.getBalance();
-      if (balance === undefined || !isBigTurn(inputTokens, rates, balance)) return "send";
-      const pct = Math.round((estimate * 100) / balance);
-      const answer = await select(
-        `This message will use about ${estimate.toLocaleString("en-US")} credits (${pct}% of your premium balance). Send it?`,
-        [SEND, FRESH, CANCEL],
-      );
-      if (answer !== SEND) return answer === FRESH ? "fresh" : "cancel"; // a Cancel asks again on the next send
-      asked.set(key, estimate);
-      return "send";
+      const modelId = model.id;
+      const afterSwitch = lastSentModel.get(sessionId) !== undefined && lastSentModel.get(sessionId) !== modelId;
+      const send = (): "send" => {
+        lastSentModel.set(sessionId, modelId);
+        return "send";
+      };
+      const key = `${sessionId}\0${modelId}`;
+      const entry = opts.models().find((m) => m.id === modelId);
+      if (entry?.tier === "premium" && entry.input_credits_per_mtok !== undefined && entry.output_credits_per_mtok !== undefined) {
+        const rates = { input: entry.input_credits_per_mtok, output: entry.output_credits_per_mtok };
+        const estimate = estimateTurnCredits(inputTokens, rates);
+        const before = asked.get(key);
+        if (before !== undefined && estimate < before * 2) return send();
+        const balance = (await opts.getBalance()) ?? 0;
+        const overShare = isBigTurn(inputTokens, rates, balance);
+        // After a switch the whole conversation is resent at the premium price: ask once over SWITCH_MIN_TOKENS even when the
+        // estimate stays under the share rule. The switch title wins when both fire — it explains the cause.
+        const switchResend = afterSwitch && inputTokens >= SWITCH_MIN_TOKENS && balance > 0;
+        if (!overShare && !switchResend) return send();
+        const answer = await select(
+          switchResend
+            ? `You switched to ${entry.display_name ?? entry.name}. This first message sends the whole conversation again: about ${estimate.toLocaleString("en-US")} credits. Send it?`
+            : `This message will use about ${estimate.toLocaleString("en-US")} credits (${Math.round((estimate * 100) / balance)}% of your premium balance). Send it?`,
+          [SEND, FRESH, CANCEL],
+        );
+        if (answer !== SEND) return answer === FRESH ? "fresh" : "cancel"; // a Cancel asks again on the next send
+        asked.set(key, estimate);
+        return send();
+      }
+      // A free model after a switch also resends the conversation — worth a one-line notice, not a question. free_unlimited and
+      // anything else: nothing (they cost the user nothing).
+      if (entry?.access === "free" && afterSwitch && inputTokens >= SWITCH_MIN_TOKENS && !notified.has(key)) {
+        notified.add(key);
+        const n = (Math.round(inputTokens / 1_000) * 1_000).toLocaleString("en-US");
+        notify?.(`You switched to ${entry.display_name ?? entry.name}. This first message sends the whole conversation again (about ${n} tokens), so it uses more of today's credits than usual. /new starts fresh.`);
+      }
+      return send();
     },
   };
 }

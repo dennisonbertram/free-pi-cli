@@ -46,7 +46,7 @@ export function resetMeterState(): void {
 
 export function creditAddedMessage(addedUsd: number): string {
   // #credits: show the round credit figure, never the granted-dollar amount —
-  // otherwise a $5 purchase confirming as "$3.75 added" re-exposes the margin.
+  // the wallet is stored in dollars; the user only ever sees credits.
   return `Payment received — ${usdToCredits(addedUsd).toLocaleString("en-US")} credits added to your balance.`;
 }
 

@@ -1,13 +1,15 @@
-// Display peg (#credits): a purchased dollar of inference value is shown to the
-// user as this many "credits". Chosen so the packs land on round numbers
-// ($3.75 -> 50,000 and $7.50 -> 100,000). DISPLAY-ONLY: it never re-enters
-// billing or a cap comparison — the ledger (users.credit_usd) and every burn
-// stay in USD. The 40000/3 form is exact for every pack. Lives here in
-// @freepi/shared so the server (stripe/auth) and the client (meter, CLI) share
-// one definition and can never drift.
+// Display peg (#credits): $1.00 of credit is 10,000 credits (1 credit = 100
+// micros = $0.0001). Packs grant 1:1 on $5/$10 ($5 -> $5.00 -> 50,000 credits,
+// $10 -> $10.00 -> 100,000 credits) plus volume bonuses on $50/+5% and $250/+10%.
+// Margin is taken once at inference time via per-tier model markups, not at
+// purchase. DISPLAY-ONLY: CREDITS_PER_USD never re-enters billing or cap
+// comparisons — the ledger (users.credit_usd) and every burn stay in USD.
+// Lives here in @freepi/shared so the server and clients share one definition.
 import { usdToMicros } from "./money";
 
-export const CREDITS_PER_USD = 40000 / 3;
+export const CREDITS_PER_USD = 10_000;
+/** Exact integer micros per 1 credit ($0.0001). Single source of truth for ledger math. */
+export const MICROS_PER_CREDIT = 100n;
 
 /** USD (decimal string or number) -> whole credits, for display only. */
 export function usdToCredits(usd: string | number): number {
@@ -16,13 +18,13 @@ export function usdToCredits(usd: string | number): number {
 
 /**
  * Whole credits -> 6-decimal USD string via integer micros.
- * 1 credit = 3/40000 USD = 75 micros. Never a JS float in the ledger path.
+ * 1 credit = 1/10000 USD = 100 micros. Never a JS float in the ledger path.
  */
 export function creditsToUsdString(credits: number): string {
   if (!Number.isInteger(credits) || credits < 0) {
     throw new Error(`credits must be a non-negative integer, got ${credits}`);
   }
-  const micros = BigInt(credits) * 75n;
+  const micros = BigInt(credits) * MICROS_PER_CREDIT;
   return `${micros / 1_000_000n}.${(micros % 1_000_000n).toString().padStart(6, "0")}`;
 }
 

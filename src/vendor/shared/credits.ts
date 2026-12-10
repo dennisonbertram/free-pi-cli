@@ -1,8 +1,7 @@
 // Display peg (#credits): $1.00 of credit is 10,000 credits (1 credit = 100
 // micros = $0.0001). Packs grant 1:1 on $5/$10 ($5 -> $5.00 -> 50,000 credits,
 // $10 -> $10.00 -> 100,000 credits) plus volume bonuses on $50/+5% and $250/+10%.
-// Margin is taken once at inference time via per-tier model markups, not at
-// purchase. DISPLAY-ONLY: CREDITS_PER_USD never re-enters billing or cap
+// Nothing is deducted at purchase. DISPLAY-ONLY: CREDITS_PER_USD never re-enters billing or cap
 // comparisons — the ledger (users.credit_usd) and every burn stay in USD.
 // Lives here in @freepi/shared so the server and clients share one definition.
 import { usdToMicros } from "./money";

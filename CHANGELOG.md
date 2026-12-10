@@ -5,6 +5,18 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.35] - 2026-12-10
+
+### Added
+- Freepi asks before a message spends credits you bought or were given. It asks when today's free credits are used up, and when you pick a model that uses premium credits instead of the daily free credits. The answers are "Use them", "Not now" and "Always use them (don't ask again)". "Not now" puts your message back in the editor.
+- `/spend-bonus-credits ask` turns the question on and `/spend-bonus-credits auto` turns it off. Without an argument it shows both and marks the current one. The choice is stored as `spendBonusCredits` in `~/.free-pi/config.json`.
+- After a model switch, the first message sends the whole conversation again. On a long conversation, a premium model now asks first and shows the estimated credits, and a free model prints a one-line notice.
+
+### Changed
+- The "Payment received" line after a purchase shows the right number of credits: 50,000 for a $5 pack. Since the 2026-12-10 pricing change, versions before 0.6.35 show a third too many on that one line. Balances and `/usage` are right in every version.
+- Drawing an SVG and drafting a tweet run as background jobs on the server, so a slow first start no longer ends in a timeout.
+- When output is piped or redirected, Freepi no longer reports ad impressions to the advertising network, as its terminal guidelines ask.
+
 ## [0.6.34] - 2026-12-08
 
 ### Added

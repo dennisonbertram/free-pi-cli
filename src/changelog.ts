@@ -11,6 +11,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.35",
+    highlights: [
+      "Freepi now asks before a message spends credits you bought or were given. /spend-bonus-credits changes that.",
+      "After a model switch, Freepi tells you when the first message sends the whole conversation again.",
+      "The \"Payment received\" line shows the right number of credits after a purchase.",
+    ],
+  },
+  {
     version: "0.6.34",
     highlights: [
       "Freepi can now use a real browser. Ask it to open your app, click through it and report what happened, including page errors and failed requests.",

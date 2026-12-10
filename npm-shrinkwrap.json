@@ -1,12 +1,12 @@
 {
   "name": "free-pi-cli",
-  "version": "0.6.34",
+  "version": "0.6.35",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "free-pi-cli",
-      "version": "0.6.34",
+      "version": "0.6.35",
       "license": "MIT",
       "dependencies": {
         "@earendil-works/pi-ai": "1.2.0",

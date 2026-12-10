@@ -1,6 +1,6 @@
 {
   "note": "Written by scripts/sync-public-cli.ts in the free-pi monorepo. `files` is the sha256 of everything the last sync wrote; the next sync refuses to run if any of it changed here without being ported back into the monorepo. Do not edit by hand.",
-  "source_version": "0.6.34",
+  "source_version": "0.6.35",
   "files": {
     "src/agent-drive-tool.ts": "e4092334eb23558699f3b684ea20b2bbb2d8fe5e32dc6e064e3f00e46189bf30",
     "src/agent-rules.ts": "e85a150f361f0b071bdba43a5a0b0149de895a79b659a1f2b1e758a9703e907f",
@@ -13,7 +13,7 @@
     "src/bug-report.ts": "0e0ad5ca6b5f3add0aaae27275158683bbc538caa0989780beaf8056f3dccac3",
     "src/buy-tool.ts": "d9249cef2a9f3170f7afa124f3c56262d3a72ce83bd0d74716390475330702fa",
     "src/byo.ts": "6ea71b380c224a9117f9845275a85bd8bdc2260097e120f22de81ea08e7de3f4",
-    "src/changelog.ts": "bddaf9ddf2328e58ab2e68ce8d387fb8056e2e9701b8963808adf289f8891c6f",
+    "src/changelog.ts": "69cdb44ed3f5f374f5aa58aef339337f1e8c6d68f3b4eff740ccc7bfcf2f49d9",
     "src/chat-cache.ts": "514c0ab69579255fd597d9b3eb103279886a33e6d184fb3a687303c6adeae521",
     "src/choice-columns.ts": "7d72f025534eaac4cbaa71dda8794b697a97b5b1865d1077e7ad8c796a33c7c8",
     "src/choice-tool.ts": "eb9a799c9a90295e40ec354e8c3b909c87753160e6a69222d04b4d76b0dbfc5e",
@@ -263,7 +263,7 @@
     "src/vendor/pi-ads/width.test.ts": "05f1903e850b9813713474ab0807f4d484ab8f66d75af32be06492dbb433db2c",
     "src/vendor/shared/api.ts": "9dea9bfa4265cb56df9946fd85c23473b834481858c62154bceb7fc65eba9dde",
     "src/vendor/shared/credit-tiers.ts": "f99547c944793ca553d9446c67e938e2065a14de3388b4dabf8b74be95623b2e",
-    "src/vendor/shared/credits.ts": "33b36c25e51a8bf1982467219e58680e13180503daee62a590843b1254b07633",
+    "src/vendor/shared/credits.ts": "863daca70bef42d62c6031961d5e58d32ecc6d940d994f63d25ec29635c7326c",
     "src/vendor/shared/errors.ts": "8227c1f6c12b70357bd1230f23092d0726c7caa69c5d1f72d14fce96248ea224",
     "src/vendor/shared/hive.ts": "d5b2152ee712e89fa3543fb15636407719f2f8f1da401609a58b7f260133b5d4",
     "src/vendor/shared/install-command.ts": "efe380d0ff83f6234a617af12874d4430401f1b9232036cc5ad9e25f640a3bb8",
@@ -331,10 +331,10 @@
     "skills-gated/create-video/SKILL.md": "45793acad4bd999ecf3cc1dabd47404a21b7d9e46b9ee04ef6d74996108a7337",
     "test/fixtures/stub-mcp-server.mjs": "c82dc54cd56b50761d6163dc0c1f1212e2bda86787a42a9510063951d8c35d75",
     "README.md": "9c46e99aa777ec9b8acc7a1fa6ee07826f76fb039d0b10f37e89875a2b8b7816",
-    "CHANGELOG.md": "7f1a09867ba4de09a20dcc70c29a8ee3060b623f6962fd048371c98e726811b0",
-    "package.json": "09cd5cff8c4b73f28b2f9f7e25e323aaee70b90c33e56df179a10c0cfd0d232b",
+    "CHANGELOG.md": "ca897a9383dcd6a1816f60038c0254701ebfcac09f99324d81664e307ed0cf7c",
+    "package.json": "842c1a7376844eff4ca23f418d2e41069c69ae45e5c597160e5255aa9a5c2499",
     "scripts/build.ts": "ccacc6c0f70d12d48cd4469842a9b7dea811f4cc776f6908b31be8a70198801b",
-    "npm-shrinkwrap.json": "bb849fc2ed1598e1e67a00cb56ad19c99b638445c79a62d0e013faaa473130c6",
+    "npm-shrinkwrap.json": "3e573a5fd6bb5d87ede0c6a8c6aa1501b7801495ae2a3306c5017d78e4972b41",
     "src/vendor/shared/index.ts": "04eebdf4588b708faa54e0ea73fc1119f2d59189b61886ac9736bf7c8856d155"
   }
 }

@@ -81,6 +81,14 @@ describe("relaunchViaNpx", () => {
     expect(h.logs).toEqual(["Updating Freepi to 0.4.6…"]);
   });
 
+  test("extraEnv is passed to the child but cannot override the loop-guard or cwd", async () => {
+    const h = harness({ extraEnv: { FREEPI_UPDATE_RESUME_ATTEMPTED: "1", FREEPI_AUTO_UPDATED: "nope", FREEPI_RELAUNCH_CWD: "/evil" } });
+    expect(await relaunchViaNpx("0.4.6", h.deps)).toBe(0);
+    expect(h.calls[0]!.opts.env.FREEPI_UPDATE_RESUME_ATTEMPTED).toBe("1");
+    expect(h.calls[0]!.opts.env.FREEPI_AUTO_UPDATED).toBe("0.4.6");
+    expect(h.calls[0]!.opts.env.FREEPI_RELAUNCH_CWD).toBe("/proj");
+  });
+
   test.each([[undefined], ["latest"], ["1.0.0; rm -rf ~"], [""], ["1.0.0-beta.1"], ["01.2.3"], ["1.02.3"], ["1.2.03"], ["1.2"], ["1.2.3+x"]])("latest=%p (missing or not semver) -> no relaunch, never the 'latest' tag", async (v) => {
     const h = harness();
     expect(await relaunchViaNpx(v as string | undefined, h.deps)).toBeUndefined();

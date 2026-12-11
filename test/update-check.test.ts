@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkClientVersion } from "../src/update-check";
+import { checkClientVersion, fetchExactLatestVersion } from "../src/update-check";
 
 function fakeFetch(handler: () => Response | Promise<Response>): typeof fetch {
   return (async () => handler()) as unknown as typeof fetch;
@@ -28,6 +28,16 @@ describe("checkClientVersion", () => {
   test("ok: cli version at or above latest", async () => {
     const fetchImpl = fakeFetch(() => Response.json({ min: "0.1.0", latest: "0.3.0" }));
     expect(await checkClientVersion("https://api.test", "0.3.0", fetchImpl)).toEqual({ action: "ok" });
+  });
+
+  test("fetchExactLatestVersion returns latest even when the running CLI is current", async () => {
+    const fetchImpl = fakeFetch(() => Response.json({ min: "0.1.0", latest: "0.6.31" }));
+    expect(await fetchExactLatestVersion("https://api.test", "jwt", fetchImpl)).toBe("0.6.31");
+  });
+
+  test("fetchExactLatestVersion rejects a non-exact tag", async () => {
+    const fetchImpl = fakeFetch(() => Response.json({ min: "0.1.0", latest: "latest" }));
+    expect(await fetchExactLatestVersion("https://api.test", "jwt", fetchImpl)).toBeUndefined();
   });
 
   test("boundary: exactly at min is not a block", async () => {

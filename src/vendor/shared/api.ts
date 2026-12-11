@@ -208,10 +208,25 @@ export const ReturnBonusTelemetrySchema = z.object({
   type: z.enum(["card_shown", "credits_back"]),
 });
 
-/** Authenticated CLI ping for an experiment offer (shown / accepted). */
+/** Authenticated CLI ping for an experiment offer (shown / accepted) or a mid-session 426 update-and-continue event. */
 export const ExperimentExposureSchema = z.object({
-  experiment: z.enum(["resume_on_launch", "retain.first_task", "first_session_starter"]),
-  event: z.enum(["offer_shown", "offer_accepted", "starter_shown", "starter_picked"]),
+  experiment: z.enum(["resume_on_launch", "retain.first_task", "first_session_starter", "update_resume_on_426"]),
+  event: z.enum([
+    "offer_shown",
+    "offer_accepted",
+    "starter_shown",
+    "starter_picked",
+    "upgrade_required_prompt",
+    "upgrade_required_accepted",
+    "relaunch_attempted",
+    "relaunch_fallback",
+    "session_resumed",
+    "relaunch_abort",
+    "relaunch_error",
+    "relaunch_crash",
+  ]),
+  /** relaunch_fallback only. Why the treatment path did not relaunch. */
+  reason: z.enum(["auto_update_off", "npm_unhealthy", "loop_guard", "non_tty", "spawn_error"]).optional(),
 });
 export type ExperimentExposure = z.infer<typeof ExperimentExposureSchema>;
 export type ReturnBonusTelemetry = z.infer<typeof ReturnBonusTelemetrySchema>;

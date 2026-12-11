@@ -113,10 +113,10 @@ async function main(): Promise<void> {
     log: (message) => console.log(message),
     checkClientVersion: (baseUrl, cliVersion, jwt) => checkClientVersion(baseUrl, cliVersion, fetch, jwt),
     startGravityPixel: (jwt) => startGravityPixel(jwt, join(dirname(agentDir), "gravity")),
-    relaunchLatest: (latest, onSkip) =>
+    relaunchLatest: (latest, onSkip, opts) =>
       relaunchViaNpx(latest, {
         env: process.env,
-        argv: process.argv.slice(2),
+        argv: opts?.argv ?? process.argv.slice(2),
         platform: process.platform,
         cwd: process.cwd(),
         homedir: homedir(),
@@ -126,6 +126,7 @@ async function main(): Promise<void> {
         proc: process,
         log: (message) => console.log(message),
         onSkip,
+        extraEnv: opts?.extraEnv,
       }),
     maybeSelfUpdate: (action, latest) =>
       maybeSelfUpdate(action, latest, {

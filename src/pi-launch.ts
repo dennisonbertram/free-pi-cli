@@ -36,6 +36,15 @@ import { createDocsSectionExtension, createDocsToolExtension, DOCS_TOOL_NAME } f
 import { createTodoToolExtension, TODO_TOOL_NAME } from "./todo-tool";
 import { createToolAliasesExtension } from "./tool-aliases";
 import { createErrorNoticeExtension, createHourlyNoRetryExtension } from "./error-notice";
+import { readAutoUpdate } from "./cli-config";
+import { resolveNpmCliPath } from "./npm-cli";
+import {
+  handleMidSessionUpgradeRequired,
+  UPDATE_RESUME_ON_426,
+  updateResumeSkipReason,
+  type UpdateResumeState,
+} from "./update-resume-on-426";
+import { fetchExactLatestVersion } from "./update-check";
 import { createUpgradeNoticeExtension } from "./upgrade-notice";
 import { createOutputLimitExtension } from "./output-limit";
 import { createToolOutcomesExtension } from "./tool-outcomes";
@@ -155,6 +164,13 @@ export interface LaunchOptions {
   videoModels?: ToolVideoModel[];
   /** First run with no source yet: ask "How did you find free-pi?" once, after the first answer. */
   askSource?: boolean;
+  /**
+   * Mid-session 426 update-and-continue. Mutable: the error-notice hook may set
+   * `requested` so run.ts can relaunch with `--session`. InteractiveMode.shutdown
+   * then process.exits; run.ts intercepts that exit rather than waiting for
+   * launchPi to return.
+   */
+  updateResume?: UpdateResumeState;
 }
 
 /** The models to register + scope the picker to: the server catalog when it
@@ -543,9 +559,48 @@ export function buildRuntimeOptions(
   // (read from turn_end's error envelope). See error-notice.ts.
   // Captured now, before the TUI starts: either one false means a pipe or CI, where no picker may block.
   const tty = opts.tty ?? { stdin: process.stdin.isTTY === true, stdout: process.stdout.isTTY === true };
+  if (opts.updateResume) {
+    const state = opts.updateResume;
+    if (!state.skipReason) {
+      state.skipReason = () =>
+        updateResumeSkipReason({
+          env: process.env,
+          autoUpdateEnabled: readAutoUpdate(getConfigPath()),
+          tty: tty.stdin && tty.stdout,
+          latest: state.latest,
+          npmCliPresent: Boolean(resolveNpmCliPath("npx-cli.js", { execPath: process.execPath, platform: process.platform })),
+        });
+    }
+    if (!state.report) {
+      state.report = (event, extra) => {
+        void fetch(new URL("/telemetry/experiment", opts.baseUrl), {
+          method: "POST",
+          headers: { authorization: `Bearer ${auth.getJwt()}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            experiment: UPDATE_RESUME_ON_426,
+            event,
+            ...(extra?.reason ? { reason: extra.reason } : {}),
+          }),
+          signal: AbortSignal.timeout(3_000),
+          redirect: "error",
+        }).catch(() => {});
+      };
+    }
+    if (!state.refreshLatest) {
+      state.refreshLatest = () => fetchExactLatestVersion(opts.baseUrl, auth.getJwt());
+    }
+  }
   const errorNoticeExtension: InlineExtension = createErrorNoticeExtension({
     freeModels: () => freeCatalogModels(opts),
     terminal: tty.stdin && tty.stdout,
+    onUpgradeRequired: opts.updateResume
+      ? (ctx, env) =>
+          handleMidSessionUpgradeRequired({
+            ctx: ctx as Parameters<typeof handleMidSessionUpgradeRequired>[0]["ctx"],
+            envelope: env,
+            state: opts.updateResume!,
+          })
+      : undefined,
     extraNotice: (env) => {
       const session = opts.refillCard;
       if (!session || typeof env.remaining_credits_today !== "number") return undefined;

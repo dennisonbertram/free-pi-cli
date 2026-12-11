@@ -32,6 +32,11 @@ export interface CreateErrorNoticeOptions {
   freeModels?: () => Array<{ provider: string; id: string }>;
   /** True only when stdin and stdout are both a terminal. The offer needs it: launchPi always builds the interactive mode, so a pipe would otherwise block on the selector. */
   terminal?: boolean;
+  /**
+   * Mid-session `upgrade_required`. Return "handled" to skip the default notify
+   * (the treatment prompt already ran, or the TUI is shutting down to relaunch).
+   */
+  onUpgradeRequired?: (ctx: ExtensionContext, env: ParsedEnvelope) => Promise<"handled" | "fallback">;
 }
 
 /** Message of the error frame the server writes into an already-started stream; the SDK drops its code, so match the text. */
@@ -360,6 +365,13 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
         if (isByoProvider(msg.provider)) return;
         const env = envelopeOf(rawErrorMessage(msg));
         if (!env) return;
+        if (env.code === "upgrade_required" && opts.onUpgradeRequired) {
+          const result = await opts.onUpgradeRequired(ctx, env);
+          if (result === "handled") {
+            lastAt.set(env.code, now());
+            return;
+          }
+        }
         const t = now();
         if (t - (lastAt.get(env.code) ?? -Infinity) >= NOTICE_DEDUPE_MS) {
           lastAt.set(env.code, t);

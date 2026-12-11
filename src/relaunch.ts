@@ -87,6 +87,11 @@ export interface RelaunchDeps {
   log: (message: string) => void;
   /** Called with a plain message when relaunch is skipped because the npm beside node is missing or broken. */
   onSkip?: (message: string) => void;
+  /**
+   * Extra child env (mid-session update-and-continue loop guard). Cannot override
+   * FREEPI_AUTO_UPDATED, FREEPI_RELAUNCH_READY, or FREEPI_RELAUNCH_CWD.
+   */
+  extraEnv?: Record<string, string>;
 }
 
 function brokenNpmMessage(execPath: string): string {
@@ -145,7 +150,13 @@ export async function relaunchViaNpx(latest: string | undefined, deps: RelaunchD
         child = deps.spawn(deps.execPath, [npxCliPath, "--yes", `free-pi-cli@${target}`, ...deps.argv], {
           stdio: "inherit",
           cwd: deps.homedir,
-          env: { ...childEnv, FREEPI_AUTO_UPDATED: target, FREEPI_RELAUNCH_READY: readyFile, FREEPI_RELAUNCH_CWD: deps.cwd },
+          env: {
+            ...childEnv,
+            ...(deps.extraEnv ?? {}),
+            FREEPI_AUTO_UPDATED: target,
+            FREEPI_RELAUNCH_READY: readyFile,
+            FREEPI_RELAUNCH_CWD: deps.cwd,
+          },
           shell: false,
         });
       } catch {

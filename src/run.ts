@@ -44,6 +44,15 @@ import {
   STARTER_EXPERIMENT,
 } from "./starter";
 import type { LaunchOptions } from "./pi-launch";
+import {
+  argvWithSession,
+  isUpdateResumeHandoffExit,
+  UPDATE_RESUME_ATTEMPTED_ENV,
+  UPDATE_RESUME_ON_426,
+  type UpdateResumeEvent,
+  type UpdateResumeFallbackReason,
+  type UpdateResumeState,
+} from "./update-resume-on-426";
 import type { SelfUpdateOutcome } from "./self-update";
 import type { ClientVersionCheck } from "./update-check";
 import { blockUpdateMessage, type InstallMethod } from "./update-message";
@@ -108,7 +117,11 @@ export interface RunDeps {
    * undefined when it did not (or could not) relaunch. Optional; absent = the
    * manual message.
    */
-  relaunchLatest?: (latest: string | undefined, onSkip?: (message: string) => void) => Promise<number | undefined>;
+  relaunchLatest?: (
+    latest: string | undefined,
+    onSkip?: (message: string) => void,
+    opts?: { argv?: readonly string[]; extraEnv?: Record<string, string> },
+  ) => Promise<number | undefined>;
   /**
    * How this copy of the CLI was launched ("npx" | "global" | "unknown"), which
    * picks the update command in the manual block message. Absent = unknown.
@@ -131,6 +144,57 @@ export interface RunDeps {
   startupTip?: (o: { importAvailable: boolean }) => string | undefined;
   /** Whether a Claude Code or Codex session exists for this folder (lets the tip mention /import). */
   hasImportableSession?: () => Promise<boolean>;
+  /**
+   * Subscribe to SIGTERM/SIGHUP for the 426 handoff abort. Returns unsubscribe.
+   * Default: process prependListener. Tests inject a bus — never emit SIGTERM on
+   * the bun test process (that fires every other file's listeners).
+   */
+  observeTerminateSignals?: (handler: () => void) => () => void;
+}
+
+function defaultObserveTerminateSignals(handler: () => void): () => void {
+  process.prependListener("SIGTERM", handler);
+  if (process.platform !== "win32") process.prependListener("SIGHUP", handler);
+  return () => {
+    process.removeListener("SIGTERM", handler);
+    if (process.platform !== "win32") process.removeListener("SIGHUP", handler);
+  };
+}
+
+/** True = this hijack handled the exit (do not call the previous process.exit). */
+type ProcessExitHijack = (code: number) => boolean;
+
+let processExitHijackInstalled = false;
+let processExitHijackUnderlying: typeof process.exit | undefined;
+const processExitHijackStack: ProcessExitHijack[] = [];
+
+/**
+ * bun test runs files in parallel and they share one `process.exit`. Nested
+ * `run()` calls must not restore a stale original over another file's hijack.
+ * Walk the stack from the top; the first handler that returns true wins.
+ */
+function pushProcessExitHijack(handler: ProcessExitHijack): () => void {
+  if (!processExitHijackInstalled) {
+    processExitHijackUnderlying = process.exit.bind(process);
+    processExitHijackInstalled = true;
+    process.exit = ((code?: number) => {
+      const n = code ?? 0;
+      for (let i = processExitHijackStack.length - 1; i >= 0; i--) {
+        if (processExitHijackStack[i]!(n)) return undefined as never;
+      }
+      return processExitHijackUnderlying!(n);
+    }) as typeof process.exit;
+  }
+  processExitHijackStack.push(handler);
+  return () => {
+    const i = processExitHijackStack.lastIndexOf(handler);
+    if (i >= 0) processExitHijackStack.splice(i, 1);
+    if (processExitHijackStack.length === 0 && processExitHijackInstalled) {
+      if (processExitHijackUnderlying) process.exit = processExitHijackUnderlying;
+      processExitHijackInstalled = false;
+      processExitHijackUnderlying = undefined;
+    }
+  };
 }
 
 async function resolveAttribution(agentDir: string, argv: readonly string[]) {
@@ -274,6 +338,57 @@ function reportStarterEvent(deps: RunDeps, jwt: string, event: "starter_shown" |
     signal: AbortSignal.timeout(3_000),
     redirect: "error",
   }).catch(() => {});
+}
+
+function reportUpdateResume(
+  deps: RunDeps,
+  jwt: string,
+  event: UpdateResumeEvent,
+  reason?: UpdateResumeFallbackReason,
+): void {
+  void fetch(new URL("/telemetry/experiment", deps.baseUrl), {
+    method: "POST",
+    headers: { authorization: `Bearer ${jwt}`, "content-type": "application/json" },
+    body: JSON.stringify({ experiment: UPDATE_RESUME_ON_426, event, ...(reason ? { reason } : {}) }),
+    signal: AbortSignal.timeout(3_000),
+    redirect: "error",
+  }).catch(() => {});
+}
+
+async function relaunchAfterUpgradeRequired(
+  deps: RunDeps,
+  jwt: string,
+  argv: readonly string[],
+  versionCheck: ClientVersionCheck,
+  updateResume: UpdateResumeState,
+): Promise<number> {
+  const sessionId = updateResume.requested?.sessionId;
+  if (!sessionId) return 1;
+  reportUpdateResume(deps, jwt, "relaunch_attempted");
+  let skipMessage: string | undefined;
+  const relaunched = await deps.relaunchLatest?.(
+    updateResume.latest ?? versionCheck.latest,
+    (m) => {
+      skipMessage = m;
+    },
+    {
+      argv: argvWithSession(argv, sessionId),
+      extraEnv: { [UPDATE_RESUME_ATTEMPTED_ENV]: "1" },
+    },
+  );
+  if (relaunched !== undefined) return relaunched;
+  reportUpdateResume(deps, jwt, "relaunch_fallback", skipMessage ? "npm_unhealthy" : "spawn_error");
+  deps.log(
+    skipMessage ??
+      blockUpdateMessage({
+        running: CLI_VERSION,
+        required: versionCheck.min,
+        latest: updateResume.latest ?? versionCheck.latest,
+        method: deps.installMethod?.() ?? "unknown",
+        autoUpdatedTo: (deps.env ?? process.env).FREEPI_AUTO_UPDATED,
+      }),
+  );
+  return 1;
 }
 
 async function defaultFindLatestSession(cwd: string, agentDir: string): Promise<RecentSession | undefined> {
@@ -883,30 +998,137 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   }
   if (importHintNote) note(importHintNote);
 
-  const finalSessionId = await deps.launchPi({
-    baseUrl: deps.baseUrl,
-    jwt,
-    credentialIssuer,
-    agentDir: deps.agentDir,
-    credentialsPath: deps.credentialsPath,
-    session,
-    model: versionCheck.model,
-    models: versionCheck.models,
-    fusion: versionCheck.fusion,
-    costArm: versionCheck.costArm,
-    updateLatest,
-    getGravityContext,
-    adContext,
-    guest: Boolean(me?.guest),
-    startupMe: me ? { me, jwt, at: meAt } : undefined,
-    refillCard: refillSession,
-    allowanceLine: allowanceLine(),
-    guestHandoffVariant,
-    choiceArm: me?.choice_prompts_arm,
-    initialMessage,
-    startupNotes: startupNotes.splice(0),
-    ...(askSource ? { askSource } : {}),
+  const updateResume: UpdateResumeState = {
+    variant: versionCheck.experiments?.[UPDATE_RESUME_ON_426]?.variant === "treatment" ? "treatment" : "control",
+    latest: versionCheck.latest ?? updateLatest,
+  };
+  const updateResumeAttempted = (deps.env ?? process.env)[UPDATE_RESUME_ATTEMPTED_ENV] === "1";
+  if (updateResumeAttempted && session) reportUpdateResume(deps, jwt, "session_resumed");
+
+  // InteractiveMode.shutdown() always process.exit(0) after tearing down the
+  // TUI, so mode.run() never returns. When treatment accepted the 426 prompt,
+  // hijack that *interactive* exit, relaunch, and let main.ts exit with the
+  // child's code. SIGTERM/SIGHUP also end in process.exit(0); those must stop.
+  // Do not listen for those signals until Enter — a SIGTERM listener suppresses
+  // Node's default exit, and the project-trust prompt runs before InteractiveMode.
+  let noteTuiExit: ((code: number) => void) | undefined;
+  let signalStop = false;
+  let handoffCommitted = false;
+  let abortReported = false;
+  let signalGuardAttached = false;
+  let exitHijackAttached = false;
+  let detachSignals: (() => void) | undefined;
+  let popExitHijack = () => {};
+  const markStop = () => {
+    signalStop = true;
+    if (updateResume.requested && !handoffCommitted && !abortReported) {
+      abortReported = true;
+      reportUpdateResume(deps, jwt, "relaunch_abort");
+    }
+  };
+  const observeSignals = deps.observeTerminateSignals ?? defaultObserveTerminateSignals;
+  const attachSignalGuard = () => {
+    if (signalGuardAttached) return;
+    signalGuardAttached = true;
+    detachSignals = observeSignals(markStop);
+  };
+  const tuiExited = new Promise<number>((resolve) => {
+    noteTuiExit = resolve;
   });
+  const attachExitHijack = () => {
+    if (exitHijackAttached) return;
+    exitHijackAttached = true;
+    popExitHijack = pushProcessExitHijack((n) => {
+      if (
+        isUpdateResumeHandoffExit({
+          requested: Boolean(updateResume.requested),
+          exitCode: n,
+          signalStop,
+        }) &&
+        noteTuiExit
+      ) {
+        handoffCommitted = true;
+        noteTuiExit(0);
+        return true;
+      }
+      return false;
+    });
+  };
+  let requestedInner = updateResume.requested;
+  Object.defineProperty(updateResume, "requested", {
+    configurable: true,
+    enumerable: true,
+    get: () => requestedInner,
+    set: (value: UpdateResumeState["requested"]) => {
+      requestedInner = value;
+      if (value) {
+        attachSignalGuard();
+        attachExitHijack();
+      }
+    },
+  });
+  if (requestedInner) {
+    attachSignalGuard();
+    attachExitHijack();
+  }
+
+  let finalSessionId: string | void | undefined;
+  let launchError: unknown | undefined;
+  try {
+    const launched = deps.launchPi({
+      baseUrl: deps.baseUrl,
+      jwt,
+      credentialIssuer,
+      agentDir: deps.agentDir,
+      credentialsPath: deps.credentialsPath,
+      session,
+      model: versionCheck.model,
+      models: versionCheck.models,
+      fusion: versionCheck.fusion,
+      costArm: versionCheck.costArm,
+      updateLatest,
+      getGravityContext,
+      adContext,
+      guest: Boolean(me?.guest),
+      startupMe: me ? { me, jwt, at: meAt } : undefined,
+      refillCard: refillSession,
+      allowanceLine: allowanceLine(),
+      guestHandoffVariant,
+      choiceArm: me?.choice_prompts_arm,
+      initialMessage,
+      startupNotes: startupNotes.splice(0),
+      updateResume,
+      ...(askSource ? { askSource } : {}),
+    }).then(
+      (id) => ({ kind: "returned" as const, id }),
+      (err: unknown) => ({ kind: "threw" as const, err }),
+    );
+    const raced = await Promise.race([
+      launched,
+      tuiExited.then((code) => ({ kind: "exited" as const, code })),
+    ]);
+    if (raced.kind === "returned") finalSessionId = raced.id;
+    else if (raced.kind === "threw") launchError = raced.err;
+  } finally {
+    noteTuiExit = undefined;
+    popExitHijack();
+    detachSignals?.();
+  }
+
+  if (updateResume.requested) {
+    if (signalStop && !handoffCommitted) {
+      if (!abortReported) {
+        abortReported = true;
+        reportUpdateResume(deps, jwt, "relaunch_abort");
+      }
+      return 1;
+    }
+    return relaunchAfterUpgradeRequired(deps, jwt, argv, versionCheck, updateResume);
+  }
+  if (launchError) {
+    if (updateResumeAttempted) reportUpdateResume(deps, jwt, "relaunch_crash");
+    throw launchError;
+  }
 
   const endRefill = await fetchRefillStats(deps.baseUrl, jwt).catch(() => undefined);
   const exitCard = formatExitRefillCard(refillSession, endRefill);

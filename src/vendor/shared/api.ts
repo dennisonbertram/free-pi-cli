@@ -210,10 +210,11 @@ export const ReturnBonusTelemetrySchema = z.object({
 
 /** Authenticated CLI ping for an experiment offer (shown / accepted) or a mid-session 426 update-and-continue event. */
 export const ExperimentExposureSchema = z.object({
-  experiment: z.enum(["resume_on_launch", "retain.first_task", "first_session_starter", "update_resume_on_426"]),
+  experiment: z.enum(["resume_on_launch", "retain.first_task", "first_session_starter", "update_resume_on_426", "switch_in"]),
   event: z.enum([
     "offer_shown",
     "offer_accepted",
+    "offer_declined",
     "starter_shown",
     "starter_picked",
     "upgrade_required_prompt",

@@ -1,4 +1,5 @@
-// Synthetic Claude Code / Codex session files for the import tests. Nothing here is copied from a real session.
+// Synthetic Claude Code / Codex / OpenCode session files for the import tests. Nothing here is copied from a real session.
+import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,4 +61,95 @@ export function writeCodexSession(home: string, id: string, lines: unknown[], mo
   const d = modified.toISOString();
   const dir = join(home, ".codex", "sessions", d.slice(0, 4), d.slice(5, 7), d.slice(8, 10));
   return write(join(dir, `rollout-${d.slice(0, 19).replace(/:/g, "-")}-${id}.jsonl`), lines, modified);
+}
+
+/** Legacy OpenCode JSON layout under ~/.local/share/opencode/storage (or `dataDir`). */
+export function writeOpencodeJsonSession(
+  home: string,
+  cwd: string,
+  id: string,
+  messages: Array<{ role: "user" | "assistant"; text: string; file?: string; command?: string }>,
+  modified: Date,
+  dataDir: string = join(home, ".local", "share", "opencode"),
+): string {
+  const sessionPath = join(dataDir, "storage", "session", "proj", `${id}.json`);
+  write(sessionPath, [{ id, directory: cwd, time: { updated: modified.getTime(), created: modified.getTime() } }], modified);
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!;
+    const msgId = `${id}-m${i}`;
+    write(join(dataDir, "storage", "message", id, `${msgId}.json`), [{ id: msgId, sessionID: id, role: m.role }], modified);
+    write(
+      join(dataDir, "storage", "part", msgId, `${msgId}-p.json`),
+      [{ id: `${msgId}-p`, messageID: msgId, type: "text", text: m.text }],
+      modified,
+    );
+    if (m.file) {
+      write(
+        join(dataDir, "storage", "part", msgId, `${msgId}-edit.json`),
+        [{ id: `${msgId}-e`, messageID: msgId, type: "tool", tool: "edit", state: { status: "completed", input: { filePath: m.file } } }],
+        modified,
+      );
+    }
+    if (m.command) {
+      write(
+        join(dataDir, "storage", "part", msgId, `${msgId}-cmd.json`),
+        [{ id: `${msgId}-c`, messageID: msgId, type: "tool", tool: "bash", state: { status: "completed", input: { command: m.command } } }],
+        modified,
+      );
+    }
+  }
+  return sessionPath;
+}
+
+/** Current OpenCode SQLite layout. */
+export function writeOpencodeSqliteSession(
+  home: string,
+  cwd: string,
+  id: string,
+  messages: Array<{ role: "user" | "assistant"; text: string; file?: string }>,
+  modified: Date,
+  dataDir: string = join(home, ".local", "share", "opencode"),
+): string {
+  const dir = dataDir;
+  mkdirSync(dir, { recursive: true });
+  const dbPath = join(dir, "opencode.db");
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, directory TEXT, time_updated INTEGER, parent_id TEXT);
+    CREATE TABLE IF NOT EXISTS message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+    CREATE TABLE IF NOT EXISTS part (id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, time_created INTEGER, data TEXT);
+  `);
+  db.query("INSERT OR REPLACE INTO session (id, directory, time_updated, parent_id) VALUES (?, ?, ?, NULL)").run(
+    id,
+    cwd,
+    modified.getTime(),
+  );
+  messages.forEach((m, i) => {
+    const msgId = `${id}-m${i}`;
+    const t = modified.getTime() + i;
+    db.query("INSERT OR REPLACE INTO message (id, session_id, time_created, data) VALUES (?, ?, ?, ?)").run(
+      msgId,
+      id,
+      t,
+      JSON.stringify({ role: m.role, time: { created: t } }),
+    );
+    db.query("INSERT OR REPLACE INTO part (id, session_id, message_id, time_created, data) VALUES (?, ?, ?, ?, ?)").run(
+      `${msgId}-p`,
+      id,
+      msgId,
+      t,
+      JSON.stringify({ type: "text", text: m.text }),
+    );
+    if (m.file) {
+      db.query("INSERT OR REPLACE INTO part (id, session_id, message_id, time_created, data) VALUES (?, ?, ?, ?, ?)").run(
+        `${msgId}-e`,
+        id,
+        msgId,
+        t + 1,
+        JSON.stringify({ type: "tool", tool: "edit", state: { status: "completed", input: { filePath: m.file } } }),
+      );
+    }
+  });
+  db.close();
+  return dbPath;
 }

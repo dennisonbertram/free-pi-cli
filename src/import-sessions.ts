@@ -1,4 +1,4 @@
-// Reads other coding agents' local session files (Claude Code, Codex) so free-pi can offer to
+// Reads other coding agents' local session files (Claude Code, Codex, OpenCode) so free-pi can offer to
 // continue that work. Everything here is read-only and tolerant: unknown line types and
 // unparsable lines are skipped, and a file that yields no messages is reported as unreadable
 // (messageCount 0) rather than throwing. Nothing leaves the machine from this file.
@@ -6,9 +6,15 @@ import { createReadStream, existsSync, realpathSync } from "node:fs";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 import { redactSecrets } from "@freepi/shared/secret-patterns";
+import { opencodeRefs, parseOpencodeSession } from "./import-opencode";
 
-export type ImportSource = "claude" | "codex";
-export const SOURCE_LABEL: Record<ImportSource, string> = { claude: "Claude Code", codex: "Codex" };
+export type ImportSource = "claude" | "codex" | "opencode";
+export const IMPORT_SOURCES: readonly ImportSource[] = ["claude", "codex", "opencode"];
+export const SOURCE_LABEL: Record<ImportSource, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+
+export function isImportSource(s: string): s is ImportSource {
+  return s === "claude" || s === "codex" || s === "opencode";
+}
 
 export interface SessionRef {
   source: ImportSource;
@@ -18,6 +24,8 @@ export interface SessionRef {
   cwd: string;
   /** File modification time: when the session was last active. */
   modified: Date;
+  /** Older OpenCode copies of this id in other stores. Picker shows one row; parse tries these if the newest copy is empty. */
+  fallbacks?: SessionRef[];
 }
 
 export type ExtractEvent = { kind: "user" | "assistant" | "edit" | "command" | "error"; text: string };
@@ -186,8 +194,9 @@ const newestFirst = (a: SessionRef, b: SessionRef) => b.modified.getTime() - a.m
 
 async function collect(home: string, source: ImportSource | undefined, folders: Set<string> | undefined, limit: number): Promise<SessionRef[]> {
   const parts = await Promise.all([
-    source !== "codex" ? claudeRefs(home, folders) : [],
-    source !== "claude" ? codexRefs(home, folders, limit) : [],
+    source === undefined || source === "claude" ? claudeRefs(home, folders) : [],
+    source === undefined || source === "codex" ? codexRefs(home, folders, limit) : [],
+    source === undefined || source === "opencode" ? opencodeRefs(home, folders, limit) : [],
   ]);
   return parts.flat().sort(newestFirst).slice(0, limit);
 }
@@ -381,7 +390,10 @@ function eventsFromLine(ref: SessionRef, line: string): ExtractEvent[] {
   const out: ExtractEvent[] = [];
   try {
     const o = JSON.parse(line) as unknown;
-    if (isObj(o)) (ref.source === "claude" ? claudeEvents : codexEvents)(o, out);
+    if (isObj(o)) {
+      if (ref.source === "claude") claudeEvents(o, out);
+      else if (ref.source === "codex") codexEvents(o, out);
+    }
   } catch {
     // junk line: skip
   }
@@ -396,6 +408,7 @@ function eventsFromLine(ref: SessionRef, line: string): ExtractEvent[] {
  * from the file's first MB).
  */
 export async function parseSession(ref: SessionRef): Promise<ParsedSession> {
+  if (ref.source === "opencode") return parseOpencodeSession(ref);
   let events: ExtractEvent[] = [];
   let first: ExtractEvent | undefined;
   let messageCount = 0;
@@ -438,6 +451,14 @@ export async function parseSession(ref: SessionRef): Promise<ParsedSession> {
  * message shows up there, or when the file is bigger than that (cannot tell, so assume yes).
  */
 export async function peekSession(ref: SessionRef): Promise<{ readable: boolean; firstUserMessage: string }> {
+  if (ref.source === "opencode") {
+    try {
+      const p = await parseOpencodeSession(ref);
+      return { readable: p.messageCount > 0, firstUserMessage: p.firstUserMessage };
+    } catch {
+      return { readable: false, firstUserMessage: "" };
+    }
+  }
   let readable = false;
   try {
     for await (const line of readLines(ref.path, 0, HEAD_BYTES - 1)) {

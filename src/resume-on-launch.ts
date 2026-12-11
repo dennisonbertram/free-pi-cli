@@ -70,7 +70,7 @@ export function parseResumeFlags(argv: readonly string[]): ResumeFlags {
       continue;
     }
     if (arg === "--import") {
-      if (args[i + 1] === "claude" || args[i + 1] === "codex") i += 1;
+      if (args[i + 1] === "claude" || args[i + 1] === "codex" || args[i + 1] === "opencode") i += 1;
       continue;
     }
     if (arg === "--ref" || arg === "--src" || arg === "--redeem" || arg === "--model") {

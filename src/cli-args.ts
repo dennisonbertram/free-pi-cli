@@ -51,10 +51,10 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
       }
       if (arg === "--import") {
         i += 1;
-        if (argv[i] === "claude" || argv[i] === "codex") i += 1;
+        if (argv[i] === "claude" || argv[i] === "codex" || argv[i] === "opencode") i += 1;
         continue;
       }
-      if (arg === "--import=claude" || arg === "--import=codex") {
+      if (arg === "--import=claude" || arg === "--import=codex" || arg === "--import=opencode") {
         i += 1;
         continue;
       }
@@ -150,18 +150,18 @@ export function parseModelFlag(argv: readonly string[]): { requested: boolean; i
 }
 
 /**
- * `--import` (any agent) or `--import claude|codex` / `--import=claude|codex`.
+ * `--import` (any agent) or `--import claude|codex|opencode` / `--import=claude|codex|opencode`.
  * argv may include the node and script paths; they never look like the flag.
  */
-export function parseImportFlag(argv: readonly string[]): { requested: boolean; source: "claude" | "codex" | undefined } {
+export function parseImportFlag(argv: readonly string[]): { requested: boolean; source: "claude" | "codex" | "opencode" | undefined } {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--import") {
       const next = argv[i + 1];
-      return { requested: true, source: next === "claude" || next === "codex" ? next : undefined };
+      return { requested: true, source: next === "claude" || next === "codex" || next === "opencode" ? next : undefined };
     }
-    if (arg === "--import=claude" || arg === "--import=codex") {
-      return { requested: true, source: arg.slice("--import=".length) as "claude" | "codex" };
+    if (arg === "--import=claude" || arg === "--import=codex" || arg === "--import=opencode") {
+      return { requested: true, source: arg.slice("--import=".length) as "claude" | "codex" | "opencode" };
     }
   }
   return { requested: false, source: undefined };

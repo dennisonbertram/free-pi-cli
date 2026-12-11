@@ -112,7 +112,7 @@ describe("installImportHandler (replaces pi's built-in /import)", () => {
     const { mode, log } = fakeMode();
     installImportHandler(mode, { baseUrl: "http://x.test", getToken: () => "j", home: home(), cwd: "/work/app" });
     await mode.handleImportCommand("/import ./session.jsonl");
-    expect(log).toEqual(["status:Usage: /import [claude|codex]"]);
+    expect(log).toEqual(["status:Usage: /import [claude|codex|opencode]"]);
   });
 
   test("pi still dispatches /import to InteractiveMode.handleImportCommand (the method we replace)", () => {

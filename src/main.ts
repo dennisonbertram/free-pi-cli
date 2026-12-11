@@ -6,6 +6,7 @@ import { openBrowser } from "./browser";
 import { prepareStartupImport, startupImportHint } from "./import-handoff";
 import { listFolderSessions } from "./import-sessions";
 import { readOneKeypress } from "./resume-on-launch";
+import { prepareSwitchInOffer, SWITCH_IN_EXPERIMENT } from "./switch-in";
 import { maybeTip } from "./tips";
 import { HELP_TEXT, parseCliArgs, versionLine } from "./cli-args";
 import { readAutoUpdate } from "./cli-config";
@@ -104,6 +105,26 @@ async function main(): Promise<void> {
     startupTip: ({ importAvailable }) => maybeTip({ agentDir, importAvailable }),
     hasImportableSession: async () => (await listFolderSessions({ cwd: process.cwd(), home: homedir(), limit: 1 })).length > 0,
     importHint: (latestFreePi) => startupImportHint({ cwd: process.cwd(), home: homedir(), now: new Date(), latestFreePi }),
+    prepareSwitchIn: ({ jwt, model }) =>
+      prepareSwitchInOffer({
+        cwd: process.cwd(),
+        home: homedir(),
+        agentDir,
+        baseUrl,
+        jwt,
+        model,
+        now: new Date(),
+        askKey: (prompt) => readOneKeypress(prompt),
+        report: (event) => {
+          void fetch(new URL("/telemetry/experiment", baseUrl), {
+            method: "POST",
+            headers: { authorization: `Bearer ${jwt}`, "content-type": "application/json" },
+            body: JSON.stringify({ experiment: SWITCH_IN_EXPERIMENT, event }),
+            signal: AbortSignal.timeout(3_000),
+            redirect: "error",
+          }).catch(() => {});
+        },
+      }),
     agentDir,
     credentialsPath: getCredentialsPath(agentDir),
     promptConsent: promptConsentInteractive,

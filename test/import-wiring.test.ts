@@ -13,6 +13,8 @@ describe("--import flag parsing", () => {
     expect(parseCliArgs(["--import"])).toEqual({ kind: "run" });
     expect(parseCliArgs(["--import", "claude"])).toEqual({ kind: "run" });
     expect(parseCliArgs(["--import=codex"])).toEqual({ kind: "run" });
+    expect(parseCliArgs(["--import=opencode"])).toEqual({ kind: "run" });
+    expect(parseCliArgs(["--import", "opencode"])).toEqual({ kind: "run" });
   });
 
   test("a misspelled agent is rejected instead of starting a billed session", () => {
@@ -24,12 +26,14 @@ describe("--import flag parsing", () => {
     expect(parseImportFlag(["node", "cli", "--import"])).toEqual({ requested: true, source: undefined });
     expect(parseImportFlag(["node", "cli", "--import", "claude"])).toEqual({ requested: true, source: "claude" });
     expect(parseImportFlag(["--import=codex"])).toEqual({ requested: true, source: "codex" });
+    expect(parseImportFlag(["--import=opencode"])).toEqual({ requested: true, source: "opencode" });
     expect(parseImportFlag(["--new"])).toEqual({ requested: false, source: undefined });
   });
 
   test("the agent name after --import is not mistaken for a typed prompt", () => {
     expect(parseResumeFlags(["node", "cli", "--import", "claude"]).hasPrompt).toBe(false);
     expect(parseResumeFlags(["node", "cli", "--import", "codex"]).hasPrompt).toBe(false);
+    expect(parseResumeFlags(["node", "cli", "--import", "opencode"]).hasPrompt).toBe(false);
     expect(parseResumeFlags(["node", "cli", "--import", "fix the bug"]).hasPrompt).toBe(true);
   });
 

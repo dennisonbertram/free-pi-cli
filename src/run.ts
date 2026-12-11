@@ -43,6 +43,7 @@ import {
   starterShownBefore,
   STARTER_EXPERIMENT,
 } from "./starter";
+import { SWITCH_IN_EXPERIMENT } from "./switch-in";
 import type { LaunchOptions } from "./pi-launch";
 import {
   argvWithSession,
@@ -100,6 +101,11 @@ export interface RunDeps {
   /** first_session_starter: one-key read and event report. Test seams; defaults read raw stdin and ping /telemetry/experiment. */
   askStarterKey?: () => Promise<string>;
   reportStarterEvent?: (event: "starter_shown" | "starter_picked") => void;
+  /**
+   * switch_in: treatment-only first-launch offer. Returns the handoff, "aborted", or undefined.
+   * Absent in tests that do not cover the offer.
+   */
+  prepareSwitchIn?: (req: { jwt: string; model?: string }) => Promise<string | "aborted" | "declined" | undefined>;
   stdinIsTTY?: boolean;
   /** Environment and platform used to decide whether a browser sign-in is possible. Default: the process's. */
   env?: Record<string, string | undefined>;
@@ -142,7 +148,7 @@ export interface RunDeps {
   importHint?: (latestFreePi: Date | undefined) => Promise<string | undefined>;
   /** A random tip line for this launch, or undefined (see tips.ts). Absent in tests. */
   startupTip?: (o: { importAvailable: boolean }) => string | undefined;
-  /** Whether a Claude Code or Codex session exists for this folder (lets the tip mention /import). */
+  /** Whether a Claude Code, Codex or OpenCode session exists for this folder (lets the tip mention /import). */
   hasImportableSession?: () => Promise<boolean>;
   /**
    * Subscribe to SIGTERM/SIGHUP for the 426 handoff abort. Returns unsubscribe.
@@ -933,6 +939,8 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   let initialMessage: string | undefined;
   let hintShown = false;
   let importHintNote: string | undefined; // shown last, just above the ad
+  const switchInTreatment = versionCheck.experiments?.[SWITCH_IN_EXPERIMENT]?.variant === "treatment";
+  let switchInAsked = false; // the offer line was answered with n; the starter menu then stays away so two prompts do not stack
   if (importFlag.requested && deps.prepareImport) {
     if (resumeFlags.session || resumeFlags.continueLast) {
       note("--import starts a new session, so it is ignored together with --session or --continue.");
@@ -941,7 +949,15 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
     } else {
       initialMessage = await deps.prepareImport({ source: importFlag.source, jwt, model: versionCheck.model }).catch(() => undefined);
     }
-  } else if (!session && !resumeFlags.continueLast && !importFlag.requested && canPrompt && !resumeFlags.startNew && deps.importHint) {
+  } else if (
+    !switchInTreatment &&
+    !session &&
+    !resumeFlags.continueLast &&
+    !importFlag.requested &&
+    canPrompt &&
+    !resumeFlags.startNew &&
+    deps.importHint
+  ) {
     const latest = await lookupLatest(process.cwd(), deps.agentDir).catch(() => undefined);
     const hint = await deps.importHint(latest?.modified).catch(() => undefined);
     if (hint) {
@@ -950,10 +966,36 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
     }
   }
 
+  // switch_in (treatment only): first launch in this folder, a matching local session in the last 7 days.
+  // Replaces the passive /import hint. Control is unchanged (hint above). Nothing is sent unless the user answers y.
+  if (
+    switchInTreatment &&
+    deps.prepareSwitchIn &&
+    !initialMessage &&
+    !session &&
+    !resumeFlags.continueLast &&
+    !importFlag.requested &&
+    !resumeFlags.startNew &&
+    canPrompt
+  ) {
+    const latest = await lookupLatest(process.cwd(), deps.agentDir).catch(() => undefined);
+    if (!latest) {
+      const result = await deps.prepareSwitchIn({ jwt, model: versionCheck.model }).catch(() => undefined);
+      if (result === "aborted") {
+        flushNotes();
+        deps.log("Aborted.");
+        return 1;
+      }
+      if (result === "declined") switchInAsked = true;
+      else if (result) initialMessage = result;
+    }
+  }
+
   // first_session_starter (treatment only): offer three starter prompts once, on a new user's first launch.
   // The server only assigns users with no earlier requests; the marker makes it once per machine.
   if (
     versionCheck.experiments?.[STARTER_EXPERIMENT]?.variant === "treatment" &&
+    !switchInAsked &&
     !initialMessage &&
     !session &&
     !showFirstTask &&

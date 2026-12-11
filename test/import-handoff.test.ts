@@ -408,7 +408,7 @@ describe("/import command", () => {
     }
     const { env, notes, selects, sent } = setup(h);
     await runImportCommand("", env);
-    expect(notes.join("\n")).toContain("No Claude Code or Codex session found for this folder");
+    expect(notes.join("\n")).toContain("No Claude Code, Codex or OpenCode session found for this folder");
     expect(selects[0]!.options).toHaveLength(5);
     expect(selects[0]!.options[0]).toContain("[proj6]");
     expect(selects[0]!.options[0]).toContain("task 6");
@@ -419,7 +419,7 @@ describe("/import command", () => {
     const h = home();
     const { env, notes, selects, sent } = setup(h);
     await runImportCommand("", env);
-    expect(notes.join("\n")).toContain("No Claude Code or Codex sessions found");
+    expect(notes.join("\n")).toContain("No Claude Code, Codex or OpenCode sessions found");
     expect(selects).toEqual([]);
     expect(sent).toEqual([]);
   });
@@ -475,7 +475,7 @@ describe("/import command", () => {
   test("an unknown argument prints usage", async () => {
     const { env, notes } = setup(home());
     await runImportCommand("gemini", env);
-    expect(notes.join("\n")).toContain("Usage: /import [claude|codex]");
+    expect(notes.join("\n")).toContain("Usage: /import [claude|codex|opencode]");
   });
 
   test("when the model call fails the deterministic extract is still sent", async () => {
@@ -574,7 +574,7 @@ describe("startup import (--import)", () => {
     expect(logs).toEqual(["No Claude Code session found for this folder. Starting normally."]);
     const both = mk(home());
     expect(await prepareStartupImport(both.deps)).toBeUndefined();
-    expect(both.logs).toEqual(["No Claude Code or Codex session found for this folder. Starting normally."]);
+    expect(both.logs).toEqual(["No Claude Code, Codex or OpenCode session found for this folder. Starting normally."]);
   });
 
   test("a corrupted file: 'Couldn't read that session (format changed?)' and normal startup", async () => {

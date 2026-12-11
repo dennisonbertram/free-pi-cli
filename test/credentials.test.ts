@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync } from "node:fs";
 import { mkdir, open, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { clearJwt, CredentialsChangedError, loadCredentials, loadJwt, normalizeOrigin, saveJwt } from "../src/credentials";
+import { clearJwt, CredentialsChangedError, loadCredentials, loadJwt, normalizeOrigin, sameFile, saveJwt } from "../src/credentials";
 
 function tempCredentialsPath(): string {
   return join(mkdtempSync(join(tmpdir(), "free-pi-cli-creds-")), "credentials.json");
@@ -19,6 +19,33 @@ describe("normalizeOrigin", () => {
   test("unparseable input is undefined, never a throw", () => {
     expect(normalizeOrigin("not a url")).toBeUndefined();
     expect(normalizeOrigin("")).toBeUndefined();
+  });
+});
+
+describe("sameFile (handle stats vs path stats)", () => {
+  test("same dev and ino is the same file", () => {
+    expect(sameFile({ dev: 7, ino: 42 }, { dev: 7, ino: 42 }, "linux")).toBe(true);
+  });
+
+  test("win32: a path-side dev of 0 still matches the handle by ino (#36, values from Node 23.11 on windows-latest)", () => {
+    expect(sameFile({ dev: 1289416398, ino: 1125899907183410 }, { dev: 0, ino: 1125899907183410 }, "win32")).toBe(true);
+  });
+
+  test("a path-side dev of 0 is not accepted off Windows", () => {
+    expect(sameFile({ dev: 7, ino: 42 }, { dev: 0, ino: 42 }, "linux")).toBe(false);
+  });
+
+  test("a handle-side dev of 0 is never accepted", () => {
+    expect(sameFile({ dev: 0, ino: 42 }, { dev: 7, ino: 42 }, "win32")).toBe(false);
+  });
+
+  test("a different ino is a different file, whatever dev says", () => {
+    expect(sameFile({ dev: 7, ino: 42 }, { dev: 7, ino: 43 }, "win32")).toBe(false);
+    expect(sameFile({ dev: 7, ino: 42 }, { dev: 0, ino: 43 }, "win32")).toBe(false);
+  });
+
+  test("two known, different devs are different files even with the same ino", () => {
+    expect(sameFile({ dev: 7, ino: 42 }, { dev: 8, ino: 42 }, "win32")).toBe(false);
   });
 });
 

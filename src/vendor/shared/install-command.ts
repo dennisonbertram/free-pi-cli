@@ -3,6 +3,7 @@
 // "@freepi/shared/install-command" subpath. Mirrored to the public CLI repo.
 import { parseReferralCode } from "./referral-code";
 import { parseSignupSrc } from "./signup-src";
+import { parseStcSrc } from "./send-to-computer";
 
 /** Where `?ref=<code>` lands. The code is only ever shown inside the CLI. */
 export const REFERRAL_LANDING_URL = "https://freepi.ai/";
@@ -38,14 +39,15 @@ export function installCommand(opts: { ref?: string | null; src?: string | null;
 }
 
 /**
- * The valid `?ref=` / `?src=` / `?model=` values in a URL query string; anything invalid is left out.
+ * The valid `?ref=` / `?src=` / `?stc=` / `?model=` values in a URL query string; anything invalid is left out.
  * `?utm_source=` stands in for `?src=` so standard campaign links are counted without extra work.
+ * `?stc=<8 hex>` becomes `src=stc_<code>` (not `--ref`) so a share never looks like an invite.
  */
 export function parseAttribution(search: string): { ref?: string; src?: string; model?: string } {
   const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
   return {
     ref: parseReferralCode(params.get("ref")),
-    src: parseSignupSrc(params.get("src")) ?? parseSignupSrc(params.get("utm_source")),
+    src: parseSignupSrc(params.get("src")) ?? parseSignupSrc(params.get("utm_source")) ?? parseStcSrc(params.get("stc")),
     model: parseInstallModel(params.get("model")),
   };
 }

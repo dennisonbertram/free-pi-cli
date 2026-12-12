@@ -19,7 +19,7 @@ npm install -g free-pi-cli
 free-pi-cli
 ```
 
-Requires Node 22.19 or newer. The command is `free-pi-cli`, not `pi`. If the built-in agent suggests `pi --session ...` on exit, run `npx -y free-pi-cli@latest --session <id>` instead (or `free-pi-cli --session <id>` if you installed it globally).
+Requires Node 22.15 or newer (23.8+ on the Current line; `/reverse-engineer-anything` requires Node 22.19+, 24.11+, or 26+). The command is `free-pi-cli`, not `pi`.
 
 ### Windows
 
@@ -43,7 +43,9 @@ On first run you accept the terms and sign in on freepi.ai (GitHub recommended; 
 
 For some coding changes, Freepi may run a failing test before it edits your source files. If your project has no tests, it may add a small test file. You can ask it to skip the test.
 
-Run it again the same way and you stay signed in. In a folder with a recent session, `--continue` resumes the last session, `--new` starts fresh, and `--session <id>` resumes a specific one. Settings and your sign-in live in `~/.free-pi/agent`, separate from any existing `~/.pi/agent`.
+Run it again the same way and you stay signed in. Common flags: `--continue` (or `--resume`) resumes the last session, `--new` starts fresh, `--session <id>` resumes a specific one, `--import [claude|codex]` brings over a session, `--device-login` uses GitHub device flow instead of a browser, `--redeem <code>` redeems a credit code, and `--ref <code>` / `--src <channel>` record attribution. Settings and your sign-in live in `~/.free-pi/agent`, separate from any existing `~/.pi/agent`.
+
+Useful in-session slash commands include `/usage`, `/model`, `/buy-credits`, `/redeem`, `/dashboard`, `/import`, `/todos`, `/tools`, `/copy-code`, `/rename`, `/remote` (Telegram), `/invite`, `/referrals`, `/feedback`, `/bug`, `/reverse-engineer-anything`, `/update`, `/whats-new`, and `/help`.
 
 In [Herdr](https://herdr.dev), Freepi reports idle/working/blocked in the sidebar and can restore the same session after a Herdr restart (`npx --yes free-pi-cli@latest --session <id>`). That is off outside Herdr, and you can disable it with `FREEPI_HERDR=0` or `"herdr": false` in `~/.free-pi/config.json`.
 
@@ -53,9 +55,9 @@ To sign out, run `npx free-pi-cli logout`. When it can reach the server that iss
 
 - **Free to start.** Sign in with GitHub and get a daily free allowance. `/usage` shows what is left, and you can buy credits with `/buy-credits` if you want more.
 - **Many models.** Pick one with `/model`, including DeepSeek, GPT, Claude, GLM, Kimi, Qwen and others. See the FAQ for the list.
-- **Free web search and documentation lookup.** The agent can search the web and look up current library documentation. Both count against your allowance.
+- **Free web search, docs, images, vision, and sites.** The agent can search the web, look up current library docs, generate and inspect images, publish static apps with FreePi Sites, build local HTML artifacts, and (for eligible accounts) generate videos or run subagents and Fusion planning.
 - **Bring your sessions with you.** `/import` continues a Claude Code or Codex session in Freepi, or start with `free-pi-cli --import`. It asks before sending anything and removes secrets on your machine first.
-- **Extend it.** Add your own MCP servers with `free-pi-cli mcp add`, use bundled skills, and let the agent track multi-step work with a todo list (`/todos`).
+- **Extend it.** Add your own MCP servers with `free-pi-cli mcp add`, use bundled skills (for example `freepi-security-audit`, `freepi-sites`, `long-jobs`, `browser`, `documents-pdf`, `presentations` and the `ux-*` skills; the full list is in `packages/cli/skills`), and let the agent track multi-step work with a todo list (`/todos`).
 - **Invite friends.** `/invite` gives you a link, and referrals earn bonus credits (`/referrals`).
 
 ## FAQ
@@ -66,7 +68,7 @@ Ads shown in the terminal and a daily free allowance cover the cost of the model
 
 ### What models are available?
 
-The list changes. Run `/model` to see what you can use right now. Examples at the time of writing: DeepSeek V4 Flash, DeepSeek V4 Pro, DeepSeek V4.1 Flash, Claude Haiku 5.5, GPT-6 Luna, GPT-6.1 Terra, GPT-OSS 120B, GLM 5.3 Flash, Kimi K3.1 Pro, MiMo V2.6 Flash, Qwen3.5 35B, Solar Pro 4 and Muse Spark Open. Larger models use your daily allowance faster.
+The list changes. Run `/model` to see what you can use right now. Particle-1 is the default; other examples in the catalog include DeepSeek V4 Pro, DeepSeek V4.1 Flash, Claude Haiku 5.5, GPT-6 Luna, GPT-6.1 Terra, GPT-OSS 120B, GLM 5.3 Flash, Kimi K3.1 Pro, MiMo V2.6 Flash, Qwen3.5 35B, Solar Pro 4 and Muse Spark Open. Larger models use your daily allowance faster.
 
 ### Where is it available?
 
@@ -89,7 +91,7 @@ bun run typecheck
 bun run build
 ```
 
-`FREEPI_BASE_URL` overrides the backend base URL (default `https://api.freepi.ai`), for pointing at a local dev server. `FREEPI_HERDR=0` turns off Herdr pane status reports.
+Environment variables & config: `FREEPI_BASE_URL` overrides the backend base URL (default `https://api.freepi.ai`); `FREEPI_DEVICE_LOGIN=1` forces device-code login; `FREEPI_NO_AUTO_UPDATE=1` (or `{"autoUpdate": false}` in `~/.free-pi/config.json`) disables self-updates; `FREEPI_NO_GRAVITY_PIXEL=1` disables Gravity's ad-measurement pixel; `FREEPI_HERDR=0` turns off Herdr pane status reports; `FREEPI_REF` / `FREEPI_SRC` set referral/campaign attribution.
 
 ## Repo map
 

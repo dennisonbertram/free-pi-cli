@@ -747,6 +747,47 @@ export const ToolImageResponseSchema = z.object({
 });
 export type ToolImageResponse = z.infer<typeof ToolImageResponseSchema>;
 
+/** Bots data tools (docs/plans/2026-12-07-bots-data-tools-plan.md). Bots tokens only. */
+export const ToolDataEnabledResponseSchema = z.object({ enabled: z.boolean() });
+export type ToolDataEnabledResponse = z.infer<typeof ToolDataEnabledResponseSchema>;
+
+/** GET /tools/data/search query. An empty q with a platform lists that platform's services. */
+export const ToolDataSearchQuerySchema = z.object({
+  q: z.string().trim().max(200),
+  platform: z.string().trim().min(1).max(40).optional(),
+});
+
+/** One data service as the model sees it: our id and label, its params JSON schema and its billed price in micro-USD. */
+export const ToolDataServiceSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  description: z.string(),
+  platform: z.string(),
+  params: z.record(z.string(), z.unknown()),
+  price_micros: z.number().int().min(0),
+});
+export const ToolDataSearchResponseSchema = z.object({ services: z.array(ToolDataServiceSchema).max(10) });
+export type ToolDataSearchResponse = z.infer<typeof ToolDataSearchResponseSchema>;
+
+/** POST /tools/data/call. `call_id` is the client's idempotency id: a retry with the same id never calls or bills twice.
+ *  `max_price_micros` is the billed price the client showed (from search); a higher current price answers 409 price_changed. */
+export const ToolDataCallRequestSchema = z.object({
+  service: z.string().regex(/^svc_[0-9a-f]{12}$/),
+  params: z.record(z.string(), z.unknown()).default({}),
+  call_id: z.string().min(1).max(200).regex(/^[\x21-\x7e]+$/),
+  max_price_micros: z.number().int().min(0).max(1_000_000_000),
+});
+export type ToolDataCallRequest = z.infer<typeof ToolDataCallRequestSchema>;
+
+/** The shaped result as JSON text, cut to the server's character limit (truncated says so); price_micros is what was billed. */
+export const ToolDataCallResponseSchema = z.object({
+  service: z.string(),
+  result: z.string(),
+  price_micros: z.number().int().min(0),
+  truncated: z.boolean(),
+});
+export type ToolDataCallResponse = z.infer<typeof ToolDataCallResponseSchema>;
+
 /** POST /tools/vision: the model's answer about the image. */
 export const ToolVisionResponseSchema = z.object({
   text: z.string(),

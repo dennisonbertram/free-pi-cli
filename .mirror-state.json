@@ -268,7 +268,7 @@
     "src/vendor/pi-ads/render.test.ts": "d65d716e2c0d7a329efa432d0f999827bae11829de7ae3d3a6bb9b5d6d794290",
     "src/vendor/pi-ads/resize.test.ts": "8324680ca1540b36c5b8be9ccc22c0ba0276ee1beca24d316ea15d4b71fd2aa9",
     "src/vendor/pi-ads/width.test.ts": "05f1903e850b9813713474ab0807f4d484ab8f66d75af32be06492dbb433db2c",
-    "src/vendor/shared/api.ts": "a30b5864b063608217832a125ca9a0a72f57c87f9f125761dc54aa1e7aff76e4",
+    "src/vendor/shared/api.ts": "54964d194b8a9d93dac5bcb18dad0eddfc8e27550d545bada4dd8fc59b7d9e7f",
     "src/vendor/shared/credit-tiers.ts": "f99547c944793ca553d9446c67e938e2065a14de3388b4dabf8b74be95623b2e",
     "src/vendor/shared/credits.ts": "863daca70bef42d62c6031961d5e58d32ecc6d940d994f63d25ec29635c7326c",
     "src/vendor/shared/errors.ts": "8227c1f6c12b70357bd1230f23092d0726c7caa69c5d1f72d14fce96248ea224",

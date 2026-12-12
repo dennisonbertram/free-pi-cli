@@ -994,6 +994,75 @@ export const ToolVideoJobResponseSchema = z.object({
 });
 export type ToolVideoJobResponse = z.infer<typeof ToolVideoJobResponseSchema>;
 
+// Bots talking-avatar video (POST /tools/avatar-video/quote, POST /tools/avatar-video; Bots tokens only). The quote turns
+// the script into a voice track and prices it; the submit sends one image and runs the lip-sync render as a video job,
+// read back through GET /tools/video/:job_id and /file. Voices are the fal Kokoro American English voice ids.
+export const AVATAR_VOICES = [
+  "af_heart", "af_alloy", "af_aoede", "af_bella", "af_jessica", "af_kore", "af_nicole", "af_nova", "af_river", "af_sarah", "af_sky",
+  "am_adam", "am_echo", "am_eric", "am_fenrir", "am_liam", "am_michael", "am_onyx", "am_puck", "am_santa",
+] as const;
+
+/** POST /tools/avatar-video/quote. The script is at most 55 words and 400 characters (the server counts words). */
+export const ToolAvatarVideoQuoteRequestSchema = z.object({
+  /** The Bots job id, generated and persisted by the client; the submit and the video job reuse it. */
+  client_job_id: z.string().uuid(),
+  script: z.string().trim().min(1).max(400),
+  /** Defaults to af_heart. */
+  voice: z.enum(AVATAR_VOICES).optional(),
+});
+export type ToolAvatarVideoQuoteRequest = z.infer<typeof ToolAvatarVideoQuoteRequestSchema>;
+
+/** The quote: the exact price a submit with the same client_job_id charges. Avatar videos are paid from purchased
+ *  credit only. A user whose purchased balance is short gets 402 insufficient_credits with ToolAvatarVideoShortfall
+ *  fields instead (estimated: true when it was decided before the voice track was made). */
+export const ToolAvatarVideoQuoteResponseSchema = z.object({
+  client_job_id: z.string(),
+  model: z.string(),
+  voice: z.string(),
+  /** Length of the voice track, in seconds (display). */
+  audio_seconds: z.number(),
+  /** Video seconds the price covers: the voice track plus a 2 s pad. */
+  billed_seconds: z.number(),
+  price_usd: z.string(),
+  price_credits: z.number().int(),
+  paid_with: z.literal("purchased"),
+  purchased_balance_usd: z.string(),
+  purchased_balance_credits: z.number().int(),
+  /** ISO time after which the submit refuses this quote (409 price_changed); quote again. */
+  expires_at: z.string(),
+  /** Present when this client_job_id was already submitted: the job to poll (the price is the one it was charged). */
+  job_id: z.string().optional(),
+});
+export type ToolAvatarVideoQuoteResponse = z.infer<typeof ToolAvatarVideoQuoteResponseSchema>;
+
+/** Extra fields of the 402 insufficient_credits answer of both avatar routes: what a "buy credits" card needs. */
+export const ToolAvatarVideoShortfallResponseSchema = z.object({
+  error: z.literal("insufficient_credits"),
+  message: z.string(),
+  paid_with: z.literal("purchased"),
+  price_usd: z.string(),
+  price_credits: z.number().int(),
+  /** True when the price is a lower-bound estimate from the script length (the voice track was not made). */
+  estimated: z.boolean(),
+  purchased_balance_usd: z.string(),
+  purchased_balance_credits: z.number().int(),
+  shortfall_usd: z.string(),
+  shortfall_credits: z.number().int(),
+});
+export type ToolAvatarVideoShortfallResponse = z.infer<typeof ToolAvatarVideoShortfallResponseSchema>;
+
+/** POST /tools/avatar-video: answered with ToolVideoSubmitResponseSchema (202). */
+export const ToolAvatarVideoRequestSchema = z.object({
+  client_job_id: z.string().uuid(),
+  /** The character in its setting, ideally 9:16: PNG, JPEG or WebP, 16 bytes to 1 MiB decoded. */
+  image: toolVideoImage,
+  /** Optional direction for gestures and expression (not the spoken words). */
+  prompt: z.string().trim().max(500).optional(),
+  confirmed_price_credits: z.number().int().min(1),
+  confirmed_paid_with: z.literal("purchased"),
+});
+export type ToolAvatarVideoRequest = z.infer<typeof ToolAvatarVideoRequestSchema>;
+
 // Web dashboard Usage and Privacy pages (POST /internal/account-usage, /internal/account-privacy). Whole credits only; no dollar amounts.
 export type AccountUsageDay = { date: string; credits: number; requests: number; prompt_tokens: number; completion_tokens: number };
 export type AccountUsageModel = { name: string; requests: number; prompt_tokens: number; completion_tokens: number };

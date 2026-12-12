@@ -38,7 +38,7 @@ import { redeemCode } from "./redeem-tool";
 import { giftCommand } from "./gift-tool";
 import { runImportCommand, type ImportCommandEnv } from "./import-handoff";
 import { homedir } from "node:os";
-import { roughTokens, type BigTurnGuard } from "./big-turn";
+import { COMPACT_OFFER_MIN_TOKENS, roughTokens, type BigTurnGuard } from "./big-turn";
 import {
   AUTO_NOTIFY,
   AUTO_SAVE_FAILED_NOTIFY,
@@ -90,6 +90,8 @@ export interface CreateCommandsOptions {
   byoCommands?: boolean;
   /** Warns before one message on a premium model would use a large share of the premium credits (big-turn.ts). */
   bigTurn?: BigTurnGuard;
+  /** Free models from the catalog, best first. Used by bigTurn to compact on a free model before sending. */
+  freeModels?: () => Array<{ provider: string; id: string }>;
   /** Asks before a message would spend the bought-or-given credits (saved-credits.ts). Absent = no gate and no /spend-bonus-credits. */
   savedCredits?: SavedCreditsGuard;
   /** Owner accounts only (the startup /me says owner_unlimited): register /gift. Everyone else never sees it. */
@@ -1075,14 +1077,57 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
           } catch {
             context = 0;
           }
+          const freeRef = opts.freeModels?.().find((f) => !(ctx.model && ctx.model.provider === f.provider && ctx.model.id === f.id));
+          const freeModel = freeRef ? ctx.modelRegistry.find(freeRef.provider, freeRef.id) : undefined;
           const choice = await guard.check({
             model: ctx.model,
             sessionId: ctx.sessionManager.getSessionId(),
             inputTokens: context + roughTokens(text),
+            // ctx.compact() aborts a running turn, and an empty history has nothing to compact.
+            canCompact: freeModel !== undefined && ctx.isIdle() && context >= COMPACT_OFFER_MIN_TOKENS,
             select: (title, options) => ctx.ui.select(title, options),
             notify: (m) => ctx.ui.notify(m, "info"),
           });
           if (choice === "send") return { action: "continue" as const };
+          if (choice === "compact" && freeModel) {
+            const originalModel = ctx.model;
+            ctx.ui.setEditorText(text);
+            const switched = await pi.setModel(freeModel).catch(() => false);
+            if (!switched) {
+              ctx.ui.notify("Could not switch to the free model to compact. Your message is back in the editor.", "warning");
+              return { action: "handled" as const };
+            }
+            const restore = async () => {
+              // Leave a model the user picked during the compaction alone.
+              if (originalModel && ctx.model?.provider === freeModel.provider && ctx.model?.id === freeModel.id) {
+                try {
+                  await pi.setModel(originalModel);
+                } catch {
+                  /* best-effort restore */
+                }
+              }
+            };
+            if (!ctx.isIdle()) {
+              // A turn started while the model switched: compacting now would abort it.
+              await restore();
+              ctx.ui.notify("Could not compact while a turn is running. Your message is back in the editor.", "warning");
+              return { action: "handled" as const };
+            }
+            ctx.compact({
+              onComplete: () => {
+                void restore().finally(() => {
+                  ctx.ui.notify(`Session compacted with ${freeModel.id}. Press Enter to send your message.`, "info");
+                });
+              },
+              onError: (error) => {
+                void restore().finally(() => {
+                  if (/cancel/i.test(error.message)) return;
+                  ctx.ui.notify("Could not compact the session. Your message is back in the editor.", "warning");
+                });
+              },
+            });
+            return { action: "handled" as const };
+          }
           if (choice === "fresh") {
             // pi is still inside this prompt: replacing the session now crashes it. Start the new session once the prompt has returned.
             const ui = ctx.ui;

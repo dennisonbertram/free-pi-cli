@@ -119,3 +119,66 @@ describe("manual /compact whose summary hits the output token cap", () => {
     expect(warning[0]!.message).toContain("/new");
   });
 });
+
+describe("compaction on a limit-blocked model falls back to a free model", () => {
+  test("409 model_at_capacity on a premium model compacts via the free model and restores the selected model", async () => {
+    const requestedModels: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        if (new URL(req.url).pathname !== "/v1/chat/completions") return new Response("nf", { status: 404 });
+        const body = (await req.json()) as { model?: string };
+        requestedModels.push(body.model ?? "");
+        if (body.model === "deepseek-v4.1-flash-1017-ultrafast") {
+          return Response.json(
+            { code: "model_at_capacity", message: "You have reached today's limit for DeepSeek V4.1 Flash 600tps." },
+            { status: 409 },
+          );
+        }
+        return reply("stop", "COMPACTED SUMMARY");
+      },
+    });
+    cleanup.push(() => void server.stop(true));
+    const opts: LaunchOptions = {
+      baseUrl: server.url.toString().replace(/\/$/, ""),
+      jwt: "test-jwt",
+      agentDir: tmp("fp-cf-limit-agentdir-"),
+      models: [
+        { id: "particle", name: "Particle", access: "free_unlimited" },
+        { id: "deepseek-v4.1-flash-1017-ultrafast", name: "DeepSeek 600tps", access: "premium_only", tier: "premium" },
+      ],
+    };
+    const cwd = tmp("fp-cf-limit-cwd-");
+    const { settingsManager, resourceLoaderOptions, tools } = buildRuntimeOptions(opts, "sess-limit");
+    const services = await createAgentSessionServices({ cwd, agentDir: opts.agentDir, settingsManager, resourceLoaderOptions });
+    const sessionManager = SessionManager.inMemory(cwd);
+    const ultrafast = services.modelRuntime.getModel(PROVIDER_NAME, "deepseek-v4.1-flash-1017-ultrafast")!;
+    const { session } = await createAgentSessionFromServices({ services, sessionManager, tools: [...tools], model: ultrafast });
+    const notices: Array<{ message: string; level?: string }> = [];
+    await session.bindExtensions({
+      uiContext: { notify: (message: string, level?: string) => notices.push({ message, level }) } as never,
+    });
+    cleanup.push(() => session.dispose());
+    const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+    const big = "word ".repeat(1_600);
+    for (let i = 0; i < 40; i++) {
+      sessionManager.appendMessage({ role: "user", content: [{ type: "text", text: `req ${i} ${big}` }], timestamp: Date.now() });
+      sessionManager.appendMessage({
+        role: "assistant", content: [{ type: "text", text: `ans ${i} ${big}` }], api: ultrafast.api, provider: ultrafast.provider, model: ultrafast.id, usage, stopReason: "stop", timestamp: Date.now(),
+      } as never);
+    }
+
+    await expect(session.compact()).rejects.toThrow();
+    for (let i = 0; i < 200 && sessionManager.getEntries().filter((e) => e.type === "compaction").length === 0; i++) {
+      await Bun.sleep(25);
+    }
+    for (let i = 0; i < 40 && session.model?.id !== "deepseek-v4.1-flash-1017-ultrafast"; i++) {
+      await Bun.sleep(25);
+    }
+
+    expect(requestedModels).toEqual(["deepseek-v4.1-flash-1017-ultrafast", "particle"]);
+    expect(sessionManager.getEntries().filter((e) => e.type === "compaction")).toHaveLength(1);
+    expect(session.model?.id).toBe("deepseek-v4.1-flash-1017-ultrafast");
+    expect(notices.some((n) => /compacted using particle/i.test(n.message))).toBe(true);
+  });
+});

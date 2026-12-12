@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { BIG_TURN_PERCENT, CANCEL, createBigTurnGuard, estimateTurnCredits, FRESH, isBigTurn, SEND } from "../src/big-turn";
+import { BIG_TURN_MIN_CREDITS, BIG_TURN_PERCENT, CANCEL, COMPACT, createBigTurnGuard, estimateTurnCredits, FRESH, isBigTurn, SEND } from "../src/big-turn";
 
 const models = [
   { id: "astra", name: "Astra", display_name: "GPT-6.2 Astra", tier: "premium" as const, access: "premium_only" as const, input_credits_per_mtok: 200_000, output_credits_per_mtok: 1_000_000 },
@@ -25,25 +25,41 @@ describe("big-turn math", () => {
     expect(estimateTurnCredits(1, { input: 1, output: 1 })).toBe(1);
     expect(Number.isInteger(estimateTurnCredits(12_345, { input: 777, output: 333 }))).toBe(true);
   });
-  test("threshold is 25% of the balance, strictly above; zero balance never asks", () => {
-    expect(BIG_TURN_PERCENT).toBe(25);
+  test("threshold is 10% of the balance (strictly above) or >= 2,500 credits; zero balance never asks", () => {
+    expect(BIG_TURN_PERCENT).toBe(10);
+    expect(BIG_TURN_MIN_CREDITS).toBe(2_500);
     const r = { input: 1_000_000, output: 0 }; // 1 credit per input token
-    expect(isBigTurn(7_500, r, 30_000)).toBe(false);
-    expect(isBigTurn(7_501, r, 30_000)).toBe(true);
+    // 10% of 10,000 = 1,000
+    expect(isBigTurn(1_000, r, 10_000)).toBe(false);
+    expect(isBigTurn(1_001, r, 10_000)).toBe(true);
+    // Absolute floor: 2,500 credits asks even on a 500,000-credit balance (0.5%)
+    expect(isBigTurn(2_499, r, 500_000)).toBe(false);
+    expect(isBigTurn(2_500, r, 500_000)).toBe(true);
+    // Zero balance never asks
     expect(isBigTurn(1_000_000, r, 0)).toBe(false);
-    // compared before rounding up: 300.061 credits is under 25% of 1,204 (301)
-    expect(isBigTurn(1, { input: 60_000, output: 300_001 }, 1_204)).toBe(false);
+    // compared before rounding up: 100.061 credits is under 10% of 1,001 (100.1)
+    expect(isBigTurn(1, { input: 60_000, output: 100_001 }, 1_001)).toBe(false);
   });
 });
 
 describe("big-turn guard", () => {
-  test("asks with credits and percent, and maps the three choices", async () => {
+  test("asks with credits and percent, and maps the choices (including compact when eligible)", async () => {
     const a = ask(SEND);
     expect(await mk().guard.check({ ...big, select: a.select })).toBe("send");
     expect(a.titles[0]).toBe("This message will use about 32,800 credits (109% of your premium balance). Send it?");
     expect(await mk().guard.check({ ...big, select: ask(FRESH).select })).toBe("fresh");
     expect(await mk().guard.check({ ...big, select: ask(CANCEL).select })).toBe("cancel");
     expect(await mk().guard.check({ ...big, select: ask(undefined).select })).toBe("cancel"); // Esc
+
+    // When canCompact is true and inputTokens >= 20k, COMPACT is offered first
+    const compactOpts: string[][] = [];
+    const choice = await mk().guard.check({
+      ...big,
+      canCompact: true,
+      select: async (_t, o) => (compactOpts.push(o), COMPACT),
+    });
+    expect(choice).toBe("compact");
+    expect(compactOpts[0]).toEqual([COMPACT, SEND, FRESH, CANCEL]);
   });
   test("a Cancel is asked again on the next send", async () => {
     const a = ask(CANCEL);
@@ -94,11 +110,11 @@ describe("model-switch warnings", () => {
   const check = (guard: ReturnType<typeof createBigTurnGuard>, model: typeof flash, sessionId: string, inputTokens: number, select: Parameters<typeof guard.check>[0]["select"], notify?: (m: string) => void) =>
     guard.check({ model, sessionId, inputTokens, select, notify });
 
-  test("the first message of a session never mentions a switch — below the share rule it sends silently", async () => {
+  test("the first message of a session never mentions a switch — it gets the share question at most", async () => {
     const a = ask(SEND);
-    const { guard } = mk(100_000); // 30k tokens ≈ 7,000 credits: under 25%, and no previous model to switch from
+    const { guard } = mk(100_000); // 30k tokens ≈ 7,000 credits: under 10% but over the 2,500-credit floor; no previous model
     expect(await check(guard, astra, "s1", 30_000, a.select)).toBe("send");
-    expect(a.titles).toEqual([]);
+    expect(a.titles).toEqual(["This message will use about 7,000 credits (7% of your premium balance). Send it?"]);
   });
 
   test("a premium switch over 20k tokens asks with the switch title even under 25%", async () => {
@@ -150,14 +166,14 @@ describe("model-switch warnings", () => {
     const notes: string[] = [];
     const notify = (m: string) => notes.push(m);
     const { guard } = mk(100_000);
-    await check(guard, astra, "s1", 10_000, a.select); // first model of the session
+    await check(guard, astra, "s1", 5_000, a.select); // first model of the session (2,000 credits: no question)
     expect(await check(guard, flash, "s1", 30_000, a.select, notify)).toBe("send");
     expect(notes).toEqual([
       "You switched to DeepSeek V4 Flash. This first message sends the whole conversation again (about 30,000 tokens), so it uses more of today's credits than usual. /new starts fresh.",
     ]);
     expect(a.titles).toEqual([]); // a notice, never a question
     // Once per (session, model): even a later switch back to it does not repeat.
-    await check(guard, astra, "s1", 10_000, a.select);
+    await check(guard, astra, "s1", 5_000, a.select);
     await check(guard, flash, "s1", 30_000, a.select, notify);
     expect(notes).toHaveLength(1);
   });

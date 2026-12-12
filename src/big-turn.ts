@@ -5,16 +5,21 @@
 import type { CatalogModel } from "./provider";
 
 /** A turn estimated above this share of the premium balance is asked about first. */
-export const BIG_TURN_PERCENT = 25;
+export const BIG_TURN_PERCENT = 10;
+/** Any single turn estimated at or above this many credits ($0.25 at 10k cr/$) also asks, even on a large balance. */
+export const BIG_TURN_MIN_CREDITS = 2_500;
+/** Minimum context size before offering "Compact with free model first". */
+export const COMPACT_OFFER_MIN_TOKENS = 20_000;
 /** Below this context size a model switch is never mentioned — the resend is small. */
 export const SWITCH_MIN_TOKENS = 20_000;
 /** Output is small next to a long context; counted as this many tokens. */
 const EXPECTED_OUTPUT_TOKENS = 1_000;
 
+export const COMPACT = "Compact with free model first";
 export const SEND = "Send it";
 export const FRESH = "Start fresh with /new";
 export const CANCEL = "Cancel";
-export type BigTurnChoice = "send" | "fresh" | "cancel";
+export type BigTurnChoice = "send" | "compact" | "fresh" | "cancel";
 
 const PER_M = 1_000_000;
 
@@ -28,9 +33,11 @@ export function estimateTurnCredits(inputTokens: number, rates: { input: number;
   return Math.ceil(turnMicroCredits(inputTokens, rates) / PER_M);
 }
 
-/** Over the threshold, compared exactly (before display rounding). A zero balance never asks: the server refuses with its own message. */
+/** Over the percentage threshold OR at/above the absolute credit floor. A zero balance never asks: the server refuses with its own message. */
 export function isBigTurn(inputTokens: number, rates: { input: number; output: number }, balance: number): boolean {
-  return balance > 0 && turnMicroCredits(inputTokens, rates) * 100 > balance * BIG_TURN_PERCENT * PER_M;
+  if (balance <= 0) return false;
+  const mc = turnMicroCredits(inputTokens, rates);
+  return mc * 100 > balance * BIG_TURN_PERCENT * PER_M || mc >= BIG_TURN_MIN_CREDITS * PER_M;
 }
 
 export interface BigTurnGuard {
@@ -41,6 +48,7 @@ export interface BigTurnGuard {
     model: { provider?: string; id?: string } | undefined;
     sessionId: string;
     inputTokens: number;
+    canCompact?: boolean;
     select: (title: string, options: string[]) => Promise<string | undefined>;
     /** Shown once per (session, model) when a free model resends a long conversation after a switch. */
     notify?: (message: string) => void;
@@ -64,7 +72,7 @@ export function createBigTurnGuard(opts: { providerName: string; models: () => C
     async startFresh() {
       await mode?.handleClearCommand?.();
     },
-    async check({ model, sessionId, inputTokens, select, notify }) {
+    async check({ model, sessionId, inputTokens, canCompact, select, notify }) {
       if (!model?.id || model.provider !== opts.providerName) return "send"; // a model on the user's own key is not billed in credits
       const modelId = model.id;
       const afterSwitch = lastSentModel.get(sessionId) !== undefined && lastSentModel.get(sessionId) !== modelId;
@@ -85,12 +93,14 @@ export function createBigTurnGuard(opts: { providerName: string; models: () => C
         // estimate stays under the share rule. The switch title wins when both fire — it explains the cause.
         const switchResend = afterSwitch && inputTokens >= SWITCH_MIN_TOKENS && balance > 0;
         if (!overShare && !switchResend) return send();
+        const offerCompact = canCompact === true && inputTokens >= COMPACT_OFFER_MIN_TOKENS;
         const answer = await select(
           switchResend
             ? `You switched to ${entry.display_name ?? entry.name}. This first message sends the whole conversation again: about ${estimate.toLocaleString("en-US")} credits. Send it?`
             : `This message will use about ${estimate.toLocaleString("en-US")} credits (${Math.round((estimate * 100) / balance)}% of your premium balance). Send it?`,
-          [SEND, FRESH, CANCEL],
+          offerCompact ? [COMPACT, SEND, FRESH, CANCEL] : [SEND, FRESH, CANCEL],
         );
+        if (answer === COMPACT) return "compact"; // the compact path re-runs check on the next send, with the smaller context
         if (answer !== SEND) return answer === FRESH ? "fresh" : "cancel"; // a Cancel asks again on the next send
         asked.set(key, estimate);
         return send();

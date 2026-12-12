@@ -217,7 +217,7 @@ function defenseModelsFor(opts: LaunchOptions): CatalogModel[] {
 /** The completely free models the server is serving right now (it labels them FREE_LABEL), in the server's order: the limit-pause offer switches to the first. */
 export function freeCatalogModels(opts: LaunchOptions): Array<{ provider: string; id: string }> {
   return (opts.models ?? [])
-    .filter((m) => m.name.includes(FREE_LABEL))
+    .filter((m) => m.access === "free_unlimited" || m.name.includes(FREE_LABEL))
     .map((m) => ({ provider: m.section === "defense" ? DEFENSE_PROVIDER_NAME : PROVIDER_NAME, id: m.id }));
 }
 
@@ -648,6 +648,7 @@ export function buildRuntimeOptions(
     byo: opts.byo,
     byoCommands: opts.byoCommands,
     bigTurn: opts.bigTurn,
+    freeModels: () => freeCatalogModels(opts),
     savedCredits: opts.savedCredits,
   });
   const guestLoginExtension: InlineExtension | undefined = opts.guest
@@ -787,9 +788,9 @@ export function buildRuntimeOptions(
     createCostExperimentExtension(opts.costArm),
     toolGuardExtension,
     commandsExtension,
-    // Only reacts to a compaction that failed at the token cap, by asking pi to compact once more
-    // through its own path (headers, abort handling, usage) with a brevity instruction.
-    createCompactFallbackExtension(),
+    // Reacts to a compaction that failed at the token cap (retries once with a brevity instruction)
+    // or on a model limit/credit refusal (temporarily compacts on a free model, then restores).
+    createCompactFallbackExtension({ freeModels: () => freeCatalogModels(opts) }),
     headerExtension,
     todoToolExtension,
     toolAliasesExtension,

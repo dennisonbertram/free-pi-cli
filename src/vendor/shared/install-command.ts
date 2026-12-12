@@ -12,6 +12,18 @@ export function referralShareUrl(code: string): string {
   return `${REFERRAL_LANDING_URL}?ref=${encodeURIComponent(code)}`;
 }
 
+/** Year-recap share landing. Invite attribution uses the same `?ref=` as other shares, plus `?src=year_recap`. */
+export const YEAR_RECAP_LANDING_URL = "https://www.freepi.ai/";
+export const YEAR_RECAP_SRC = "year_recap";
+
+export function yearRecapInviteUrl(code: string): string {
+  const ref = parseReferralCode(code);
+  const url = new URL(YEAR_RECAP_LANDING_URL);
+  if (ref) url.searchParams.set("ref", ref);
+  url.searchParams.set("src", YEAR_RECAP_SRC);
+  return url.toString();
+}
+
 /** "Invite a friend: you both get +5k credits/day for 30 days." */
 export function referralShareLine(creditsPerDay: number, days: number): string {
   const k = creditsPerDay / 1000;

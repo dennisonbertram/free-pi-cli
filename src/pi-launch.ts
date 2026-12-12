@@ -61,6 +61,7 @@ import { createFreePiCommandsExtension, createGuestLoginExtension, installImport
 import { getToolModePath } from "./paths";
 import { installModelPicker, orderPicker, setPickerEntries } from "./model-picker";
 import { createHeaderExtension, FREE_LABEL, freeModelBase } from "./header";
+import { createYearRecapExtension } from "./year-recap";
 import { resolveFreePiScope } from "./provider-lock";
 import { createBigTurnGuard, fetchPremiumBalance, type BigTurnGuard } from "./big-turn";
 import { createSavedCreditsGuard, fetchSavedCreditBalances, type SavedCreditsGuard } from "./saved-credits";
@@ -792,6 +793,12 @@ export function buildRuntimeOptions(
     // or on a model limit/credit refusal (temporarily compacts on a free model, then restores).
     createCompactFallbackExtension({ freeModels: () => freeCatalogModels(opts) }),
     headerExtension,
+    createYearRecapExtension({
+      baseUrl: opts.baseUrl,
+      getToken: () => auth.getJwt(),
+      sessionId,
+      guest: Boolean(opts.guest),
+    }),
     todoToolExtension,
     toolAliasesExtension,
     mcpExtension,

@@ -230,6 +230,38 @@ export const ExperimentExposureSchema = z.object({
   reason: z.enum(["auto_update_off", "npm_unhealthy", "loop_guard", "non_tty", "spawn_error"]).optional(),
 });
 export type ExperimentExposure = z.infer<typeof ExperimentExposureSchema>;
+
+/** GET /me/year-recap (CLI + desktop JSON). No dollars, credits, or cost fields. */
+export const YearRecapStatsSchema = z.object({
+  active_days: z.number().int(),
+  sessions: z.number().int(),
+  longest_streak: z.number().int(),
+  favorite_model: z.string().nullable(),
+  tokens: z.number().int(),
+});
+export const YearRecapCardSchema = z.object({
+  title: z.string(),
+  lines: z.array(z.string()),
+  share_text: z.string(),
+  share_url: z.string(),
+  dismiss_hint: z.string(),
+});
+export const YearRecapResponseSchema = z.object({
+  show: z.boolean(),
+  variant: ExperimentVariantSchema.optional(),
+  card: YearRecapCardSchema.optional(),
+  stats: YearRecapStatsSchema.optional(),
+});
+export type YearRecapResponse = z.infer<typeof YearRecapResponseSchema>;
+
+/** POST /me/year-recap/event */
+export const YearRecapEventRequestSchema = z.object({
+  event: z.enum(["shown", "dismissed", "quit", "launch"]),
+  session_id: z.string().min(1).max(128).optional(),
+});
+export type YearRecapEventRequest = z.infer<typeof YearRecapEventRequestSchema>;
+export const YearRecapEventResponseSchema = z.object({ ok: z.literal(true) });
+export type YearRecapEventResponse = z.infer<typeof YearRecapEventResponseSchema>;
 export type ReturnBonusTelemetry = z.infer<typeof ReturnBonusTelemetrySchema>;
 
 /** Signed-in refill / next-day card. Absent for guests (no bonus amounts). */
@@ -618,7 +650,7 @@ export type ReferralLeaderboardResponse = z.infer<typeof ReferralLeaderboardResp
 
 // Re-exported here (not from index.ts) so the public-CLI mirror's held-back
 // index.ts does not need a review. Same pattern as the sign-up tracking and referral fields.
-export { ASKED_SIGNUP_SRCS, parseSignupSrc, SIGNUP_SRC_MAX, SIGNUP_SRC_PATTERN } from "./signup-src";
+export { ASKED_SIGNUP_SRCS, parseSignupSrc, SIGNUP_SRC_MAX, SIGNUP_SRC_PATTERN, SIGNUP_SRC_YEAR_RECAP } from "./signup-src";
 export { parseReferralCode, REFERRAL_CODE_MAX, REFERRAL_CODE_PATTERN } from "./referral-code";
 
 // ---- GET /health, GET /health/deep ----

@@ -1229,6 +1229,7 @@ describe("files changed during a hive session", () => {
     expect(Date.now() - began).toBeLessThan(10_000);
   });
 
+  // Two hive start/end cycles plus git. Bun's 5s default is tight on Windows (CI timed out at 5069ms).
   test("each room measures from its own start", async () => {
     repo();
     const h = await setup();
@@ -1244,5 +1245,5 @@ describe("files changed during a hive session", () => {
     await done;
     await h.run("end");
     expect(summary(h)).toHaveLength(1);
-  });
+  }, 15_000);
 });

@@ -22,6 +22,9 @@ export function parseSignupSrc(raw: unknown): string | undefined {
   return SIGNUP_SRC_PATTERN.test(trimmed) ? trimmed : undefined;
 }
 
+/** Share-link attribution for the 2026 year-in-Freepi card (`?src=year_recap`). */
+export const SIGNUP_SRC_YEAR_RECAP = "year_recap";
+
 /** The CLI's "How did you find free-pi?" answers: the only values POST /me/signup-src accepts. */
 export const ASKED_SIGNUP_SRCS = ["asked-youtube", "asked-search", "asked-x", "asked-reddit", "asked-friend", "asked-other"] as const;
 

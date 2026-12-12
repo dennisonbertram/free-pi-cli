@@ -205,6 +205,18 @@ export function siteObjectKey(siteId: string, versionId: string, path: string): 
   return `sites/${siteId}/${versionId}/${path}`;
 }
 
+/**
+ * Gateway denylist: a file whose R2 object key has a row in the platform D1 table `blocked_files` (primary key = this value) is not served
+ * (HTTP 451), whatever the site entry says. Written by infra/sites-screen-hosted.ts to take a screened file offline without deleting or
+ * moving it. D1 is used, not KV, because KV caches misses at the edge for 60 s or more, so a new block would take effect late.
+ * The value is the SHA-256 of the object key, a fixed length for any path.
+ */
+export async function siteBlockedId(objectKey: string): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(objectKey)));
+  return [...d].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+export const BLOCKED_FILES_DDL = "CREATE TABLE IF NOT EXISTS blocked_files (id TEXT PRIMARY KEY, reason TEXT NOT NULL, created_at TEXT NOT NULL)";
+
 export type SiteStatus = "active" | "suspended";
 
 /**

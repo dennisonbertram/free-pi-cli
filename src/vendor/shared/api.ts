@@ -558,6 +558,16 @@ export const ClientVersionResponseSchema = z.object({
         unavailable: z.boolean().optional(),
         // Only OpenRouter-routed rows; lets the website look up public model stats.
         stats_id: z.string().optional(),
+        // Prompt cache on the model's normal route, in seconds (docs/prompt-cache-metadata.md). Absent = unknown; no `short` = lifetime unknown.
+        prompt_cache: z
+          .object({
+            supported: z.boolean(),
+            short: z.number().int().positive().optional(),
+            long: z.number().int().positive().optional(),
+            supports_long_retention: z.boolean().optional(),
+            refreshes_on_hit: z.boolean().nullable().optional(),
+          })
+          .optional(),
       }),
     )
     .optional(),

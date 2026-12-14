@@ -41,6 +41,18 @@ const ERROR_TEXT: Record<string, string> = {
   upstream_error: "The vision provider failed. You may retry once.",
   account_review: "This account is under review, so image understanding is disabled. Do not retry; tell the user and continue without it.",
   invalid_request: "The server rejected this image or question. Do not retry the same call; check the file is a valid PNG, JPEG or WebP under 5 MB.",
+  unauthorized: "The sign-in was not accepted. Do not retry; tell the user to run /login to sign in again, and continue without this tool.",
+  misconfigured: "The service is temporarily unavailable. You may retry once; otherwise continue without this tool.",
+  upgrade_required: "This version of free-pi-cli is no longer supported. Do not retry; tell the user to update the CLI, and continue without this tool.",
+  payload_too_large: "The request was too large for the server. Do not retry the same file; use a smaller image and continue without this tool.",
+  region_unavailable: "Freepi is not available in this region. Do not retry; continue without this tool.",
+  image_input_disabled: "Image reading is turned off on the server right now. Do not retry; continue without this tool.",
+  image_input_not_allowed: "Image reading usually needs a linked GitHub account and a Freepi account at least 7 days old, or any credit purchase. Do not retry; explain this to the user and continue without this tool.",
+  image_input_unreadable: "An image in the request could not be read for checking. Do not retry the same call; continue without this tool.",
+  image_rejected: "This image cannot be used. Do not retry; continue without it.",
+  image_unscreenable: "This image could not be checked, so it cannot be sent. Do not retry the same file; continue without this tool.",
+  image_screen_unavailable: "The image check is unavailable right now. You may retry once; otherwise continue without this tool.",
+  attribution_unavailable: "Image reads are unavailable right now. You may retry once; otherwise continue without this tool.",
 };
 
 function mediaType(b: Buffer): string | undefined {
@@ -136,10 +148,13 @@ export function createVisionToolExtension(opts: CreateVisionToolOptions): Inline
               signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
             });
             if (!res.ok) {
-              const j = (await res.json().catch(() => ({}))) as { code?: string; error?: { code?: string } };
-              const mapped = ERROR_TEXT[j.error?.code ?? j.code ?? ""];
-              // Unknown errors: status only. Raw server messages stay out of model context.
-              return fail(mapped ?? `The vision request failed (HTTP ${res.status}).`);
+              const j = (await res.json().catch(() => ({}))) as { code?: unknown; error?: { code?: unknown } };
+              const code = j.error?.code ?? j.code;
+              const mapped = typeof code === "string" ? ERROR_TEXT[code] : undefined;
+              // Unknown errors: the status, plus the server's code when it is a plain
+              // lowercase identifier. Raw server messages stay out of model context.
+              const tag = typeof code === "string" && /^[a-z][a-z0-9_]{0,39}$/.test(code) ? `, ${code}` : "";
+              return fail(mapped ?? `The vision request failed (HTTP ${res.status}${tag}).`);
             }
             const d = (await res.json()) as { text?: string; cost_usd?: string; model?: string; note?: string };
             if (typeof d.text !== "string" || d.text === "") return fail("The vision model returned no answer.");

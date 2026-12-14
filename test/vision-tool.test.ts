@@ -112,7 +112,13 @@ describe("look_at_image", () => {
     expect(s.calls.map((c) => JSON.parse(c.init.body as string).media_type)).toEqual(["image/jpeg", "image/webp"]);
   });
 
-  for (const code of ["daily_cap", "rolling_cap", "rate_limited", "not_configured", "upstream_error", "account_review", "invalid_request", "guest_login_required", "guest_unavailable"]) {
+  for (const code of [
+    "daily_cap", "rolling_cap", "rate_limited", "not_configured", "upstream_error", "account_review", "invalid_request",
+    "guest_login_required", "guest_unavailable", "unauthorized", "misconfigured", "upgrade_required", "payload_too_large",
+    "region_unavailable",
+    "image_input_disabled", "image_input_not_allowed", "image_input_unreadable", "image_rejected", "image_unscreenable",
+    "image_screen_unavailable", "attribution_unavailable",
+  ]) {
     test(`maps server error ${code} to guidance`, async () => {
       const { tool, cwd } = setup((async () => json(code === "rate_limited" ? 429 : 400, { error: { code, message: "secret sk-123" } })) as unknown as typeof fetch);
       writeFileSync(join(cwd, "a.png"), PNG);
@@ -131,8 +137,54 @@ describe("look_at_image", () => {
     expect(t).not.toContain("403");
   });
 
-  test("unknown error shows status only, not the raw message", async () => {
+  test("image_input_not_allowed says what unlocks it, with 'usually', and never mentions abuse", async () => {
+    const { tool, cwd } = setup((async () => json(403, { error: { code: "image_input_not_allowed", message: "m" } })) as unknown as typeof fetch);
+    writeFileSync(join(cwd, "a.png"), PNG);
+    const t = (await run(tool, { path: "a.png", question: "q" })).content[0]!.text.toLowerCase();
+    expect(t).toContain("usually");
+    expect(t).toContain("github");
+    expect(t).toContain("7 days");
+    expect(t).toContain("credit");
+    expect(t).toContain("do not retry");
+    expect(t).not.toMatch(/abuse|restrict|detect|suspend/);
+  });
+
+  test("image_rejected says only that the image cannot be used", async () => {
+    const { tool, cwd } = setup((async () => json(403, { error: { code: "image_rejected", message: "m" } })) as unknown as typeof fetch);
+    writeFileSync(join(cwd, "a.png"), PNG);
+    const t = (await run(tool, { path: "a.png", question: "q" })).content[0]!.text;
+    expect(t).toBe("This image cannot be used. Do not retry; continue without it.");
+  });
+
+  for (const code of ["image_screen_unavailable", "attribution_unavailable", "unavailable", "misconfigured"]) {
+    test(`503 ${code} allows one retry`, async () => {
+      const { tool, cwd } = setup((async () => json(503, { error: { code, message: "m" } })) as unknown as typeof fetch);
+      writeFileSync(join(cwd, "a.png"), PNG);
+      const t = (await run(tool, { path: "a.png", question: "q" })).content[0]!.text;
+      expect(t).toContain("retry once");
+      expect(t).not.toContain("HTTP");
+    });
+  }
+
+  test("unknown error echoes a well-formed code but not the raw message", async () => {
     const { tool, cwd } = setup((async () => json(500, { error: { code: "weird", message: "token=abc" } })) as unknown as typeof fetch);
+    writeFileSync(join(cwd, "a.png"), PNG);
+    const t = (await run(tool, { path: "a.png", question: "q" })).content[0]!.text;
+    expect(t).toBe("The vision request failed (HTTP 500, weird).");
+    expect(t).not.toContain("token=abc");
+  });
+
+  for (const code of ["bad code", "bad\ncode", "A" + "a".repeat(39), "a".repeat(41), "code!", "-code", "9code"]) {
+    test(`malformed code is not echoed: ${JSON.stringify(code).slice(0, 30)}`, async () => {
+      const { tool, cwd } = setup((async () => json(403, { error: { code, message: "m" } })) as unknown as typeof fetch);
+      writeFileSync(join(cwd, "a.png"), PNG);
+      const t = (await run(tool, { path: "a.png", question: "q" })).content[0]!.text;
+      expect(t).toBe("The vision request failed (HTTP 403).");
+    });
+  }
+
+  test("a non-string code is not echoed", async () => {
+    const { tool, cwd } = setup((async () => json(500, { error: { code: 12345, message: "m" } })) as unknown as typeof fetch);
     writeFileSync(join(cwd, "a.png"), PNG);
     const t = (await run(tool, { path: "a.png", question: "q" })).content[0]!.text;
     expect(t).toBe("The vision request failed (HTTP 500).");

@@ -32,7 +32,7 @@ export function detectShell(p: ShellProbe = {}): ShellKind {
 /** The one system-prompt line for this shell, or undefined when nothing needs saying. */
 export function shellPromptLine(kind: ShellKind): string | undefined {
   if (kind === "bash") {
-    return "Environment: Windows with a bash shell (usually Git Bash). The bash tool runs POSIX shell syntax with forward slashes; Git Bash writes drive paths as /c/Users/...";
+    return "Environment: Windows with a bash shell (usually Git Bash). The bash tool runs POSIX shell syntax with forward slashes; Git Bash writes drive paths as /c/Users/... Never write PowerShell or cmd syntax; to run a PowerShell command call powershell.exe -Command explicitly.";
   }
   if (kind === "powershell") {
     return "Environment: Windows without bash. The bash tool runs its command in PowerShell, so write PowerShell syntax (Get-ChildItem, $env:VAR, ;) and Windows paths like C:\\Users\\..., never POSIX shell syntax.";

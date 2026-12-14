@@ -31,6 +31,12 @@ describe("always-on agent rules", () => {
       "Ask before", // 5 irreversible
       "cold starts", // 6 cloud GPU tools
       "next step", // 7 suggestion
+      "Stay on the task the user asked for", // 8 stay on the task
+      "Read a file before changing it", // 9 look before editing
+      "inside the project", // 10 new files stay in the project
+      "re-read project files; never guess", // 11 missing context: re-read, never guess
+      "written, parses, runs, or tested", // 12 done-claim levels
+      "never say something works if", // 13 no unrun "it works"
     ]) {
       expect(AGENT_RULES).toContain(needle);
     }
@@ -39,8 +45,17 @@ describe("always-on agent rules", () => {
   });
 
   test("stays short: it is paid for as tokens on every request", () => {
-    expect(AGENT_RULES.length).toBeLessThan(1800);
-    expect(AGENT_RULES.split(/\s+/).length).toBeLessThan(300);
+    expect(AGENT_RULES.length).toBeLessThan(2050);
+    expect(AGENT_RULES.split(/\s+/).length).toBeLessThan(350);
+  });
+
+  test("keeps the opening rule unchanged", () => {
+    // Other code depends on this exact text, line breaks included.
+    expect(
+      AGENT_RULES.startsWith(
+        "## Working rules\n- When you say you will run, check, or change something, make that tool call in the same\n  turn. Never end a turn with only a plan or a script printed as text.",
+      ),
+    ).toBe(true);
   });
 
   test("does not hardcode a model name", () => {

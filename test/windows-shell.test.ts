@@ -16,12 +16,16 @@ describe("detectShell", () => {
   test("Windows with bash keeps bash and says Git Bash", () => {
     const k = detectShell({ platform: "win32", hasBash: yes, hasPowerShell: yes });
     expect(k).toBe("bash");
-    expect(shellPromptLine(k)).toMatch(/Windows.*Git Bash.*\/c\/Users/);
+    const line = shellPromptLine(k)!;
+    expect(line).toMatch(/Windows.*Git Bash.*\/c\/Users/);
+    expect(line).toContain("Never write PowerShell or cmd syntax");
+    expect(line).toContain("powershell.exe -Command");
   });
   test("Windows without bash uses PowerShell and says so", () => {
     const k = detectShell({ platform: "win32", hasBash: no, hasPowerShell: yes });
     expect(k).toBe("powershell");
     expect(shellPromptLine(k)).toMatch(/PowerShell/);
+    expect(shellPromptLine(k)).toContain("never POSIX shell syntax");
   });
   test("Windows with neither leaves pi's own error alone", () => {
     const k = detectShell({ platform: "win32", hasBash: no, hasPowerShell: no });

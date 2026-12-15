@@ -1109,6 +1109,8 @@ export const ToolAvatarVideoQuoteResponseSchema = z.object({
   price_usd: z.string(),
   price_credits: z.number().int(),
   paid_with: z.literal("purchased"),
+  /** The part of the price the starter pack pays; the rest is purchased credit. Absent when it pays nothing. */
+  free_credits: z.number().int().optional(),
   purchased_balance_usd: z.string(),
   purchased_balance_credits: z.number().int(),
   /** ISO time after which the submit refuses this quote (409 price_changed); quote again. */
@@ -1137,12 +1139,16 @@ export type ToolAvatarVideoShortfallResponse = z.infer<typeof ToolAvatarVideoSho
 /** POST /tools/avatar-video: answered with ToolVideoSubmitResponseSchema (202). */
 export const ToolAvatarVideoRequestSchema = z.object({
   client_job_id: z.string().uuid(),
+  /** The quoted script again: a renderer that reads the words gets them in its prompt. Must be the quote's own script. */
+  script: z.string().trim().min(1).max(400).optional(),
   /** The character in its setting, ideally 9:16: PNG, JPEG or WebP, 16 bytes to 1 MiB decoded. */
   image: toolVideoImage,
   /** Optional direction for gestures and expression (not the spoken words). */
   prompt: z.string().trim().max(500).optional(),
   confirmed_price_credits: z.number().int().min(1),
   confirmed_paid_with: z.literal("purchased"),
+  /** The quote's free_credits, as the user saw it. Without it the whole price is purchased credit. */
+  confirmed_free_credits: z.number().int().min(0).optional(),
 });
 export type ToolAvatarVideoRequest = z.infer<typeof ToolAvatarVideoRequestSchema>;
 

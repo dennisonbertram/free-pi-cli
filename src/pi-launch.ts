@@ -146,6 +146,8 @@ export interface LaunchOptions {
   bigTurn?: BigTurnGuard;
   /** Ask-before-spending-saved-credits gate (saved-credits.ts). */
   savedCredits?: SavedCreditsGuard;
+  /** True while the model list is the saved one (startup check failed); read on every check. */
+  listIsSaved?: () => boolean;
   /** FREEPI_BYO=1: register /connect and /disconnect. */
   byoCommands?: boolean;
   /** Where BYO keys live (launchPi picks it). Subagent sessions read keys from the same place. */
@@ -985,6 +987,7 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     providerName: PROVIDER_NAME,
     models: () => opts.models ?? [],
     getBalances: () => fetchSavedCreditBalances({ baseUrl: opts.baseUrl, getToken: () => auth.getJwt() }),
+    listIsSaved: opts.listIsSaved,
     readMode: () => (readSpendBonusCredits(configPath) ? "auto" : "ask"),
     setAuto: (auto) => writeSpendBonusCredits(configPath, auto),
   });

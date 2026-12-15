@@ -1138,6 +1138,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       session,
       model: versionCheck.model,
       models: versionCheck.models,
+      listIsSaved: checkVersion.fromSavedList,
       fusion: versionCheck.fusion,
       costArm: versionCheck.costArm,
       updateLatest,

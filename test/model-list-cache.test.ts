@@ -27,6 +27,18 @@ function setup(results: ClientVersionCheck[], origin = "https://api.test") {
 }
 
 describe("withModelListFallback", () => {
+  test("fromSavedList is true only while the saved list is served", async () => {
+    const s = setup([good(), bad, good()]);
+    await s.check("tok");
+    expect(s.check.fromSavedList()).toBe(false);
+    await s.check("tok");
+    expect(s.check.fromSavedList()).toBe(true);
+    await s.check("tok");
+    expect(s.check.fromSavedList()).toBe(false);
+    const none = setup([bad], "https://other.test");
+    await none.check("tok");
+    expect(none.check.fromSavedList()).toBe(false);
+  });
   test("failure with a saved list: full list plus stale notice, no retry", async () => {
     await setup([good()]).check("tok");
     const s = setup([bad]);

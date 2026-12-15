@@ -52,7 +52,8 @@ export function withModelListFallback(opts: {
   origin: string;
   addNote: (text: string) => void;
   dropNote: (text: string) => void;
-}): (jwt: string | null) => Promise<ClientVersionCheck> {
+}): ((jwt: string | null) => Promise<ClientVersionCheck>) & { fromSavedList: () => boolean } {
+  let usingSaved = false; // the latest check served the saved list
   let good: { key: string; list: SavedList } | undefined; // a good list from earlier in this run
   let shown: string | undefined;
   const setNote = (text: string | undefined) => {
@@ -61,7 +62,8 @@ export function withModelListFallback(opts: {
     shown = text;
     if (text) opts.addNote(text);
   };
-  return async (jwt) => {
+  const run = async (jwt: string | null): Promise<ClientVersionCheck> => {
+    usingSaved = false;
     const key = keyOf(opts.origin, jwt);
     let r = await opts.check(jwt).catch((): ClientVersionCheck => ({ action: "ok", failed: true }));
     const saved = good?.key === key ? good.list : load(opts.agentDir, key);
@@ -75,10 +77,12 @@ export function withModelListFallback(opts: {
       return r;
     }
     if (saved) {
+      usingSaved = true;
       setNote(STALE_LIST_NOTE);
       return { ...r, models: saved.models, ...(saved.fusion ? { fusion: saved.fusion } : {}) };
     }
     setNote(NO_LIST_NOTE);
     return r;
   };
+  return Object.assign(run, { fromSavedList: () => usingSaved });
 }

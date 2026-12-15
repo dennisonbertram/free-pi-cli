@@ -21,7 +21,7 @@ const MODELS: CatalogModel[] = [
 const PREMIUM_MODEL = { provider: "free-pi", id: "astra" };
 const FREE_MODEL = { provider: "free-pi", id: "flash" };
 
-const mk = (opts: { balances?: SavedCreditBalances | "fail"; mode?: "ask" | "auto"; writeOk?: boolean } = {}) => {
+const mk = (opts: { balances?: SavedCreditBalances | "fail"; mode?: "ask" | "auto"; writeOk?: boolean; saved?: boolean } = {}) => {
   let balanceCalls = 0;
   const autos: boolean[] = [];
   const guard = createSavedCreditsGuard({
@@ -32,6 +32,7 @@ const mk = (opts: { balances?: SavedCreditBalances | "fail"; mode?: "ask" | "aut
       if (opts.balances === "fail") return Promise.reject(new Error("/me down"));
       return Promise.resolve(opts.balances);
     },
+    listIsSaved: () => opts.saved === true,
     readMode: () => opts.mode ?? "ask",
     setAuto: (auto) => {
       autos.push(auto);
@@ -227,6 +228,46 @@ describe("saved-credits guard", () => {
     await m.guard.check({ model: PREMIUM_MODEL, select: a.select });
     expect(a.titles).toHaveLength(1);
     expect(m.balanceCalls()).toBe(2);
+  });
+});
+
+describe("saved model list", () => {
+  const ALLOWANCE_LEFT: SavedCreditBalances = { remaining_credits_today: 900, bonus_credits: 0, premium_credits: 500 };
+  const TITLE = "We couldn't confirm current prices. This message may use your paid credits (500 left). Use them?";
+  test("saved list + free model + premium credits asks, even with allowance left", async () => {
+    const m = mk({ balances: ALLOWANCE_LEFT, saved: true });
+    const a = ask(USE_THEM);
+    expect((await m.guard.check({ model: FREE_MODEL, select: a.select })).decision).toBe("send");
+    expect(a.titles).toEqual([TITLE]);
+    const b = ask(NOT_NOW);
+    expect((await mk({ balances: ALLOWANCE_LEFT, saved: true }).guard.check({ model: FREE_MODEL, select: b.select })).decision).toBe("cancel");
+    const c = ask(ALWAYS_USE_THEM);
+    const always = mk({ balances: ALLOWANCE_LEFT, saved: true });
+    expect(await always.guard.check({ model: FREE_MODEL, select: c.select })).toEqual({ decision: "send", savedAlways: true });
+    expect(always.autos).toEqual([true]);
+  });
+  test("a yes to the free-wall question does not cover the saved-list question (different credits)", async () => {
+    const o = { balances: { remaining_credits_today: 0, bonus_credits: 100, premium_credits: 500 } as SavedCreditBalances, saved: false };
+    const m = mk(o);
+    expect((await m.guard.check({ model: FREE_MODEL, select: ask(USE_THEM).select })).decision).toBe("send");
+    o.saved = true;
+    const again = ask(USE_THEM);
+    expect((await m.guard.check({ model: FREE_MODEL, select: again.select })).decision).toBe("send");
+    expect(again.titles).toEqual([TITLE]);
+  });
+  test("a fresh list does not ask while allowance is left", async () => {
+    const m = mk({ balances: ALLOWANCE_LEFT, saved: false });
+    expect((await m.guard.check({ model: FREE_MODEL, select: noDialog })).decision).toBe("send");
+  });
+  test("no premium credits, auto mode and free_unlimited do not ask", async () => {
+    const none = mk({ balances: { ...ALLOWANCE_LEFT, premium_credits: 0 }, saved: true });
+    expect((await none.guard.check({ model: FREE_MODEL, select: noDialog })).decision).toBe("send");
+    const auto = mk({ balances: ALLOWANCE_LEFT, saved: true, mode: "auto" });
+    expect((await auto.guard.check({ model: FREE_MODEL, select: noDialog })).decision).toBe("send");
+    const unlimited = mk({ balances: ALLOWANCE_LEFT, saved: true });
+    expect((await unlimited.guard.check({ model: { provider: "free-pi", id: "particle" }, select: noDialog })).decision).toBe("send");
+    const unreadable = mk({ balances: "fail", saved: true });
+    expect((await unreadable.guard.check({ model: FREE_MODEL, select: noDialog })).decision).toBe("send");
   });
 });
 

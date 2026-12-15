@@ -65,6 +65,8 @@ export function createSavedCreditsGuard(opts: {
   models: () => CatalogModel[];
   getBalances: () => Promise<SavedCreditBalances | undefined>;
   readMode: () => SpendMode;
+  /** True while the model list is the saved one: a `free` model may have turned premium, so prices are unconfirmed. */
+  listIsSaved?: () => boolean;
   setAuto: (auto: boolean) => boolean;
 }): SavedCreditsGuard {
   // "Use them" covers only the case it was asked about ("free" wall or "premium_only") until the process exits: a yes to
@@ -80,7 +82,15 @@ export function createSavedCreditsGuard(opts: {
       const entry = opts.models().find((m) => m.id === catalogId);
       const access = entry?.access;
       if (!entry || (access !== "free" && access !== "premium_only")) return send;
-      if (accepted.has(access)) return send;
+      let savedList = false;
+      try {
+        savedList = access === "free" && opts.listIsSaved?.() === true;
+      } catch {
+        // keep false
+      }
+      // The saved-list question is about premium credits, not the free wall's bonus credits: its own yes.
+      const askKey = savedList ? "saved_free" : access;
+      if (accepted.has(askKey)) return send;
       let mode: SpendMode = "ask"; // an unreadable config means ask
       try {
         mode = opts.readMode();
@@ -94,16 +104,17 @@ export function createSavedCreditsGuard(opts: {
       } catch {
         return send; // a balance read that fails never blocks a turn
       }
-      const atStake = balances ? savedCreditsAtStake(access, balances) : 0;
+      const atStake = !balances ? 0 : savedList ? savedCreditsAtStake("premium_only", balances) : savedCreditsAtStake(access, balances);
       if (atStake <= 0) return send;
       const left = atStake.toLocaleString("en-US");
-      const title =
-        access === "free"
+      const title = savedList
+        ? `We couldn't confirm current prices. This message may use your paid credits (${left} left). Use them?`
+        : access === "free"
           ? `Today's free credits are used up. This message will use the credits you bought or were given (${left} left). Use them?`
           : `${entry.display_name ?? entry.name} uses premium credits, not the daily free credits (${left} left). Use them?`;
       const answer = await select(title, SAVED_CREDITS_OPTIONS);
       if (answer === USE_THEM) {
-        accepted.add(access);
+        accepted.add(askKey);
         return { decision: "send" };
       }
       if (answer === ALWAYS_USE_THEM) {

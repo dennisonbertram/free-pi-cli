@@ -1,6 +1,6 @@
 {
   "note": "Written by scripts/sync-public-cli.ts in the free-pi monorepo. `files` is the sha256 of everything the last sync wrote; the next sync refuses to run if any of it changed here without being ported back into the monorepo. Do not edit by hand.",
-  "source_version": "0.6.35",
+  "source_version": "0.6.36",
   "files": {
     "src/agent-drive-tool.ts": "e4092334eb23558699f3b684ea20b2bbb2d8fe5e32dc6e064e3f00e46189bf30",
     "src/agent-rules.ts": "ff1bc287d517e773417822e2b6629de0014609feaa64eab40e995ddf89222ad5",
@@ -13,7 +13,7 @@
     "src/bug-report.ts": "0e0ad5ca6b5f3add0aaae27275158683bbc538caa0989780beaf8056f3dccac3",
     "src/buy-tool.ts": "d9249cef2a9f3170f7afa124f3c56262d3a72ce83bd0d74716390475330702fa",
     "src/byo.ts": "6ea71b380c224a9117f9845275a85bd8bdc2260097e120f22de81ea08e7de3f4",
-    "src/changelog.ts": "69cdb44ed3f5f374f5aa58aef339337f1e8c6d68f3b4eff740ccc7bfcf2f49d9",
+    "src/changelog.ts": "b2f7a883c3e5c95433f7e3e307ba775dff74ab649ec0bf1ebef165bf21448e10",
     "src/chat-cache.ts": "514c0ab69579255fd597d9b3eb103279886a33e6d184fb3a687303c6adeae521",
     "src/choice-columns.ts": "7d72f025534eaac4cbaa71dda8794b697a97b5b1865d1077e7ad8c796a33c7c8",
     "src/choice-tool.ts": "eb9a799c9a90295e40ec354e8c3b909c87753160e6a69222d04b4d76b0dbfc5e",
@@ -342,10 +342,10 @@
     "skills-gated/create-video/SKILL.md": "45793acad4bd999ecf3cc1dabd47404a21b7d9e46b9ee04ef6d74996108a7337",
     "test/fixtures/stub-mcp-server.mjs": "c82dc54cd56b50761d6163dc0c1f1212e2bda86787a42a9510063951d8c35d75",
     "README.md": "6fa51179ffe14c232961e70f324ec93bc5eca94c70615149d5f1c755ea5ac6ca",
-    "CHANGELOG.md": "ca897a9383dcd6a1816f60038c0254701ebfcac09f99324d81664e307ed0cf7c",
-    "package.json": "842c1a7376844eff4ca23f418d2e41069c69ae45e5c597160e5255aa9a5c2499",
+    "CHANGELOG.md": "0e9c437ca5c1026e11a5bce9d4863d19e7b696b7224ed2e6376ec07d5ec5ff9d",
+    "package.json": "6cad8ca5f3901aab7e734dcc0d200b40770b51dd1dd7876b496deb07c4c1bd19",
     "scripts/build.ts": "ccacc6c0f70d12d48cd4469842a9b7dea811f4cc776f6908b31be8a70198801b",
-    "npm-shrinkwrap.json": "3e573a5fd6bb5d87ede0c6a8c6aa1501b7801495ae2a3306c5017d78e4972b41",
+    "npm-shrinkwrap.json": "086d925b996558ec55df74fc0e798d8a2faaaa4c874f99f98f9484893e512077",
     "src/vendor/shared/index.ts": "04eebdf4588b708faa54e0ea73fc1119f2d59189b61886ac9736bf7c8856d155"
   }
 }

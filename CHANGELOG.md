@@ -5,6 +5,21 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.36] - 2026-12-15
+
+### Added
+- When you switch to a paid model in the middle of a conversation, Freepi warns that the whole conversation is sent to the new model again, uncached, and shows the rough size and how many credits the model uses.
+- When the free models are overloaded and you have paid credits, Freepi offers to continue your prompt on a paid model ("Use paid credits" or "Not now"). Nothing is charged unless you say yes.
+- Web searches and docs lookups show how many credits each one used. They use your daily allowance first, then credits, even on free models.
+- `/import opencode` and `--import opencode` continue an OpenCode session from this folder, next to Claude Code and Codex.
+- When a message is large and you hold credits, the "send / start fresh" question now also offers "Compact with free model first". Freepi switches to a free model, compacts the conversation, switches back, and puts your message back in the editor.
+
+### Changed
+- If the startup check cannot refresh the model list, Freepi keeps the last saved list (up to 24 hours old) and says so, instead of showing one model. A free model taken from a saved list asks before it spends credits you bought, because its price may have changed.
+- The question before a large message appears sooner: at 10% of your credits (it was 25%), or when the message would use 2,500 credits or more.
+- Image reading explains why a request was refused, for example that it needs a linked GitHub account or a purchase, instead of a bare error.
+- The agent stays on the task you asked for, reads a file before changing it, and says how far it got (written, parses, runs or tested) instead of claiming that something works. On Windows it writes bash, not PowerShell, unless it calls `powershell.exe` explicitly.
+
 ## [0.6.35] - 2026-12-10
 
 ### Added

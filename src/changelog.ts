@@ -11,6 +11,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.36",
+    highlights: [
+      "Switching to a paid model mid-conversation now warns that the whole conversation is sent again.",
+      "When the free models are overloaded, Freepi offers to continue on your paid credits. It never charges without a yes.",
+      "Web searches and docs lookups show what each one cost.",
+      "A large message can be compacted on a free model first, and /import opencode continues an OpenCode session.",
+    ],
+  },
+  {
     version: "0.6.35",
     highlights: [
       "Freepi now asks before a message spends credits you bought or were given. /spend-bonus-credits changes that.",

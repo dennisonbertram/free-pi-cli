@@ -17,6 +17,7 @@ import {
 } from "./bug-report";
 import { CHANGELOG_HIGHLIGHTS } from "./changelog";
 import { copyCode } from "./copy-code";
+import { pickerEntry } from "./model-picker";
 import { openBrowser } from "./browser";
 import { BUY_NOT_AVAILABLE_TEXT, buyPageText, resolveBuyPage } from "./buy-tool";
 import { basename } from "node:path";
@@ -872,6 +873,29 @@ export async function spendBonusCredits(guard: SavedCreditsGuard, args: string, 
   ctx.ui.notify(target === "auto" ? "Saved credits will be used without asking." : "You will be asked before a message uses your saved credits.", "info");
 }
 
+const roundTokens = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+
+/** Mid-conversation switch to a paid model: the whole conversation is re-sent to it, uncached. Free models get no notice here:
+ * big-turn.ts already prints a one-line notice on the first send after a switch, and free_unlimited costs the user nothing. */
+function switchContextNotice(
+  ev: { model?: { provider?: string; id?: string; name?: string }; previousModel?: { provider?: string; id?: string } },
+  ctx: { getContextUsage?: () => { tokens?: number | null } | undefined; ui: { notify(m: string, t?: "info" | "warning" | "error"): void } },
+): void {
+  const { model, previousModel } = ev;
+  if (!model?.id || (previousModel && previousModel.provider === model.provider && previousModel.id === model.id)) return;
+  const tokens = ctx.getContextUsage?.()?.tokens ?? 0;
+  if (tokens < 2000) return;
+  const entry = pickerEntry(model.provider ?? "", model.id);
+  const x = entry?.usage_x == null ? NaN : Number(entry.usage_x);
+  if (!entry || !(entry.access === "premium_only" || x > 1)) return;
+  const name = entry.display_name ?? model.name ?? model.id;
+  ctx.ui.notify(
+    `Switching models sends this whole conversation (about ${roundTokens(tokens)} tokens) to ${name} again with your next message. The new model can't reuse the previous model's cache, so it is charged in full.` +
+      `${Number.isFinite(x) ? ` ${name} uses ~${entry.usage_x}x the credits, and every message re-sends the whole conversation, so long sessions use credits quickly.` : ""} To start fresh, use /new.`,
+    "warning",
+  );
+}
+
 export function createFreePiCommandsExtension(opts: CreateCommandsOptions): InlineExtension {
   return {
     name: "free-pi-commands",
@@ -910,7 +934,9 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
       pi.on("model_select", (event, ctx) => {
         // A model on the user's key: the BYO controller rewrites pi's own "Model:" status line (byo.ts wrap), which a notice sent here
         // would be replaced by. No allowance notice either: the user's key does not use it.
-        if (byoModelNotice((event as { model?: { provider?: string; id?: string } }).model ?? {})) return;
+        const ev = event as { model?: { provider?: string; id?: string; name?: string }; previousModel?: { provider?: string; id?: string } };
+        if (byoModelNotice(ev.model ?? {})) return;
+        switchContextNotice(ev, ctx);
         notifyAllowance(ctx);
       });
       pi.registerCommand("buy-credits", {

@@ -25,6 +25,9 @@ export function setPickerEntries(rows: Array<PickerEntry & { provider: string }>
   for (const r of rows) registry.set(keyOf(r.provider, r.id), r);
 }
 
+/** The registered catalog row for a model, if the server sent one. */
+export const pickerEntry = (provider: string, id: string): PickerEntry | undefined => registry.get(keyOf(provider, id));
+
 /** True for the models that sit above the divider. */
 export const isTopGroup = (e: PickerEntry | undefined): boolean => e?.access === "free_unlimited" || e?.access === "free";
 

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
 import { resetAllowanceCache, updateAllowanceCache } from "../src/allowance-counter";
 import { CHANGELOG_HIGHLIGHTS } from "../src/changelog";
+import { setPickerEntries } from "../src/model-picker";
 import {
   buyCredits,
   closeOtherSession,
@@ -636,6 +637,45 @@ describe("model_select allowance notify", () => {
     expect(notes).toHaveLength(1);
     expect(notes[0]!.msg).toContain("credits left today");
     expect(notes[0]!.msg).not.toMatch(/handoff|trace|session logging|training data/i);
+  });
+});
+
+describe("model_select switch-context notice", () => {
+  const P = "free-pi";
+  function setup() {
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
+    const ext = createFreePiCommandsExtension({ baseUrl: "https://api.test", getToken: () => "t" });
+    (ext as unknown as { factory: (pi: unknown) => void }).factory({ on: (n: string, h: (e: unknown, c: unknown) => void) => handlers.set(n, h), registerCommand: () => {}, registerMcpServer: () => {}, getMcpServers: () => [] });
+    setPickerEntries([
+      { provider: P, id: "paid", display_name: "Paid One", access: "premium_only", usage_x: "24" },
+      { provider: P, id: "free", display_name: "Free One", access: "free" },
+    ]);
+    resetAllowanceCache();
+    const notes: Array<{ msg: string; type?: string }> = [];
+    const mk = (tokens?: number) => ({ getContextUsage: () => (tokens == null ? undefined : { tokens }), ui: { notify: (msg: string, type?: string) => notes.push({ msg, type }) } });
+    return { fire: (model: object, tokens: number | undefined, previousModel?: object) => handlers.get("model_select")!({ model, previousModel }, mk(tokens)), notes };
+  }
+  const paid = { provider: P, id: "paid" };
+  test("paid switch with context warns with tokens and multiplier", () => {
+    const { fire, notes } = setup();
+    fire(paid, 58_400, { provider: P, id: "free" });
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.type).toBe("warning");
+    expect(notes[0]!.msg).toContain("about 58k tokens");
+    expect(notes[0]!.msg).toContain("Paid One uses ~24x the credits");
+    expect(notes[0]!.msg).toContain("/new");
+  });
+  test("free switch is silent (big-turn.ts covers it on the first send)", () => {
+    const { fire, notes } = setup();
+    fire({ provider: P, id: "free" }, 10_000, paid);
+    expect(notes).toEqual([]);
+  });
+  test("low context, no context, or same model: silent", () => {
+    const { fire, notes } = setup();
+    fire(paid, 1500);
+    fire(paid, undefined);
+    fire(paid, 60_000, paid);
+    expect(notes).toEqual([]);
   });
 });
 

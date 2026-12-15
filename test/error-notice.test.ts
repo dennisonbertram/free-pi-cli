@@ -73,6 +73,11 @@ describe("free-pi-error-notice extension", () => {
     const msg = "The free model is overloaded right now. Please try again in a minute.";
     handlers["turn_end"]!({ type: "turn_end", message: { stopReason: "error", errorMessage: `502: {"error":{"message":"${msg}","code":"upstream_error"}}` } }, ctx);
     expect(notes).toEqual([{ m: msg, t: "error" }]);
+    // 2026-12-14 text, with the buy command and the free_overloaded marker: shown as sent, so released CLIs need no change.
+    const now = "The free model is overloaded right now. Try again in a minute, or get credits with /buy-credits to use the premium fallback.";
+    const h2 = harness([0]);
+    h2.handlers["turn_end"]!({ type: "turn_end", message: { stopReason: "error", errorMessage: `502: {"code":"upstream_error","message":"${now}","error":{"message":"${now}","code":"upstream_error"},"limit":"free_overloaded"}` } }, h2.ctx);
+    expect(h2.notes).toEqual([{ m: now, t: "error" }]);
   });
   test("a paid Ultrafast virtual model remains eligible for the normal free-model limit offer", async () => {
     const handlers: Record<string, (event: any, ctx: any) => unknown> = {};

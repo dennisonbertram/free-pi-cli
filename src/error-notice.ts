@@ -30,6 +30,12 @@ export interface CreateErrorNoticeOptions {
   extraNotice?: (env: ParsedEnvelope) => string | undefined;
   /** Free models from the catalog, best first. Setting it turns on the switch-and-resend offer. */
   freeModels?: () => Array<{ provider: string; id: string }>;
+  /** Premium-only models in picker order. With `premiumCredits` it turns on the paid-credit offer shown when the free models are overloaded. */
+  paidModels?: () => Array<{ provider: string; id: string; name: string }>;
+  /** Premium credits the user holds; undefined = unreadable. */
+  premiumCredits?: () => Promise<number | undefined>;
+  /** Called after the user says yes, so the saved-credits guard does not ask the same question again. */
+  onPaidAccepted?: () => void;
   /** True only when stdin and stdout are both a terminal. The offer needs it: launchPi always builds the interactive mode, so a pipe would otherwise block on the selector. */
   terminal?: boolean;
   /**
@@ -60,6 +66,10 @@ export const CONTENT_FILTER_NOTICE = "The model's reply was blocked by a content
 export const FREE_OFFER_TITLE = "Switch to the free model and resend this prompt?";
 export const FREE_OFFER_ACCEPT = "Switch and resend";
 export const FREE_OFFER_DECLINE = "Stay on this model";
+export const PAID_OFFER_ACCEPT = "Use paid credits";
+export const PAID_OFFER_DECLINE = "Not now";
+export const paidOfferTitle = (name: string, credits: number) => `The free models are busy. Use your paid credits on ${name} to continue? (${credits.toLocaleString("en-US")} credits left)`;
+export const paidOfferSwitched = (name: string) => `Switched to ${name} (paid credits). Sending your prompt again.`;
 export const FREE_OFFER_SWITCHED = "Switched to the free model. Sending your prompt again.";
 
 /** pi retries a 429 up to 3 times within seconds; one notice per code per window is enough. */
@@ -315,6 +325,27 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
     acceptedEntryId = entryId;
   }
 
+  /** Mirror of offerFreeModel: the free models are overloaded and the user holds premium credit, so ask before moving to a paid model. Nothing is billed without a yes. */
+  async function offerPaidModel(pi: ExtensionAPI, env: ParsedEnvelope, entryId: string | undefined, ctx: ExtensionContext): Promise<void> {
+    const atCapacity = env.code === "model_at_capacity" || (env.code === "upstream_error" && env.limit === "free_overloaded");
+    if (!atCapacity || !opts.freeModels || !opts.paidModels || !opts.premiumCredits || opts.terminal !== true || ctx.mode !== "tui" || !ctx.hasUI || isFusion(ctx.model)) return;
+    if (!opts.freeModels().some((m) => m.provider === ctx.model?.provider && m.id === ctx.model?.id)) return;
+    const prompt = lastUserEntryId(ctx);
+    if (offered.has(prompt)) return;
+    const credits = await opts.premiumCredits().catch(() => undefined);
+    if (typeof credits !== "number" || credits <= 0) return;
+    const target = opts.paidModels().find((m) => ctx.modelRegistry.find(m.provider, m.id));
+    if (!target) return;
+    offered.add(prompt);
+    const choice = await ctx.ui.select(paidOfferTitle(target.name, credits), [PAID_OFFER_ACCEPT, PAID_OFFER_DECLINE]).catch(() => undefined);
+    if (choice !== PAID_OFFER_ACCEPT) return;
+    const model = ctx.modelRegistry.find(target.provider, target.id);
+    if (!model || !(await pi.setModel(model))) return;
+    opts.onPaidAccepted?.();
+    ctx.ui.notify(paidOfferSwitched(target.name), "info");
+    acceptedEntryId = entryId;
+  }
+
   return {
     name: "free-pi-error-notice",
     factory(pi: ExtensionAPI) {
@@ -383,6 +414,7 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
           if (text) ctx.ui.notify(text, LIMIT_CODES.has(env.code) ? "info" : env.status >= 500 ? "error" : "warning");
         }
         await offerFreeModel(pi, env, event.messageEntryId, ctx);
+        await offerPaidModel(pi, env, event.messageEntryId, ctx);
       });
       if (!opts.freeModels) return;
       // pi does not retry a 409/403 refusal (and stops retrying a 429 after three tries), so the run ends on the error.

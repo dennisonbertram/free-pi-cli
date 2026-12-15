@@ -1049,6 +1049,7 @@ function spendGuard(opts: { mode?: SpendMode; writeOk?: boolean; check?: SavedCr
       state.checks++;
       return (opts.check ?? (() => Promise.resolve({ decision: "send" as const })))(args);
     },
+    accept: () => {},
     reset: () => {
       state.resets++;
     },

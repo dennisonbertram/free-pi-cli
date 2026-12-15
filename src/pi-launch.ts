@@ -596,6 +596,13 @@ export function buildRuntimeOptions(
   const errorNoticeExtension: InlineExtension = createErrorNoticeExtension({
     freeModels: () => freeCatalogModels(opts),
     terminal: tty.stdin && tty.stdout,
+    paidModels: () =>
+      (opts.models ?? [])
+        // Never auto-pick an uncensored "defense" model; the first main-section premium row is the target.
+        .filter((m) => m.access === "premium_only" && m.section !== "defense")
+        .map((m) => ({ provider: PROVIDER_NAME, id: m.id, name: m.display_name ?? m.name })),
+    premiumCredits: async () => (await fetchSavedCreditBalances({ baseUrl: opts.baseUrl, getToken: () => auth.getJwt() }))?.premium_credits,
+    onPaidAccepted: () => opts.savedCredits?.accept("premium_only"),
     onUpgradeRequired: opts.updateResume
       ? (ctx, env) =>
           handleMidSessionUpgradeRequired({

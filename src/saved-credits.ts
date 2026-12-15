@@ -52,6 +52,8 @@ export interface SavedCreditsGuard {
     model: { provider?: string; id?: string } | undefined;
     select: (title: string, options: string[]) => Promise<string | undefined>;
   }): Promise<SavedCreditsCheck>;
+  /** Counts a yes given elsewhere (the busy-free-models offer) as this process's "Use them" for `access`. */
+  accept(access: "free" | "premium_only"): void;
   /** Clears this process's "Use them" answer; /spend-bonus-credits ask calls it. */
   reset(): void;
   /** The persisted mode, read each call so a config change takes effect at once. Unreadable = ask. */
@@ -131,6 +133,7 @@ export function createSavedCreditsGuard(opts: {
       // "Not now", Esc, or a dismissed dialog: do not send; the next submit asks again.
       return { decision: "cancel" };
     },
+    accept: (access) => void accepted.add(access),
     reset() {
       accepted.clear();
     },

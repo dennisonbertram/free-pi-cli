@@ -53,22 +53,22 @@ describe("checkClientVersion", () => {
       const fetchImpl = fakeFetch(() => {
         throw new DOMException("The operation timed out.", "TimeoutError");
       });
-      expect(await checkClientVersion("https://api.test", "0.0.1", fetchImpl)).toEqual({ action: "ok" });
+      expect(await checkClientVersion("https://api.test", "0.0.1", fetchImpl)).toEqual({ action: "ok", failed: true });
     });
 
     test("non-200 response", async () => {
       const fetchImpl = fakeFetch(() => new Response("boom", { status: 500 }));
-      expect(await checkClientVersion("https://api.test", "0.0.1", fetchImpl)).toEqual({ action: "ok" });
+      expect(await checkClientVersion("https://api.test", "0.0.1", fetchImpl)).toEqual({ action: "ok", failed: true });
     });
 
     test("malformed (non-JSON) body", async () => {
       const fetchImpl = fakeFetch(() => new Response("not json", { status: 200 }));
-      expect(await checkClientVersion("https://api.test", "0.0.1", fetchImpl)).toEqual({ action: "ok" });
+      expect(await checkClientVersion("https://api.test", "0.0.1", fetchImpl)).toEqual({ action: "ok", failed: true });
     });
 
     test("well-formed JSON missing the expected shape", async () => {
       const fetchImpl = fakeFetch(() => Response.json({ nope: true }));
-      expect(await checkClientVersion("https://api.test", "0.0.1", fetchImpl)).toEqual({ action: "ok" });
+      expect(await checkClientVersion("https://api.test", "0.0.1", fetchImpl)).toEqual({ action: "ok", failed: true });
     });
 
     test("non-semver min/latest values", async () => {
@@ -122,5 +122,20 @@ describe("checkClientVersion", () => {
       experiments: { resume_on_launch: { variant: "treatment", recent_hours: 36 } },
     });
     expect(auth).toBe("Bearer jwt-1");
+  });
+});
+
+describe("checkClientVersion failures", () => {
+  test("network error, non-200 and malformed body are flagged failed, never thrown", async () => {
+    const boom = (async () => { throw new Error("down"); }) as unknown as typeof fetch;
+    expect(await checkClientVersion("https://api.test", "0.1.0", boom)).toEqual({ action: "ok", failed: true });
+    expect(await checkClientVersion("https://api.test", "0.1.0", fakeFetch(() => new Response("x", { status: 503 })))).toEqual({ action: "ok", failed: true });
+    expect(await checkClientVersion("https://api.test", "0.1.0", fakeFetch(() => Response.json({ nope: 1 })))).toEqual({ action: "ok", failed: true });
+  });
+
+  test("a hung server times out (short injected timeout)", async () => {
+    const hang = ((_u: unknown, init: RequestInit) =>
+      new Promise((_r, rej) => init.signal!.addEventListener("abort", () => rej(new Error("aborted"))))) as unknown as typeof fetch;
+    expect(await checkClientVersion("https://api.test", "0.1.0", hang, null, 20)).toEqual({ action: "ok", failed: true });
   });
 });

@@ -1,7 +1,6 @@
 // Startup version check. Offline-safe by construction (R4) — every
 // failure mode (throw, non-200, malformed JSON, non-semver, timeout) falls
-// through to the single `return { action: "ok" }` at the bottom, never to a
-// block. Uses the one shared `compareVersions` (@freepi/shared) — no second
+// through to an `{ action: "ok", failed: true }` result, never to a block. Uses the one shared `compareVersions` (@freepi/shared) — no second
 // copy of the semver logic here.
 import { ClientVersionResponseSchema, compareVersions } from "@freepi/shared";
 import { COST_EXP_HEADER, type CostArm } from "./cost-experiment";
@@ -24,6 +23,8 @@ export interface ClientVersionCheck {
   experiments?: Record<string, { variant: "control" | "treatment"; recent_hours?: number }>;
   /** Cost A/B arm for this user (absent on old servers, signed out, or experiment off). */
   costArm?: CostArm;
+  /** True when the check itself failed (timeout, network error, non-200, bad body); the result is a plain "ok" then. */
+  failed?: true;
 }
 
 export async function checkClientVersion(
@@ -31,17 +32,18 @@ export async function checkClientVersion(
   cliVersion: string,
   fetchImpl: typeof fetch = fetch,
   jwt?: string | null,
+  timeoutMs = 3_000,
 ): Promise<ClientVersionCheck> {
   try {
     const res = await fetchImpl(new URL("/client-version", baseUrl), {
-      signal: AbortSignal.timeout(3_000),
+      signal: AbortSignal.timeout(timeoutMs),
       headers: jwt ? { authorization: `Bearer ${jwt}`, [COST_EXP_HEADER]: "1" } : undefined,
       // Carries the stored JWT when one exists — never forward it across a redirect.
       redirect: "error",
     });
-    if (!res.ok) return { action: "ok" };
+    if (!res.ok) return { action: "ok", failed: true };
     const parsed = ClientVersionResponseSchema.safeParse(await res.json());
-    if (!parsed.success) return { action: "ok" };
+    if (!parsed.success) return { action: "ok", failed: true };
     const { min, latest, model, models, notice, fusion, experiments, cost_experiment } = parsed.data;
     // Only attach model/models/notice when present, so a plain {min,latest}
     // response still returns exactly {action,...} (keeps the shape minimal).
@@ -64,7 +66,7 @@ export async function checkClientVersion(
     if (compareVersions(cliVersion, latest) === -1) return { action: "notice", latest, ...extra };
     return { action: "ok", ...extra };
   } catch {
-    return { action: "ok" };
+    return { action: "ok", failed: true };
   }
 }
 

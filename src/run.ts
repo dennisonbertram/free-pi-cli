@@ -56,6 +56,7 @@ import {
 } from "./update-resume-on-426";
 import type { SelfUpdateOutcome } from "./self-update";
 import type { ClientVersionCheck } from "./update-check";
+import { withModelListFallback } from "./model-list-cache";
 import { blockUpdateMessage, type InstallMethod } from "./update-message";
 import { CLI_VERSION } from "./version";
 import { maybeWhatsNew } from "./whats-new";
@@ -534,12 +535,29 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   let jwt = stored?.token ?? null;
   const hadJwt = Boolean(jwt);
 
+  // Startup results (guest trial line and bonus code, --redeem outcome, notices, hints) are queued and shown
+  // inside the TUI under the header, because the TUI clears the screen. Before an early exit they print as before.
+  const startupNotes: string[] = [];
+  const note = (text: string) => void startupNotes.push(text);
+  const flushNotes = () => {
+    for (const n of startupNotes.splice(0)) deps.log(n);
+  };
   // Version check FIRST, before consent, intro, or sign-in: a user on a
   // too-old version must update (or be told to) before being asked anything.
   // It is an anonymous GET /client-version (the stored JWT is attached only if
   // one exists). Only a required update acts here; a mere "notice" is handled
   // after sign-in as before.
-  let versionCheck = await deps.checkClientVersion(deps.baseUrl, CLI_VERSION, jwt);
+  const checkVersion = withModelListFallback({
+    check: (j) => deps.checkClientVersion(deps.baseUrl, CLI_VERSION, j),
+    agentDir: deps.agentDir,
+    origin: startupOrigin ?? deps.baseUrl,
+    addNote: note,
+    dropNote: (t) => {
+      const i = startupNotes.indexOf(t);
+      if (i >= 0) startupNotes.splice(i, 1);
+    },
+  });
+  let versionCheck = await checkVersion(jwt);
   /** Set when a newer version exists and self-update fell back to notifying. */
   let updateLatest: string | undefined;
   let versionHandled = false;
@@ -568,13 +586,6 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   let startedGuestThisRun = false;
   let signedInAfterExpiry = false;
   let guestHandoffVariant: "control" | "treatment" | undefined;
-  // Startup results (guest trial line and bonus code, --redeem outcome, notices, hints) are queued and shown
-  // inside the TUI under the header, because the TUI clears the screen. Before an early exit they print as before.
-  const startupNotes: string[] = [];
-  const note = (text: string) => void startupNotes.push(text);
-  const flushNotes = () => {
-    for (const n of startupNotes.splice(0)) deps.log(n);
-  };
   /** Set only on a first-run guest start when retain.first_task is on and this user is in treatment. */
   let showFirstTask = false;
   /** True once the user has accepted CONSENT_VERSION (the one that discloses the Gravity pixel). */
@@ -777,7 +788,8 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
 
   // First run: the early check had no account, so ask again now that there is a
   // JWT (experiment assignment and the model list are per user).
-  if (!hadJwt || signedInAfterExpiry) versionCheck = await deps.checkClientVersion(deps.baseUrl, CLI_VERSION, jwt);
+  // Same after any token replacement, so a list saved for the old account is never shown to the new one.
+  if (!hadJwt || signedInAfterExpiry || jwt !== stored?.token) versionCheck = await checkVersion(jwt);
   if (!versionHandled && versionCheck.action !== "ok") {
     const handled = await handleVersionAction(deps, versionCheck);
     if (handled.code !== undefined) return handled.code;
@@ -844,7 +856,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
         me = await fetchMe(deps.baseUrl, jwt).catch(() => null);
         meAt = Date.now();
         // The model list and experiments are per account; a guest's list can be shorter.
-        versionCheck = await deps.checkClientVersion(deps.baseUrl, CLI_VERSION, jwt).catch(() => versionCheck);
+        versionCheck = await checkVersion(jwt).catch(() => versionCheck);
         // The refreshed result can differ from the one the update gate already acted on (e.g. a required update).
         if (versionCheck.action !== "ok") {
           const handled = await handleVersionAction(deps, versionCheck);

@@ -73,6 +73,16 @@ const rctx = (over: object = {}) => ({ args: { command: "ls" }, isPartial: false
 const render = (c: { render(w: number): string[] }) => c.render(80);
 
 describe("renderer by mode", () => {
+  test("a charged web call is never folded away; a free one can be (#2042)", () => {
+    const s = setup();
+    const draw = (tool: string, id: string, cost_usd: string) =>
+      s.resolver(tool, () => undefined).renderResult({ content: [{ type: "text", text: "x" }], details: { ok: true, cost_usd } }, { isPartial: false, expanded: false }, theme, rctx({ toolCallId: id, args: {}, invalidate() {} }));
+    draw("web_search", "search", "0.01155");
+    draw("docs_lookup", "docs", "0.0033");
+    draw("web_search", "free", "0");
+    expect(["search", "docs", "free"].map(s.view.isPinned)).toEqual([true, true, false]);
+  });
+
   test("compact is the default; the call row is empty once the result row carries the line", () => {
     const s = setup();
     expect(s.view.getMode()).toBe("compact");

@@ -6,6 +6,7 @@
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { MICROS_PER_CREDIT, usdToMicros } from "@freepi/shared";
 import { friendlyStatus, friendlyThrown } from "./friendly-error";
 
 export const WEB_SEARCH_TOOL_NAME = "web_search";
@@ -87,6 +88,38 @@ const unmark = (v: string) => v.replace(/\[sponsored\]/gi, "[sponsored-text]").r
 
 const done = (o: Out) => ({ content: [{ type: "text" as const, text: o.text }], details: o.details });
 
+interface RenderedResult {
+  content?: Array<{ type: string; text?: string }>;
+}
+
+/** A plain decimal string only — BigInt inside usdToMicros would otherwise accept "0x10" or "1e3". */
+const COST_USD_RE = /^\d+(\.\d+)?$/;
+
+/** cost_usd (the decimal string the server charged) -> whole credits, rounded up; undefined when there is nothing to show. Integer micros only, never a float. */
+export function costUsdToCredits(costUsd: unknown): number | undefined {
+  if (typeof costUsd !== "string" || !COST_USD_RE.test(costUsd.trim())) return undefined;
+  const micros = usdToMicros(costUsd.trim());
+  if (micros <= 0n) return undefined;
+  return Number((micros + MICROS_PER_CREDIT - 1n) / MICROS_PER_CREDIT);
+}
+
+/** The dim "Used N credits…" line under a web_search/docs_lookup result, or null when the call failed or cost_usd is missing, malformed or zero. Render-only — never in the model's content. */
+export function toolCostLine(details: unknown, noun: "Searches" | "Docs lookups"): string | null {
+  const d = details as { ok?: unknown; cost_usd?: unknown } | undefined;
+  if (d?.ok !== true) return null;
+  const credits = costUsdToCredits(d.cost_usd);
+  if (credits === undefined) return null;
+  return `Used ${credits.toLocaleString("en-US")} ${credits === 1 ? "credit" : "credits"}. ${noun} use your daily allowance first, then credits, even on free models.`;
+}
+
+/** The result's text capped at 12 lines unless expanded — the same tail pi shows for a tool without a renderer. */
+function outputLines(res: RenderedResult, options: { expanded?: boolean }, theme: { fg(color: string, text: string): string }): string[] {
+  const all = (res.content?.find((c) => c.type === "text")?.text ?? "").split("\n");
+  const cap = options.expanded ? all.length : 12;
+  const more = all.length - cap;
+  return [...all.slice(0, cap).map((l) => theme.fg("toolOutput", l)), ...(more > 0 ? [theme.fg("muted", `... (${more} more lines, ctrl+o to expand)`)] : [])];
+}
+
 export function createWebToolsExtension(opts: CreateWebToolsOptions): InlineExtension {
   return {
     name: "free-pi-web-tools",
@@ -103,19 +136,14 @@ export function createWebToolsExtension(opts: CreateWebToolsOptions): InlineExte
           num_results: Type.Optional(Type.Integer({ minimum: 1, maximum: 10, description: "1-10, default 5; use 3 for a quick fact, 8-10 for a survey" })),
         }),
         renderResult(res, options, theme) {
-          const raw = res.content.find((c) => c.type === "text")?.text ?? "";
-          const all = raw.split("\n");
-          const cap = options.expanded ? all.length : 12;
-          const more = all.length - cap;
-          const lines = [
-            ...all.slice(0, cap).map((l) => theme.fg("toolOutput", l)),
-            ...(more > 0 ? [theme.fg("muted", `... (${more} more lines, ctrl+o to expand)`)] : []),
-          ];
+          const lines = outputLines(res, options, theme);
           const sp = (res.details as { sponsored?: { title?: string; url?: string } } | undefined)?.sponsored;
           if (sp && isSafeSponsoredUrl(sp.url)) {
             const title = safeSponsoredTitle(sp.title) || "Sponsored";
             lines.push(theme.fg("dim", `Sponsored · ${title} — `) + theme.fg("accent", osc8Link(sp.url, sp.url)));
           }
+          const cost = toolCostLine(res.details, "Searches");
+          if (cost) lines.push(theme.fg("dim", cost));
           return new Text(lines.join("\n"), 0, 0);
         },
         async execute(_id, params, signal) {
@@ -148,6 +176,12 @@ export function createWebToolsExtension(opts: CreateWebToolsOptions): InlineExte
           query: Type.String({ minLength: 1, maxLength: 500, description: 'One specific question, e.g. "configure middleware matcher for API routes"'  }),
           library_id: Type.Optional(Type.String({ description: 'The library_id printed by an earlier docs_lookup, e.g. /vercel/next.js; skips the name search' })),
         }),
+        renderResult(res, options, theme) {
+          const lines = outputLines(res, options, theme);
+          const cost = toolCostLine(res.details, "Docs lookups");
+          if (cost) lines.push(theme.fg("dim", cost));
+          return new Text(lines.join("\n"), 0, 0);
+        },
         async execute(_id, params, signal) {
           const r = await post(opts, "/tools/docs", params, params.library, signal);
           if (!r.ok) return done({ text: r.text, details: { ok: false } });

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { webSearchAdHeaders } from "../src/provider";
-import { createWebToolsExtension, DOCS_LOOKUP_GUIDELINES, WEB_SEARCH_GUIDELINES, DOCS_LOOKUP_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from "../src/web-tools";
+import { costUsdToCredits, createWebToolsExtension, DOCS_LOOKUP_GUIDELINES, WEB_SEARCH_GUIDELINES, DOCS_LOOKUP_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from "../src/web-tools";
+import { toolLines } from "../src/tool-view";
 
 type Tool = {
   promptGuidelines?: string[];
@@ -237,6 +238,85 @@ describe("model-facing text", () => {
   test("unknown code keeps the generic fallback with the server message", async () => {
     const tools = setup((async () => json(403, { code: "account_review", message: "under review" })) as unknown as typeof fetch);
     expect((await run(tools[WEB_SEARCH_TOOL_NAME]!, { query: "q" })).content[0]!.text).toBe("under review");
+  });
+});
+
+describe("cost line", () => {
+  const renderRes = (tool: Tool, res: { content: Array<{ type: string; text: string }>; details: unknown }, expanded = false) =>
+    (tool as any).renderResult(res, { expanded }, { fg: (_c: string, s: string) => s }).render(120).join("\n");
+
+  test("cost_usd decimal string -> whole credits, rounded up, integer math only", () => {
+    // 10,000 credits per $1 (100 micros each): $0.01155 = 11,550 micros -> 116 credits.
+    expect(costUsdToCredits("0.01155")).toBe(116);
+    expect(costUsdToCredits("0.0001")).toBe(1);
+    expect(costUsdToCredits("0.001")).toBe(10);
+    expect(costUsdToCredits("1")).toBe(10_000);
+    for (const bad of [undefined, null, "", " ", "0", "0.000000", "-0.01", "abc", "0x10", "1e3", "5.", 0.5, NaN]) {
+      expect(costUsdToCredits(bad)).toBeUndefined();
+    }
+  });
+
+  test("web_search shows the cost line with the rounded-up credit count, never in the content", async () => {
+    const tools = setup((async () => json(200, { results: [{ title: "T", url: "https://a.test", published_date: null, text: "x" }], cost_usd: "0.01155" })) as unknown as typeof fetch);
+    const res = await run(tools[WEB_SEARCH_TOOL_NAME]!, { query: "q" });
+    expect(res.content[0]!.text).not.toContain("Used 116 credits");
+    expect(res.content[0]!.text).not.toContain("use your daily allowance first");
+    expect(renderRes(tools[WEB_SEARCH_TOOL_NAME]!, res)).toContain("Used 116 credits. Searches use your daily allowance first, then credits, even on free models.");
+  });
+
+  test("docs_lookup shows the cost line with its own wording, never in the content", async () => {
+    const tools = setup((async () => json(200, { library_id: "/x/y", title: "Y", docs: "DOC TEXT", cost_usd: "0.001" })) as unknown as typeof fetch);
+    const res = await run(tools[DOCS_LOOKUP_TOOL_NAME]!, { library: "y", query: "q" });
+    expect(res.content[0]!.text).not.toContain("use your daily allowance first");
+    expect(renderRes(tools[DOCS_LOOKUP_TOOL_NAME]!, res)).toContain("Used 10 credits. Docs lookups use your daily allowance first, then credits, even on free models.");
+  });
+
+  test("no cost line for zero, missing, malformed or negative cost_usd", async () => {
+    for (const cost_usd of ["0", "0.00", "abc", "0x10", "-0.01"]) {
+      const tools = setup((async () => json(200, { results: [{ title: "T", url: "https://a.test", published_date: null, text: "x" }], cost_usd })) as unknown as typeof fetch);
+      const res = await run(tools[WEB_SEARCH_TOOL_NAME]!, { query: "q" });
+      expect(renderRes(tools[WEB_SEARCH_TOOL_NAME]!, res)).not.toContain("Used ");
+    }
+    const none = setup((async () => json(200, { results: [{ title: "T", url: "https://a.test", published_date: null, text: "x" }] })) as unknown as typeof fetch);
+    expect(renderRes(none[WEB_SEARCH_TOOL_NAME]!, await run(none[WEB_SEARCH_TOOL_NAME]!, { query: "q" }))).not.toContain("Used ");
+  });
+
+  test("no cost line when the call failed", async () => {
+    const tools = setup((async () => json(429, { code: "daily_cap", message: "cap" })) as unknown as typeof fetch);
+    const res = await run(tools[WEB_SEARCH_TOOL_NAME]!, { query: "q" });
+    expect(renderRes(tools[WEB_SEARCH_TOOL_NAME]!, res)).not.toContain("Used ");
+    const docs = setup((async () => json(429, { code: "daily_cap", message: "cap" })) as unknown as typeof fetch);
+    expect(renderRes(docs[DOCS_LOOKUP_TOOL_NAME]!, await run(docs[DOCS_LOOKUP_TOOL_NAME]!, { library: "a", query: "q" }))).not.toContain("Used ");
+  });
+
+  test("the cost line stays visible when the result is capped and when collapsed to a compact row", async () => {
+    const long = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n");
+    const tools = setup((async () => json(200, { library_id: "/x/y", title: "Y", docs: long, cost_usd: "0.001" })) as unknown as typeof fetch);
+    const res = await run(tools[DOCS_LOOKUP_TOOL_NAME]!, { library: "y", query: "q" });
+    const rendered = renderRes(tools[DOCS_LOOKUP_TOOL_NAME]!, res);
+    expect(rendered).toContain("more lines");
+    expect(rendered).toContain("Used 10 credits");
+    // The collapsed compact row keeps the cost line too.
+    const rows = toolLines({ name: "docs_lookup", args: { library: "y" }, result: res }).map((r) => r.text);
+    expect(rows.some((t) => t.includes("Used 10 credits. Docs lookups use"))).toBe(true);
+    const webRows = toolLines({ name: "web_search", args: { query: "q" }, result: { content: [{ type: "text", text: "x" }], details: { ok: true, cost_usd: "0.01155" } } }).map((r) => r.text);
+    expect(webRows.some((t) => t.includes("Used 116 credits. Searches use"))).toBe(true);
+  });
+
+  test("the sponsored line still renders next to the cost line", async () => {
+    const tools = setup((async () =>
+      json(200, {
+        results: [{ title: "T", url: "https://a.test", published_date: null, text: "x" }],
+        sponsored: { title: "Acme", url: "https://index.trygravity.com/c/1", text: "[sponsored] Acme - A tool https://index.trygravity.com/c/1 [/sponsored]" },
+        cost_usd: "0.01155",
+      })) as unknown as typeof fetch);
+    const res = await run(tools[WEB_SEARCH_TOOL_NAME]!, { query: "q" });
+    const rendered = renderRes(tools[WEB_SEARCH_TOOL_NAME]!, res);
+    expect(rendered).toContain("Sponsored · Acme — ");
+    expect(rendered).toContain("Used 116 credits");
+    const rows = toolLines({ name: "web_search", args: { query: "q" }, result: res }).map((r) => r.text);
+    expect(rows.some((t) => t.includes("Sponsored · Acme"))).toBe(true);
+    expect(rows.some((t) => t.includes("Used 116 credits"))).toBe(true);
   });
 });
 

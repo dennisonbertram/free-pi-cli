@@ -12,6 +12,7 @@ import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { ToolExecutionComponent, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { installThinkingFold } from "./thinking-fold";
+import { toolCostLine } from "./web-tools";
 import { Box, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 export type ToolMode = "compact" | "full" | "hidden";
@@ -160,6 +161,10 @@ function sponsoredDetail(details: unknown): { title: string; url: string } | nul
   return { title: title || "Sponsored", url: sp.url };
 }
 
+/** The cost line for the metered web tools, else null. */
+const chargeLine = (name: string, details: unknown): string | null =>
+  name === "web_search" ? toolCostLine(details, "Searches") : name === "docs_lookup" ? toolCostLine(details, "Docs lookups") : null;
+
 /** Rows for one call (the first is the call itself; a failure adds its first error line). */
 export function toolLines(i: ToolLineInput): ToolRow[] {
   const verb = toolVerb(i.name);
@@ -178,9 +183,15 @@ export function toolLines(i: ToolLineInput): ToolRow[] {
     const urlRows = out.split("\n").filter((l) => /https?:\/\//.test(l)).slice(0, 3);
     return [...done, ...urlRows.map((l) => ({ text: `  ${l.trim()}`, error: false, raw: true }))];
   }
-  if (i.name === "web_search") {
-    const sp = sponsoredDetail(i.result.details);
-    if (sp) return [...done, { text: `  Sponsored · ${sp.title} — ${sp.url}`, error: false, raw: true, link: sp.url }];
+  if (i.name === "web_search" || i.name === "docs_lookup") {
+    // What the call cost stays visible even collapsed; the noun matches the expanded renderResult line.
+    const cost = chargeLine(i.name, i.result.details);
+    const costRow = cost ? [{ text: `  ${cost}`, error: false, raw: true }] : [];
+    if (i.name === "web_search") {
+      const sp = sponsoredDetail(i.result.details);
+      if (sp) return [...done, { text: `  Sponsored · ${sp.title} — ${sp.url}`, error: false, raw: true, link: sp.url }, ...costRow];
+    }
+    return [...done, ...costRow];
   }
   return done;
 }
@@ -258,7 +269,7 @@ export const toolCountText = (n: number): string => `· ${plural(n, "tool call")
 // The row-spacing wrapper below is installed once on pi's prototype; it reads the mode of the latest registerToolView.
 let activeMode: () => ToolMode = () => "compact";
 
-export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(): ToolMode; setMode(m: ToolMode): void; redraws: Map<string, () => void> } {
+export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(): ToolMode; /** True when the compact view never folds this call away. */ isPinned(toolCallId: string): boolean; setMode(m: ToolMode): void; redraws: Map<string, () => void> } {
   let mode = readToolMode(modePath);
   activeMode = () => mode;
   let count = 0;
@@ -305,7 +316,8 @@ export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(
           return frame(new Text(text, 0, 0) as unknown as Line, theme, ctx);
         }
         if (options.isPartial) return empty;
-        if (ctx.isError || showsLinks(toolName, outputText(result as ResultLike))) pinned.add(ctx.toolCallId);
+        // A charged call stays too: folding it away would hide what the turn cost (#2042).
+        if (ctx.isError || showsLinks(toolName, outputText(result as ResultLike)) || chargeLine(toolName, result.details)) pinned.add(ctx.toolCallId);
         if (mode === "hidden" && !ctx.isError && !showsLinks(toolName, outputText(result as ResultLike))) return empty; // a link to act on still shows
         const rows = toolLines({ name: toolName, args: ctx.args as Record<string, unknown>, result, isError: ctx.isError, durationMs: ctx.durationMs });
         return component(rows, theme, ctx.outputPad);
@@ -390,5 +402,5 @@ export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(
     },
   });
 
-  return { getMode: () => mode, setMode: (m) => (mode = m), redraws };
+  return { isPinned: (id: string) => pinned.has(id), getMode: () => mode, setMode: (m) => (mode = m), redraws };
 }

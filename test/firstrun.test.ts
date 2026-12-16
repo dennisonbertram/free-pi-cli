@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadJwt, saveJwt } from "../src/credentials";
@@ -458,6 +458,60 @@ describe("session manager resolution", () => {
     const result = await createSessionManager(cwd, sessionDir, "session-1", api);
     expect(result).toBe(opened);
     expect(calls).toEqual([`list:${cwd}:${sessionDir}`, `open:/tmp/session-1.jsonl:${sessionDir}`]);
+  });
+
+  test("finds a session left in a sibling directory from an older cwd encoding", async () => {
+    const root = tempDir();
+    const sessionsRoot = join(root, "sessions");
+    const sessionDir = join(sessionsRoot, "--home-u-project--");
+    const legacyDir = join(sessionsRoot, "-project");
+    mkdirSync(legacyDir, { recursive: true });
+    const calls: string[] = [];
+    const opened = {} as Awaited<ReturnType<typeof createSessionManager>>;
+    const api = {
+      list: async (listedCwd: string, listedSessionDir?: string) => {
+        calls.push(`list:${listedCwd}:${listedSessionDir}`);
+        return (listedSessionDir === legacyDir
+          ? [{ id: "old-session", path: join(legacyDir, "old-session.jsonl") }]
+          : []) as never;
+      },
+      open: (path: string, openedSessionDir?: string) => {
+        calls.push(`open:${path}:${openedSessionDir}`);
+        return opened;
+      },
+      create: () => {
+        throw new Error("must not create");
+      },
+    };
+
+    const result = await createSessionManager(root, sessionDir, "old-session", api);
+    expect(result).toBe(opened);
+    expect(calls).toEqual([
+      `list:${root}:${sessionDir}`,
+      `list:${root}:${legacyDir}`,
+      `open:${join(legacyDir, "old-session.jsonl")}:${sessionDir}`,
+    ]);
+  });
+
+  test("reports a missing id after searching sibling directories", async () => {
+    const root = tempDir();
+    const sessionsRoot = join(root, "sessions");
+    const sessionDir = join(sessionsRoot, "--home-u-project--");
+    const legacyDir = join(sessionsRoot, "-project");
+    mkdirSync(legacyDir, { recursive: true });
+    const api = {
+      list: async () => [] as never,
+      open: () => {
+        throw new Error("must not open");
+      },
+      create: () => {
+        throw new Error("must not create");
+      },
+    };
+
+    await expect(createSessionManager(root, sessionDir, "gone", api)).rejects.toThrow(
+      "No session found matching 'gone' in this directory",
+    );
   });
 });
 

@@ -11,7 +11,7 @@ import { findLatestSession } from "../src/pi-launch";
 import { HELP_TEXT, parseCliArgs } from "../src/cli-args";
 import { run, type RunDeps } from "../src/run";
 import { saveJwt } from "../src/credentials";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -160,6 +160,25 @@ describe("findLatestSession", () => {
 
   test("empty store returns undefined", async () => {
     expect(await findLatestSession("/cwd", "/sessions", { list: async () => [] })).toBeUndefined();
+  });
+
+  test("falls back to sibling directories when the current encoding directory is empty", async () => {
+    const root = tempDir();
+    const sessionsRoot = join(root, "sessions");
+    const sessionDir = join(sessionsRoot, "--home-u-project--");
+    const legacyDir = join(sessionsRoot, "-project");
+    mkdirSync(legacyDir, { recursive: true });
+    const calls: string[] = [];
+    const found = await findLatestSession("/cwd", sessionDir, {
+      list: async (_cwd: string, dir?: string) => {
+        calls.push(dir!);
+        return (dir === legacyDir
+          ? [{ id: "old", modified: new Date("2026-10-23T00:00:00Z"), firstMessage: "legacy work" }]
+          : []) as never;
+      },
+    });
+    expect(found).toEqual({ id: "old", modified: new Date("2026-10-23T00:00:00Z"), firstMessage: "legacy work" });
+    expect(calls).toEqual([sessionDir, legacyDir]);
   });
 });
 

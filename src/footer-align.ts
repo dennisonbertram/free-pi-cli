@@ -1,7 +1,9 @@
 // pi renders the footer as [cwd, stats, one joined line of extension statuses]. free-pi shows one
 // line, like Devin's: the active model and the folder on the left, then the context meter (only once
 // it is half full) and the credits statuses right-aligned, joined by " · ". pi's stats line (token
-// counts, model id, "thinking off") is dropped. pi assigns `mode.footer` once, in its constructor, so
+// counts, model id) is dropped, but its thinking mode is kept: it shows dim after the model, bare, the way Codex shows
+// the reasoning effort, because pi lets you cycle levels (shift+tab) and nothing else on screen says which one is
+// running. pi assigns `mode.footer` once, in its constructor, so
 // we wrap that instance's render() and rebuild the lines after pi draws them. Wrapping keeps pi's own
 // re-render and subscription behavior untouched. The empty-input placeholder uses the same wrapping on the editor.
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
@@ -21,6 +23,8 @@ export interface FooterInfo {
   free?: boolean;
   /** A tag shown dim after the model name instead of the free tag ("your OpenRouter key" on a model on the user's key). */
   tag?: string;
+  /** The active thinking mode ("high", "off"); shown dim and bare after the model, e.g. "Particle · high". */
+  thinking?: string;
   /** Context window used, in percent (pi's getContextUsage); null or undefined when unknown. */
   contextPercent?: number | null;
   /** Extension statuses in pi's order. When absent, pi's own joined status line is used. */
@@ -40,6 +44,20 @@ export function footerLines(lines: string[], width: number, info: FooterInfo = {
 
 const tidyStatus = (s: string) => s.replace("credits left today", "credits left").replace(/([AP]M) [A-Z]{2,5}\b/, "$1");
 
+const LEVEL_MAX = 16; // the longest today is "medium"/"minimal"; a longer word is junk, not a level
+const ANSI = /\x1b\[[0-9;]*m/g;
+
+/**
+ * A thinking mode safe to draw: "high" stays, "  high " trims, "off" is a mode like any other, and anything that could break
+ * the footer line (control codes, ansi, a second word, a whole sentence) drops to undefined so the footer says nothing rather
+ * than something wrong or something that eats the line. pi owns the mode, but a provider can still hand us junk.
+ */
+export function thinkingTag(level: unknown): string | undefined {
+  if (typeof level !== "string") return undefined;
+  const clean = level.replace(ANSI, "").replace(/[\x00-\x1f\x7f-\x9f]/g, "").trim();
+  return clean && clean.length <= LEVEL_MAX && !/\s/.test(clean) ? clean : undefined;
+}
+
 function footerLinesRaw(lines: string[], width: number, info: FooterInfo): string[] {
   const cwd = lines[0] ?? "";
   // pi adds the statuses line only when an extension set one; pi joins statuses with a bare space, so join them here.
@@ -48,7 +66,13 @@ function footerLinesRaw(lines: string[], width: number, info: FooterInfo): strin
   const pct = info.contextPercent;
   const context = pct != null && pct >= CONTEXT_SHOWN_AT ? `${Math.round(pct)}% context` : "";
   const right = [context ? (pct! >= 80 ? context : dim(context)) : "", status].filter(Boolean).join(dim(" · "));
-  const model = info.model ? (info.tag ? `${info.model}${dim(` · ${info.tag}`)}` : info.free ? `\u{1F525} ${info.model}${dim(" · free")}` : info.model) : "";
+  const level = thinkingTag(info.thinking);
+  // Bare, not "thinking high": the mode is a word like the model's own tags, and the footer line is short.
+  const suffix = level ? dim(` · ${level}`) : "";
+  // The mode rides with the model, never alone: with no model there is no session to have set one.
+  const model = info.model
+    ? (info.tag ? `${info.model}${dim(` · ${info.tag}`)}` : info.free ? `\u{1F525} ${info.model}${dim(" · free")}` : info.model) + suffix
+    : "";
   const leftFull = model ? `${model}${cwd ? `  ${cwd}` : ""}` : cwd;
   if (!right) return [truncateToWidth(leftFull, Math.max(0, width), "...")];
   const rightW = visibleWidth(right);
@@ -74,12 +98,22 @@ type PiFooter = {
   footerData?: { getExtensionStatuses?(): ReadonlyMap<string, string> };
 };
 
-/** `model`: the active model's picker name, read on every draw so /model switches show at once. */
-export function installFooterRightAlign(mode: object, model: () => { name?: string; free?: boolean; tag?: string } = () => ({})): void {
+/** `model`: the active model's picker name and thinking level, read on every draw so /model and shift+tab show at once. */
+export function installFooterRightAlign(
+  mode: object,
+  model: () => { name?: string; free?: boolean; tag?: string; thinking?: string } = () => ({}),
+): void {
   const footer = (mode as { footer: PiFooter }).footer;
   const render = footer.render.bind(footer);
   footer.render = (w: number) => {
-    const m = model();
+    // A session torn down mid-draw (/new, /resume, a fork) must not take the whole footer with it: draw pi's
+    // own lines, with no model on the left, until the next session sets one.
+    let m: { name?: string; free?: boolean; tag?: string; thinking?: string } = {};
+    try {
+      m = model() ?? {};
+    } catch {
+      m = {};
+    }
     let contextPercent: number | null | undefined;
     let statuses: string[] | undefined;
     try {

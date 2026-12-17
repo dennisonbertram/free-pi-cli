@@ -12,6 +12,7 @@
 // retried, so there is no loop. If the retry also fails, or the user's own /compact hit the
 // cap, the user gets one clear next step instead.
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
+import { withoutModelPersistence } from "./default-model";
 import { parseErrorEnvelope } from "./error-notice";
 
 /** pi's wording for a "length" stop (getSummarizationFailure in pi-coding-agent's compaction). */
@@ -70,7 +71,7 @@ export function createCompactFallbackExtension(opts: CompactFallbackOptions = {}
             // Leave a model the user picked during the compaction alone.
             if (ctx.model?.provider === freeModel.provider && ctx.model?.id === freeModel.id) {
               try {
-                await pi.setModel(current);
+                await withoutModelPersistence(() => pi.setModel(current));
               } catch {
                 /* best-effort restore */
               }
@@ -82,8 +83,7 @@ export function createCompactFallbackExtension(opts: CompactFallbackOptions = {}
               retrying = false;
               return;
             }
-            void pi
-              .setModel(freeModel)
+            void withoutModelPersistence(() => pi.setModel(freeModel))
               .then((switched) => {
                 if (!switched) {
                   retrying = false;

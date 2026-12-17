@@ -58,7 +58,7 @@ import {
 } from "./update-resume-on-426";
 import type { BackgroundUpdateStatus, SelfUpdateOutcome } from "./self-update";
 import type { ClientVersionCheck } from "./update-check";
-import { withModelListFallback } from "./model-list-cache";
+import { STALE_LIST_NOTE, withModelListFallback } from "./model-list-cache";
 import { blockUpdateMessage, type InstallMethod } from "./update-message";
 import { CLI_VERSION } from "./version";
 import {
@@ -848,10 +848,27 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
     askSource = Boolean(resolved && "attribution" in resolved && !resolved.attribution?.signup_src);
   }
 
+  let preservedPreviousList = false;
+  const refreshVersionCheck = async (nextJwt: string | null, prev: ClientVersionCheck): Promise<ClientVersionCheck> => {
+    const next = await checkVersion(nextJwt).catch((): ClientVersionCheck => ({ action: "ok", failed: true }));
+    if (next.failed && !next.models?.length && prev.models?.length) {
+      preservedPreviousList = true;
+      if (!startupNotes.includes(STALE_LIST_NOTE)) note(STALE_LIST_NOTE);
+      return {
+        ...next,
+        models: prev.models,
+        ...(prev.fusion ? { fusion: prev.fusion } : {}),
+        ...(next.model === undefined && prev.model !== undefined ? { model: prev.model } : {}),
+      };
+    }
+    preservedPreviousList = false;
+    return next;
+  };
+
   // First run: the early check had no account, so ask again now that there is a
   // JWT (experiment assignment and the model list are per user).
   // Same after any token replacement, so a list saved for the old account is never shown to the new one.
-  if (!hadJwt || signedInAfterExpiry || jwt !== stored?.token) versionCheck = await checkVersion(jwt);
+  if (!hadJwt || signedInAfterExpiry || jwt !== stored?.token) versionCheck = await refreshVersionCheck(jwt, versionCheck);
   if (!versionHandled && versionCheck.action !== "ok") {
     const handled = await handleVersionAction(deps, versionCheck, { canPrompt });
     if (handled.code !== undefined) return handled.code;
@@ -915,7 +932,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
         me = await fetchMe(deps.baseUrl, jwt).catch(() => null);
         meAt = Date.now();
         // The model list and experiments are per account; a guest's list can be shorter.
-        versionCheck = await checkVersion(jwt).catch(() => versionCheck);
+        versionCheck = await refreshVersionCheck(jwt, versionCheck);
         // The refreshed result can differ from the one the update gate already acted on (e.g. a required update).
         if (versionCheck.action !== "ok") {
           const handled = await handleVersionAction(deps, versionCheck, { canPrompt });
@@ -1225,7 +1242,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       session,
       model: versionCheck.model,
       models: versionCheck.models,
-      listIsSaved: checkVersion.fromSavedList,
+      listIsSaved: () => checkVersion.fromSavedList() || preservedPreviousList,
       fusion: versionCheck.fusion,
       costArm: versionCheck.costArm,
       updateLatest,

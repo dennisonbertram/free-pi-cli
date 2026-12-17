@@ -13,16 +13,25 @@ export interface PickerEntry {
   /** Server multiplier text, e.g. "0.2" or "8.5". */
   usage_x?: string | null;
   defense?: boolean;
+  /** Optional model checkpoint / snapshot label (e.g. "1214"). */
+  checkpoint?: string;
 }
+
+export const CACHED_LIST_PICKER_NOTICE = "Using cached model list (server unreachable); prices may have changed.";
 
 const THEME = Symbol.for("@earendil-works/pi-coding-agent:theme");
 const registry = new Map<string, PickerEntry>();
 const keyOf = (provider: string, id: string) => `${provider}\0${id}`;
+let usingCachedList: (() => boolean) | undefined;
 
 /** Registers the catalog rows the picker may show. Called at launch with each row's provider name. */
-export function setPickerEntries(rows: Array<PickerEntry & { provider: string }>): void {
+export function setPickerEntries(
+  rows: Array<PickerEntry & { provider: string }>,
+  opts?: { usingCachedList?: () => boolean },
+): void {
   registry.clear();
   for (const r of rows) registry.set(keyOf(r.provider, r.id), r);
+  usingCachedList = opts?.usingCachedList;
 }
 
 /** The registered catalog row for a model, if the server sent one. */
@@ -58,11 +67,41 @@ const LABEL: Record<Access, [string, string]> = {
   premium_only: ["Premium Credits Only", "dim"],
 };
 
+const identityStyle = (_c: string, t: string) => t;
+
+/** Formats one row of the /model picker, preserving identical output when `checkpoint` is absent. */
+export function formatPickerRow(
+  e: PickerEntry,
+  opts: { selected: boolean; current: boolean; style?: (c: string, t: string) => string },
+): string {
+  const style = opts.style ?? identityStyle;
+  const name = `${isTopGroup(e) ? "🔥 " : ""}${e.display_name ?? e.id}`;
+  const cp = e.checkpoint?.trim();
+  const checkpoint = cp ? ` ${style("muted", `(${cp})`)}` : "";
+  const [label, color] = e.access ? LABEL[e.access] : ["", "dim"];
+  const x = e.access !== "free_unlimited" && e.usage_x ? ` ${e.usage_x.startsWith("<") ? "" : "~"}${num(e.usage_x)}x` : "";
+  const tag = e.access ? ` ${style(color, `[${label}]${x}`)}` : "";
+  const defense = e.defense ? ` ${style("muted", "[defense]")}` : "";
+  return `${opts.selected ? style("accent", "→ ") : "  "}${opts.current ? style("accent", "✓ ") : "  "}${opts.selected ? style("accent", name) : name}${checkpoint}${tag}${defense}`;
+}
+
+/** Formats the `Model Name:` detail line; returns undefined when neither usage sentence nor checkpoint is present. */
+export function formatPickerDetail(
+  e: PickerEntry,
+  style: (c: string, t: string) => string = identityStyle,
+): string | undefined {
+  const s = usageSentence(e);
+  const cp = e.checkpoint?.trim();
+  if (!s && !cp) return undefined;
+  const base = `${e.display_name ?? e.id}${cp ? ` (${cp})` : ""}`;
+  return style("muted", s ? `  Model Name: ${base} · ${s}` : `  Model Name: ${base}`);
+}
+
 type Item = { provider: string; id: string; model: { name?: string } };
 type Sel = {
   filteredModels: Item[];
   selectedIndex: number;
-  listContainer: { children: Array<{ setText?(t: string): void }> };
+  listContainer: { children: Array<{ text?: string; setText?(t: string): void }> };
   updateList(): void;
   filterModels(q: string): void;
   currentModel?: { provider: string; id: string };
@@ -89,36 +128,52 @@ export function installModelPicker(): void {
   P.updateList = function (this: Sel) {
     origUpdate.call(this);
     const items = this.filteredModels;
-    if (!items.some((i) => registry.get(keyOf(i.provider, i.id))?.access)) return;
-    const maxVisible = 10;
-    const start = Math.max(0, Math.min(this.selectedIndex - Math.floor(maxVisible / 2), items.length - maxVisible));
-    const end = Math.min(start + maxVisible, items.length);
     const kids = this.listContainer.children;
-    for (let i = start; i < end; i++) {
-      const item = items[i]!;
-      const e = registry.get(keyOf(item.provider, item.id));
-      const k = kids[i - start];
-      if (!e || !k?.setText) continue;
-      const sel = i === this.selectedIndex;
-      const cur = this.currentModel?.provider === item.provider && this.currentModel.id === item.id;
-      const name = `${isTopGroup(e) ? "🔥 " : ""}${e.display_name ?? e.id}`;
-      const [label, color] = e.access ? LABEL[e.access] : ["", "dim"];
-      const x = e.access !== "free_unlimited" && e.usage_x ? ` ${e.usage_x.startsWith("<") ? "" : "~"}${num(e.usage_x)}x` : "";
-      const tag = e.access ? ` ${style(color, `[${label}]${x}`)}` : "";
-      const defense = e.defense ? ` ${style("muted", "[defense]")}` : "";
-      k.setText(`${sel ? style("accent", "→ ") : "  "}${cur ? style("accent", "✓ ") : "  "}${sel ? style("accent", name) : name}${tag}${defense}`);
+    if (items.some((i) => registry.get(keyOf(i.provider, i.id))?.access)) {
+      const maxVisible = 10;
+      const start = Math.max(0, Math.min(this.selectedIndex - Math.floor(maxVisible / 2), items.length - maxVisible));
+      const end = Math.min(start + maxVisible, items.length);
+      for (let i = start; i < end; i++) {
+        const item = items[i]!;
+        const e = registry.get(keyOf(item.provider, item.id));
+        const k = kids[i - start];
+        if (!e || !k?.setText) continue;
+        const selected = i === this.selectedIndex;
+        const current = this.currentModel?.provider === item.provider && this.currentModel.id === item.id;
+        k.setText(formatPickerRow(e, { selected, current, style }));
+      }
+      // Divider where the top group ends. It is drawn, not a row of the list, so arrow keys never land on it.
+      const b = items.findIndex((i) => !isTopGroup(registry.get(keyOf(i.provider, i.id))));
+      if (b > 0 && b >= start && b < end) {
+        const divider = new (kids[0]!.constructor as new (t: string, x: number, y: number) => object)(style("dim", "  ──────────"), 0, 0);
+        kids.splice(b - start, 0, divider as never);
+      }
+      // Detail line: the plain-words usage sentence (and optional checkpoint) after the model name.
+      const sel = items[this.selectedIndex];
+      const e = sel && registry.get(keyOf(sel.provider, sel.id));
+      const detailText = e && formatPickerDetail(e, style);
+      const detail = kids.find((c) => c.text?.includes("Model Name:"));
+      if (detailText && detail?.setText) detail.setText(detailText);
     }
-    // Divider where the top group ends. It is drawn, not a row of the list, so arrow keys never land on it.
-    const b = items.findIndex((i) => !isTopGroup(registry.get(keyOf(i.provider, i.id))));
-    if (b > 0 && b >= start && b < end) {
-      const divider = new (kids[0]!.constructor as new (t: string, x: number, y: number) => object)(style("dim", "  ──────────"), 0, 0);
-      kids.splice(b - start, 0, divider as never);
+    let cached = false;
+    try {
+      cached = usingCachedList?.() === true;
+    } catch {
+      cached = false;
     }
-    // Detail line: the plain-words usage sentence after the model name.
-    const sel = items[this.selectedIndex];
-    const e = sel && registry.get(keyOf(sel.provider, sel.id));
-    const s = e && usageSentence(e);
-    const detail = kids.find((c) => (c as { text?: string }).text?.includes("Model Name:")) as { setText?(t: string): void } | undefined;
-    if (s && detail?.setText) detail.setText(style("muted", `  Model Name: ${e!.display_name ?? e!.id} · ${s}`));
+    if (cached) {
+      const notice = style("dim", `  ${CACHED_LIST_PICKER_NOTICE}`);
+      const statusChild = kids.find(
+        (c) => typeof c.text === "string" && (c.text.includes("Model catalogs refreshed.") || c.text.includes("Refreshing model catalogs")),
+      );
+      if (statusChild?.setText) {
+        statusChild.setText(notice);
+      } else if (!kids.some((c) => typeof c.text === "string" && c.text.includes(CACHED_LIST_PICKER_NOTICE))) {
+        const TextCtor = kids.find((c) => typeof c.setText === "function")?.constructor as
+          | (new (t: string, x: number, y: number) => { text?: string; setText?(t: string): void })
+          | undefined;
+        if (TextCtor) kids.push(new TextCtor(notice, 0, 0));
+      }
+    }
   };
 }

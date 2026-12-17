@@ -77,7 +77,14 @@ import { createSavedCreditsGuard, fetchSavedCreditBalances, type SavedCreditsGua
 import { readSpendBonusCredits, writeSpendBonusCredits } from "./cli-config";
 import { byoProviderLabel, byoScopedModels, byoSetup, createGuardedModelRuntime, noKeyBackend, postByoTurn, type ByoController, type KeyBackend } from "./byo";
 import { createFusionExtension, fetchHasPremium, premiumFromMe, FUSION_PICKER_ID, FUSION_PLAN_TOOL, resolveFusionIds } from "./fusion";
-import { DefaultModelStorage, readDefaultModel } from "./default-model";
+import {
+  clearSavedDefaultModel,
+  DefaultModelStorage,
+  isModelPersistenceSuppressed,
+  readDefaultModel,
+  saveDefaultModelChoice,
+  saveDefaultThinkingLevel,
+} from "./default-model";
 import { createUltrafastExtension, ULTRAFAST_CATALOG_ID, ULTRAFAST_LEGACY_PICKER_ID, ULTRAFAST_PICKER_ID } from "./ultrafast";
 import { createHiveExtension } from "./hive";
 import { createHerdrExtension } from "./herdr";
@@ -394,33 +401,61 @@ export function resolveModelName(opts: LaunchOptions): string {
  * .pi/extensions, .pi/settings.json, skills); pi defaults it to true, so it is
  * always passed explicitly.
  */
-export function buildSettingsManager(opts: LaunchOptions, models: CatalogModel[], projectTrusted: boolean): SettingsManager {
-  // /model Ctrl+S saves a default (default-model.ts). Use it only while that model is still in the server catalog.
+export function buildSettingsManager(
+  opts: LaunchOptions,
+  models: CatalogModel[],
+  projectTrusted: boolean,
+  onUnavailableSavedModel?: (saved: { provider: string; model: string }, fallbackId: string) => void,
+): SettingsManager {
+  // /model and /thinking persist to default-model.json (default-model.ts). Restore the saved model only while
+  // it is still available in the catalog, and fall back with a single notice when it is not.
   const raw = readDefaultModel(opts.agentDir);
-  const saved = raw?.model === ULTRAFAST_LEGACY_PICKER_ID ? { ...raw, model: ULTRAFAST_PICKER_ID } : raw;
+  const saved =
+    raw?.provider && raw?.model
+      ? {
+          provider: raw.provider,
+          model: raw.model === ULTRAFAST_LEGACY_PICKER_ID ? ULTRAFAST_PICKER_ID : raw.model,
+        }
+      : undefined;
+  const defense = defenseModelsFor(opts);
+  const priv = privateModelsFor(opts);
   const known = new Map<string, Set<string>>([
     [PROVIDER_NAME, new Set([...models.map((m) => m.id), FUSION_PICKER_ID, ...(models.some((m) => m.id === ULTRAFAST_CATALOG_ID) ? [ULTRAFAST_PICKER_ID] : [])])],
-    [DEFENSE_PROVIDER_NAME, new Set(defenseModelsFor(opts).map((m) => m.id))],
-    [PRIVATE_PROVIDER_NAME, new Set(privateModelsFor(opts).map((m) => m.id))],
+    [DEFENSE_PROVIDER_NAME, new Set(defense.map((m) => m.id))],
+    [PRIVATE_PROVIDER_NAME, new Set(priv.map((m) => m.id))],
+  ]);
+  const unavailable = new Map<string, Set<string>>([
+    [PROVIDER_NAME, new Set(models.filter((m) => m.unavailable).map((m) => (m.id === ULTRAFAST_CATALOG_ID ? ULTRAFAST_PICKER_ID : m.id)))],
+    [DEFENSE_PROVIDER_NAME, new Set(defense.filter((m) => m.unavailable).map((m) => m.id))],
+    [PRIVATE_PROVIDER_NAME, new Set(priv.filter((m) => m.unavailable).map((m) => m.id))],
   ]);
   // A saved default on the user's own key is kept while that key is connected (pi checks the model itself when it starts).
   const byoDefault = saved && isByoProvider(saved.provider) && opts.byoConnected?.includes(saved.provider);
-  const start = saved && (known.get(saved.provider)?.has(saved.model) || byoDefault) ? saved : undefined;
+  const isUnavailable = saved ? unavailable.get(saved.provider)?.has(saved.model) === true : false;
+  const start = saved && !isUnavailable && (known.get(saved.provider)?.has(saved.model) || byoDefault) ? saved : undefined;
+  const fallbackModelId = (models.find((m) => !m.unavailable) ?? models[0])!.id;
+  if (saved && !start) {
+    if ((opts.models && opts.models.length > 0) || isByoProvider(saved.provider)) {
+      clearSavedDefaultModel(opts.agentDir);
+    }
+    onUnavailableSavedModel?.(saved, fallbackModelId);
+  }
   // compact100 applies to our models only (per-model overrides); a model on the user's own key keeps pi's defaults.
   const compaction = compactionSettingsFor(opts.costArm, [...known.entries()].flatMap(([provider, ids]) => [...ids].map((id) => `${provider}/${id}`)));
   const settings = {
       defaultProvider: start?.provider ?? PROVIDER_NAME,
-      // The picker starts on the saved default, else the first catalog model (the server lists the
+      // The picker starts on the saved default, else the first available catalog model (the server lists the
       // default first); the user switches with /model.
-      defaultModel: start?.model ?? models[0]!.id,
+      defaultModel: start?.model ?? fallbackModelId,
       defaultTools: [...SAFE_TOOLS, TODO_TOOL_NAME],
       packages: [],
       // Hides pi's own startup header/skills/extensions dump so the
       // free-pi-header extension's setHeader is the only header shown (R5).
       quietStartup: true,
-      // Same as pi's own default. Our models are reasoning:true, so pi sends reasoning_effort (the server keeps
-      // minimal..high); pi clamps the level to "off" for a model that cannot reason (e.g. a user's own-key model).
-      defaultThinkingLevel: "medium",
+      // Restores the user's saved reasoning level (default "medium"). pi clamps the level to "off" for a model
+      // that cannot reason (e.g. a user's own-key model).
+      defaultThinkingLevel: raw?.thinkingLevel ?? "medium",
+      ...(raw?.modelThinkingLevels ? { modelThinkingLevels: raw.modelThinkingLevels } : {}),
       // Collapse thinking blocks to one line; ctrl+t shows them (label set in the header extension).
       hideThinkingBlock: true,
       // Fullscreen (alternate screen) so pi captures the mouse: a plain click on an ad's OSC 8 link
@@ -893,7 +928,16 @@ export function buildRuntimeOptions(
     adsExtension.toolGate,
   ];
 
-  const settingsManager = buildSettingsManager(opts, models, opts.projectTrusted === true);
+  let unavailableNotified = false;
+  const settingsManager = buildSettingsManager(opts, models, opts.projectTrusted === true, (saved, fallbackId) => {
+    if (unavailableNotified || !opts.startupNotes) return;
+    unavailableNotified = true;
+    const fallbackName =
+      opts.models?.find((m) => m.id === fallbackId)?.display_name ??
+      pickerModelName(opts, fallbackId, PROVIDER_NAME) ??
+      fallbackId;
+    opts.startupNotes.push(`Saved model "${saved.model}" is no longer available; using ${fallbackName}.`);
+  });
 
   return {
     settingsManager,
@@ -1012,6 +1056,7 @@ export function pickerRows(opts: LaunchOptions) {
     access: m.access,
     usage_x: m.usage_x,
     defense: m.section === "defense",
+    checkpoint: m.checkpoint,
   }));
 }
 
@@ -1097,9 +1142,104 @@ export function installStartupNewlineGuard(
   };
 }
 
+const persistedModes = new WeakSet<object>();
+const persistedSessions = new WeakSet<object>();
+
+/**
+ * Persists user-initiated model (/model Enter, /model <id>, Ctrl+P) and reasoning-level
+ * (Shift+Tab, /thinking) changes across sessions, even when pi passes `persist: false`.
+ */
+export function installModelAndThinkingPersistence(
+  mode: object,
+  runtime: { session?: object },
+  agentDir: string,
+): void {
+  const m = mode as {
+    session?: object;
+    settingsManager?: { setDefaultModelAndProvider?(p: string, m: string): void; setDefaultThinkingLevel?(l: string): void };
+    cycleThinkingLevel?: () => unknown;
+    selectThinkingLevel?: (level: string, persist?: boolean) => unknown;
+    bindCurrentSessionExtensions?: () => Promise<unknown>;
+  };
+  const getSettingsManager = () =>
+    (m.session as { settingsManager?: typeof m.settingsManager } | undefined)?.settingsManager ??
+    (runtime.session as { settingsManager?: typeof m.settingsManager } | undefined)?.settingsManager ??
+    m.settingsManager;
+  const persistModel = (provider: string | undefined, id: string | undefined) => {
+    if (!provider || !id || isModelPersistenceSuppressed()) return;
+    const sm = getSettingsManager();
+    if (typeof sm?.setDefaultModelAndProvider === "function") sm.setDefaultModelAndProvider(provider, id);
+    else saveDefaultModelChoice(agentDir, { provider, model: id });
+  };
+  const persistThinking = (level: string | undefined) => {
+    if (!level) return;
+    const sm = getSettingsManager();
+    if (typeof sm?.setDefaultThinkingLevel === "function") sm.setDefaultThinkingLevel(level);
+    else saveDefaultThinkingLevel(agentDir, level);
+  };
+  const wrapSession = (session: object | undefined) => {
+    if (!session || persistedSessions.has(session)) return;
+    persistedSessions.add(session);
+    const s = session as {
+      setModel?: (model: { provider?: string; id?: string }, options?: { persist?: boolean }) => Promise<unknown>;
+      cycleModel?: (...args: unknown[]) => Promise<{ model?: { provider?: string; id?: string } } | undefined>;
+    };
+    if (typeof s.setModel === "function") {
+      const origSetModel = s.setModel.bind(session);
+      s.setModel = async (model, options) => {
+        const res = await origSetModel(model, options);
+        if (options?.persist !== true) persistModel(model?.provider, model?.id);
+        return res;
+      };
+    }
+    if (typeof s.cycleModel === "function") {
+      const origCycleModel = s.cycleModel.bind(session);
+      s.cycleModel = async (...args) => {
+        const res = await origCycleModel(...args);
+        if (res?.model) persistModel(res.model.provider, res.model.id);
+        return res;
+      };
+    }
+  };
+  wrapSession(m.session ?? runtime.session);
+  if (persistedModes.has(mode)) return;
+  persistedModes.add(mode);
+  if (typeof m.bindCurrentSessionExtensions === "function") {
+    const origBind = m.bindCurrentSessionExtensions.bind(mode);
+    m.bindCurrentSessionExtensions = async () => {
+      const res = await origBind();
+      wrapSession(m.session ?? runtime.session);
+      return res;
+    };
+  }
+  if (typeof m.cycleThinkingLevel === "function") {
+    const origCycleThinking = m.cycleThinkingLevel.bind(mode);
+    m.cycleThinkingLevel = () => {
+      const res = origCycleThinking();
+      const s = (m.session ?? runtime.session) as { thinkingLevel?: string; supportsThinking?: () => boolean } | undefined;
+      if (s?.thinkingLevel && (typeof s.supportsThinking !== "function" || s.supportsThinking())) {
+        persistThinking(s.thinkingLevel);
+      }
+      return res;
+    };
+  }
+  if (typeof m.selectThinkingLevel === "function") {
+    const origSelectThinking = m.selectThinkingLevel.bind(mode);
+    m.selectThinkingLevel = (level, persist) => {
+      const res = origSelectThinking(level, persist);
+      if (!persist) {
+        const s = (m.session ?? runtime.session) as { thinkingLevel?: string } | undefined;
+        persistThinking(s?.thinkingLevel ?? level);
+      }
+      return res;
+    };
+  }
+}
+
 export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { modelAllowanceInstalled: boolean } {
   const { opts, auth, cwd, runtime } = p;
   p.byo?.attach(mode as never);
+  installModelAndThinkingPersistence(mode, runtime as { session?: object }, opts.agentDir);
   p.bigTurn?.attach(mode as never);
   installBugHandler(mode, { baseUrl: opts.baseUrl, getToken: () => auth.getJwt() });
   installLoginHandler(mode, {
@@ -1242,7 +1382,7 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     });
     // Lock the model picker to just the free-pi catalog models — pi's own
     // model-scope, no env vars touched. See provider-lock.ts.
-    setPickerEntries(pickerRows(opts));
+    setPickerEntries(pickerRows(opts), { usingCachedList: opts.listIsSaved });
     installModelPicker();
     const scopedModels = pickerScopeFor(services.modelRuntime, opts, (await byoScopedModels(services.modelRuntime as never, opts.agentDir)) as never);
     return {

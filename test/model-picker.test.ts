@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { isTopGroup, orderPicker, usageSentence, type PickerEntry } from "../src/model-picker";
+import { formatPickerDetail, formatPickerRow, isTopGroup, orderPicker, usageSentence, type PickerEntry } from "../src/model-picker";
 
-const E = (id: string, display_name: string, access?: PickerEntry["access"], usage_x?: string | null): PickerEntry => ({ id, display_name, access, usage_x });
+const E = (id: string, display_name: string, access?: PickerEntry["access"], usage_x?: string | null, checkpoint?: string): PickerEntry => ({
+  id,
+  display_name,
+  access,
+  usage_x,
+  ...(checkpoint !== undefined ? { checkpoint } : {}),
+});
 const rows = [E("z", "Zed", "premium_only"), E("b", "Beta", "free"), E("d", "Dflt", "free"), E("a", "Alpha", "premium_only"), E("p", "Part", "free_unlimited")];
 const order = (r: PickerEntry[], def?: string) => orderPicker(r, (x) => x, def).map((x) => x.id);
 
@@ -28,4 +34,33 @@ describe("usage sentence", () => {
 
 test("tiny multiplier from the server is shown as sent", () => {
   expect(usageSentence(E("a", "A", "premium_only", "<0.001"))).toBe("Uses <0.001x the credits, so your credits last longer");
+});
+
+describe("checkpoint label display (#2726)", () => {
+  test("renders row and detail identically when checkpoint is absent or blank", () => {
+    const plain = E("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "free_unlimited", null);
+    const blank = E("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "free_unlimited", null, "  ");
+    expect(formatPickerRow(plain, { selected: true, current: true })).toBe(
+      "→ ✓ 🔥 DeepSeek V4.1 Flash [Free Unlimited - limited time]",
+    );
+    expect(formatPickerRow(blank, { selected: true, current: true })).toBe(
+      formatPickerRow(plain, { selected: true, current: true }),
+    );
+    expect(formatPickerDetail(plain)).toBe(
+      "  Model Name: DeepSeek V4.1 Flash · Free; keeps working on spare capacity after your daily credits run out",
+    );
+    expect(formatPickerDetail(blank)).toBe(formatPickerDetail(plain));
+  });
+
+  test("shows optional checkpoint label in row and detail when server sends it", () => {
+    const withCp = E("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "free_unlimited", null, "1214");
+    expect(formatPickerRow(withCp, { selected: false, current: false })).toBe(
+      "    🔥 DeepSeek V4.1 Flash (1214) [Free Unlimited - limited time]",
+    );
+    expect(formatPickerDetail(withCp)).toBe(
+      "  Model Name: DeepSeek V4.1 Flash (1214) · Free; keeps working on spare capacity after your daily credits run out",
+    );
+    const withoutUsage = E("custom", "Custom", "free", null, "2025-12-14");
+    expect(formatPickerDetail(withoutUsage)).toBe("  Model Name: Custom (2025-12-14)");
+  });
 });

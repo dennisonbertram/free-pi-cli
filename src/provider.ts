@@ -101,6 +101,9 @@ export interface CatalogModel {
   display_name?: string;
   access?: "free_unlimited" | "free" | "premium_only";
   usage_x?: string | null;
+  unavailable?: boolean;
+  /** Optional model checkpoint / snapshot label (e.g. "1214"). Absent when unknown or omitted. */
+  checkpoint?: string;
   /** Premium rows: billed whole credits per million input / output tokens (big-turn warning). */
   input_credits_per_mtok?: number;
   output_credits_per_mtok?: number;

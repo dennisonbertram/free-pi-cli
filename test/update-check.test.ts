@@ -107,6 +107,26 @@ describe("checkClientVersion", () => {
     });
   });
 
+  test("threads optional checkpoint on models[] and stays backwards-compatible when absent", async () => {
+    const fetchImpl = fakeFetch(() =>
+      Response.json({
+        min: "0.1.0",
+        latest: "0.3.0",
+        models: [
+          { id: "m1", name: "M1", checkpoint: "1214" },
+          { id: "m2", name: "M2" },
+        ],
+      }),
+    );
+    expect(await checkClientVersion("https://api.test", "0.3.0", fetchImpl)).toEqual({
+      action: "ok",
+      models: [
+        { id: "m1", name: "M1", checkpoint: "1214" },
+        { id: "m2", name: "M2" },
+      ],
+    });
+  });
+
   test("threads experiments and sends the JWT when given", async () => {
     let auth = "";
     const fetchImpl = (async (_url: URL, init?: RequestInit) => {

@@ -18,6 +18,7 @@ import {
 import { CHANGELOG_HIGHLIGHTS, type ChangelogEntry } from "./changelog";
 import { formatWhatsNewCard, whatsNewForUpdate } from "./whats-new";
 import { CLI_VERSION } from "./version";
+import { withoutModelPersistence } from "./default-model";
 import { copyCode } from "./copy-code";
 import { pickerEntry } from "./model-picker";
 import { openBrowser } from "./browser";
@@ -1193,7 +1194,7 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
           if (choice === "compact" && freeModel) {
             const originalModel = ctx.model;
             ctx.ui.setEditorText(text);
-            const switched = await pi.setModel(freeModel).catch(() => false);
+            const switched = await withoutModelPersistence(() => pi.setModel(freeModel)).catch(() => false);
             if (!switched) {
               ctx.ui.notify("Could not switch to the free model to compact. Your message is back in the editor.", "warning");
               return { action: "handled" as const };
@@ -1202,7 +1203,7 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
               // Leave a model the user picked during the compaction alone.
               if (originalModel && ctx.model?.provider === freeModel.provider && ctx.model?.id === freeModel.id) {
                 try {
-                  await pi.setModel(originalModel);
+                  await withoutModelPersistence(() => pi.setModel(originalModel));
                 } catch {
                   /* best-effort restore */
                 }

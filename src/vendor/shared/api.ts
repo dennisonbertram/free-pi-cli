@@ -570,6 +570,8 @@ export const ClientVersionResponseSchema = z.object({
         note: z.string().nullable().optional(),
         // Sent as true only, on a model that is listed but refuses every request.
         unavailable: z.boolean().optional(),
+        // Optional model checkpoint / snapshot label (e.g. "1214"). Absent when unknown or omitted.
+        checkpoint: z.string().optional(),
         // Only OpenRouter-routed rows; lets the website look up public model stats.
         stats_id: z.string().optional(),
         // Prompt cache on the model's normal route, in seconds (docs/prompt-cache-metadata.md). Absent = unknown; no `short` = lifetime unknown.

@@ -20,7 +20,7 @@ import {
   type CreateAgentSessionRuntimeFactory,
 } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { installModelPicker, setPickerEntries } from "../src/model-picker";
+import { CACHED_LIST_PICKER_NOTICE, installModelPicker, setPickerEntries } from "../src/model-picker";
 import { buildRuntimeOptions, installPiPatches, type LaunchOptions } from "../src/pi-launch";
 import { PROVIDER_NAME } from "../src/provider";
 import { createSessionAuth } from "../src/session-auth";
@@ -111,6 +111,10 @@ describe("pi-coding-agent / pi-tui monkey-patch contract", () => {
       "handleImportCommand",
       "handleModelCommand",
       "handleClearCommand",
+      "cycleThinkingLevel",
+      "selectThinkingLevel",
+      "cycleModel",
+      "bindCurrentSessionExtensions",
       "showOAuthSelector",
       "showStatus",
       "showError",
@@ -277,6 +281,46 @@ describe("pi-coding-agent / pi-tui monkey-patch contract", () => {
       expect(sel.filteredModels.some((i) => i.id === "deepseek-v4-flash")).toBe(true);
       expect(sel.filteredModels.some((i) => i.id === "claude-haiku-5-5")).toBe(false);
     } finally {
+      try {
+        (selector as unknown as { dispose?: () => void } | undefined)?.dispose?.();
+      } catch {}
+      await runtime.dispose();
+    }
+  });
+
+  test("real ModelSelectorComponent renders optional checkpoint and subtle cached-list notice", async () => {
+    const { runtime } = await createRealInteractiveMode();
+    let selector: ModelSelectorComponent | undefined;
+    try {
+      setPickerEntries(
+        [
+          { provider: PROVIDER_NAME, id: "deepseek-v4-flash", display_name: "DeepSeek V4 Flash", access: "free_unlimited", checkpoint: "1214" },
+          { provider: PROVIDER_NAME, id: "claude-haiku-5-5", display_name: "Claude Haiku 5.5", access: "premium_only", usage_x: "2.0" },
+        ],
+        { usingCachedList: () => true },
+      );
+      installModelPicker();
+      const fakeTui = { requestRender() {} } as unknown as ConstructorParameters<typeof ModelSelectorComponent>[0];
+      const session = runtime.session;
+      const modelRuntime = (runtime.services as { modelRuntime: ConstructorParameters<typeof ModelSelectorComponent>[2] }).modelRuntime;
+      selector = new ModelSelectorComponent(
+        fakeTui,
+        session.model,
+        modelRuntime,
+        [],
+        () => {},
+        () => {},
+      );
+      const sel = selector as unknown as {
+        listContainer: { children: Array<{ text?: string }> };
+        filterModels(q: string): void;
+      };
+      sel.filterModels("");
+      const texts = sel.listContainer.children.map((c) => c.text ?? "").join("\n");
+      expect(texts).toContain("(1214)");
+      expect(texts).toContain(CACHED_LIST_PICKER_NOTICE);
+    } finally {
+      setPickerEntries([]);
       try {
         (selector as unknown as { dispose?: () => void } | undefined)?.dispose?.();
       } catch {}

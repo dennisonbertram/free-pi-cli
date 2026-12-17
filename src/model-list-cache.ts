@@ -19,8 +19,21 @@ export const NO_LIST_NOTE = "Could not load the full model list. Restart Freepi 
 const MAX_AGE_MS = 24 * 3_600_000;
 
 const cachePath = (agentDir: string) => join(agentDir, "model-list-cache.json");
+function accountKeySegment(jwt: string | null | undefined): string {
+  if (!jwt) return "";
+  const parts = jwt.split(".");
+  if (parts.length === 3 && parts[1]) {
+    try {
+      const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as { sub?: unknown };
+      if (typeof payload.sub === "string" && payload.sub) return `sub:${payload.sub}`;
+    } catch {
+      // Not a decodable JWT; fall through to token hashing.
+    }
+  }
+  return `tok:${jwt}`;
+}
 const keyOf = (origin: string, jwt: string | null | undefined) =>
-  createHash("sha256").update(`${origin}\0${jwt ?? ""}`).digest("hex");
+  createHash("sha256").update(`${origin}\0${accountKeySegment(jwt)}`).digest("hex");
 
 function load(agentDir: string, key: string): SavedList | undefined {
   try {

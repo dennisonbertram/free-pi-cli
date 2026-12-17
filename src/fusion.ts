@@ -1,5 +1,6 @@
 import type { InlineExtension, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { withoutModelPersistence } from "./default-model";
 import { PROVIDER_NAME } from "./provider";
 
 /** Legacy id: still registered so saved settings and sessions resolve, but hidden from the picker. */
@@ -232,7 +233,7 @@ export function createFusionExtension(defaultModelId: string, ids: FusionIds = r
         if (!hasPremium || !isFusionModel(model) || (await hasPremium())) return false;
         ctx.ui.notify(FUSION_PREMIUM_REFUSAL, "warning");
         const fallback = ctx.modelRegistry.find(PROVIDER_NAME, defaultModelId);
-        if (fallback) await pi.setModel(fallback);
+        if (fallback) await withoutModelPersistence(() => pi.setModel(fallback));
         return true;
       };
       // Sync unless a premium check is needed, so selecting any other model switches tools at once.

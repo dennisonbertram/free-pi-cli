@@ -201,9 +201,10 @@ describe("createUsageToolExtension", () => {
           period_end: "2027-01-16T00:00:00.000Z",
           cancel_at_period_end: false,
           has_portal: false,
+          ad_free: false,
         },
       }),
-    ).toContain("plan: Mini (ad-free, ends Jan 16)");
+    ).toContain("plan: Mini (ends Jan 16)");
   });
 
   test("percentUsed rounds to a whole percent, clamps to 0..100, and treats a zero cap as fully used", () => {

@@ -44,7 +44,9 @@ function formatSubscriptionLine(sub: NonNullable<MeStatsResponse["subscription"]
     ? sub.period_end
     : endDate.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
   const verb = sub.source === "stripe_sub" && !sub.cancel_at_period_end ? "renews" : "ends";
-  return `plan: ${sub.plan_name} (ad-free, ${verb} ${dateLabel})`;
+  const adFree = sub.ad_free ?? sub.plan_id !== "mini";
+  const details = adFree ? `ad-free, ${verb} ${dateLabel}` : `${verb} ${dateLabel}`;
+  return `plan: ${sub.plan_name} (${details})`;
 }
 
 export function formatStats(stats: MeStatsResponse): string {

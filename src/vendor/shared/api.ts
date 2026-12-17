@@ -316,6 +316,8 @@ export const SubscriptionSurfaceSchema = z.object({
   period_end: z.string(),
   cancel_at_period_end: z.boolean(),
   has_portal: z.boolean(),
+  /** True for Pro and Max; false for Mini ($5 still shows ads). Optional for older server compatibility. */
+  ad_free: z.boolean().optional(),
 });
 export type SubscriptionSurface = z.infer<typeof SubscriptionSurfaceSchema>;
 

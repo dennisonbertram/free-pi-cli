@@ -37,6 +37,7 @@ import {
 
 export const VIDEO_TOOL_NAME = "create_video";
 export const RESUME_VIDEO_TOOL_NAME = "resume_video";
+export const VIDEO_READY_MESSAGE_TYPE = "free-pi-video-ready";
 
 export interface CreateVideoToolOptions {
   baseUrl: string;
@@ -50,6 +51,8 @@ export interface CreateVideoToolOptions {
   pollMs?: number;
   /** Test seam: subprocess/env knobs for reference_video_links downloads (video-link.ts). */
   linkDeps?: VideoLinkDeps;
+  /** Run confirmed interactive renders in the background and callback via pi.sendMessage when finished. */
+  background?: boolean;
 }
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // contract: each image <= 10 MiB decoded
@@ -592,6 +595,32 @@ export function createVideoToolExtension(opts: CreateVideoToolOptions): InlineEx
   return {
     name: "free-pi-video-tool",
     factory(pi: ExtensionAPI) {
+      const activeBgJobs = new Set<AbortController>();
+      const readyCards = new WeakMap<object, { path?: string; card?: Component }>();
+      if (typeof pi.on === "function") {
+        pi.on("session_shutdown", () => {
+          for (const ac of activeBgJobs) ac.abort();
+          activeBgJobs.clear();
+        });
+      }
+      if (typeof pi.registerMessageRenderer === "function") {
+        pi.registerMessageRenderer(VIDEO_READY_MESSAGE_TYPE, (message, _options, theme) => {
+          const msgObj = message as unknown as { content?: string; details?: { ok?: boolean; path?: string; cwd?: string } };
+          let state = readyCards.get(msgObj);
+          if (!state) {
+            state = {};
+            readyCards.set(msgObj, state);
+          }
+          const cwd = typeof msgObj.details?.cwd === "string" ? msgObj.details.cwd : (opts.cwd ?? process.cwd());
+          const text = typeof msgObj.content === "string" ? msgObj.content : "";
+          return renderVideoResult(
+            { content: [{ type: "text", text }], details: msgObj.details },
+            { cwd, showImages: true, state },
+            theme,
+          );
+        });
+      }
+
       pi.registerTool({
         name: VIDEO_TOOL_NAME,
         label: "Create Video",
@@ -651,6 +680,7 @@ export function createVideoToolExtension(opts: CreateVideoToolOptions): InlineEx
             ),
           ),
           name: nameParam,
+          wait: Type.Optional(Type.Boolean({ description: "Set true to block until the render finishes; omit (default) to run in the background and notify when ready" })),
         }),
         async execute(_id, params, signal, onUpdate, ctx) {
           const cwd = ctx?.cwd ?? opts.cwd ?? process.cwd();
@@ -866,12 +896,41 @@ export function createVideoToolExtension(opts: CreateVideoToolOptions): InlineEx
             if (typeof s.job_id !== "string" || s.job_id === "") {
               return fail("The server accepted the request but returned no job id. Tell the user; the charge may need to be checked before retrying.");
             }
-            return pollAndSave(opts, cwd, s.job_id, params.name ?? params.subject, signal, onUpdate, {
+            const seed = {
               model: s.model ?? q.model,
               price_usd: s.price_usd ?? q.price_usd,
               price_credits: s.price_credits ?? q.price_credits,
               duration_seconds: params.duration_seconds,
-            }, VIDEO_TOOL_NAME, setStatus);
+            };
+            const runInBackground = Boolean(opts.background && ctx.hasUI && !params.wait && typeof pi.sendMessage === "function");
+            if (runInBackground) {
+              const bgAc = new AbortController();
+              activeBgJobs.add(bgAc);
+              void pollAndSave(opts, cwd, s.job_id, params.name ?? params.subject, bgAc.signal, undefined, seed, VIDEO_TOOL_NAME, setStatus)
+                .then((res) => {
+                  if (bgAc.signal.aborted) return;
+                  const resultText = res.content.find((c) => c.type === "text")?.text ?? `Video job ${s.job_id} finished.`;
+                  const details = (res.details && typeof res.details === "object" ? { ...(res.details as Record<string, unknown>), cwd } : { cwd });
+                  pi.sendMessage(
+                    {
+                      customType: VIDEO_READY_MESSAGE_TYPE,
+                      content: resultText,
+                      display: true,
+                      details,
+                    },
+                    { triggerTurn: true, deliverAs: "followUp" },
+                  );
+                })
+                .catch(() => {})
+                .finally(() => {
+                  activeBgJobs.delete(bgAc);
+                });
+              return done(
+                `Started video render in the background (job ${s.job_id}, ${seed.model ?? modelName}, ${params.duration_seconds}s). You can keep chatting — I'll save it to videos/ and show the preview card here as soon as it finishes.`,
+                { ok: true, background: true, job_id: s.job_id, ...seed },
+              );
+            }
+            return pollAndSave(opts, cwd, s.job_id, params.name ?? params.subject, signal, onUpdate, seed, VIDEO_TOOL_NAME, setStatus);
           }
         },
         renderResult(result, _options, theme, context) {

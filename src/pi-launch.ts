@@ -619,7 +619,7 @@ export function buildRuntimeOptions(
   // launchPi's startup probes returned a usable model catalog — no tool, no prompt text otherwise.
   const videoToolExtension: InlineExtension | undefined =
     opts.videoModels !== undefined && opts.videoModels.length > 0
-      ? createVideoToolExtension({ baseUrl: opts.baseUrl, getToken: () => auth.getJwt(), models: opts.videoModels })
+      ? createVideoToolExtension({ baseUrl: opts.baseUrl, getToken: () => auth.getJwt(), models: opts.videoModels, background: true })
       : undefined;
 
   // 2026-09-01: one readable, server-owned line when a turn is rejected

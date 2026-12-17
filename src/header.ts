@@ -6,7 +6,7 @@
 import { THINKING_LABEL } from "./thinking-fold";
 import { isByoModel } from "@freepi/pi-ads";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
-import { Text, visibleWidth } from "@earendil-works/pi-tui";
+import { matchesKey, Text, visibleWidth } from "@earendil-works/pi-tui";
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -287,14 +287,25 @@ export function createHeaderExtension(opts: CreateHeaderExtensionOptions): Inlin
       });
       // Auto-compaction only; a manual /compact was the user's own request.
       let noteTimer: ReturnType<typeof setTimeout> | undefined;
+      let unsubWhatsNewEsc: (() => void) | undefined;
+      const clearWhatsNewEsc = () => {
+        if (!unsubWhatsNewEsc) return;
+        const u = unsubWhatsNewEsc;
+        unsubWhatsNewEsc = undefined;
+        u();
+      };
       pi.on("session_compact", (event, ctx) => {
         // pi rebuilds the chat when compaction ends, which would erase a note printed now; print just after.
         if (event.reason === "manual") return;
         clearTimeout(noteTimer);
         noteTimer = setTimeout(() => ctx.ui.notify(COMPACTION_NOTE, "info"), 250);
       });
-      pi.on("session_shutdown", () => clearTimeout(noteTimer));
+      pi.on("session_shutdown", () => {
+        clearTimeout(noteTimer);
+        clearWhatsNewEsc();
+      });
       pi.on("agent_start", (_e, ctx) => {
+        clearWhatsNewEsc();
         ctx.ui.setWidget(STARTUP_NOTES_WIDGET, undefined);
         ctx.ui.setWidget(WHATS_NEW_WIDGET, undefined);
       });
@@ -357,6 +368,17 @@ export function createHeaderExtension(opts: CreateHeaderExtensionOptions): Inlin
           const cardText = whatsNewCard.replace(/^\n+|\n+$/g, "");
           whatsNewCard = undefined;
           ctx.ui.setWidget(WHATS_NEW_WIDGET, (_tui: unknown, theme: ThemeLike) => new Text(theme.fg("accent", cardText), 1, 0));
+          clearWhatsNewEsc();
+          if (typeof ctx.ui.onTerminalInput === "function") {
+            unsubWhatsNewEsc = ctx.ui.onTerminalInput((data: string) => {
+              if (data === "\x1b" || matchesKey(data, "escape")) {
+                clearWhatsNewEsc();
+                ctx.ui.setWidget(WHATS_NEW_WIDGET, undefined);
+                return { consume: true };
+              }
+              return undefined;
+            });
+          }
         }
         if (notes?.length) {
           const text = notes.map((n) => n.replace(/^\n+|\n+$/g, "")).join("\n");

@@ -150,7 +150,7 @@ export function maybeWhatsNew(cliVersion: string, agentDir?: string): string | u
     return formatWhatsNewCard({
       title,
       entries,
-      footer: "Type /whats-new anytime to see recent releases.",
+      footer: "Press Esc to dismiss · /whats-new anytime",
     });
   } catch {
     return undefined;

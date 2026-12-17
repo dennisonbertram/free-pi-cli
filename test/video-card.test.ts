@@ -14,7 +14,7 @@ import {
   validateLocalVideo,
   type ExecFileSyncLike,
 } from "../src/video-card";
-import { renderVideoResult } from "../src/video-tool";
+import { createVideoToolExtension, renderVideoResult, VIDEO_READY_MESSAGE_TYPE, VIDEO_TOOL_NAME } from "../src/video-tool";
 
 const FAKE_MP4 = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00]);
 const FAKE_WEBM = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01]);
@@ -216,5 +216,95 @@ describe("video-card", () => {
     const lines = res.render(56);
     expect(lines.join("\n")).toContain("Saved video to videos/demo-a1b2c3.mp4");
     expect(lines.join("\n")).toContain("demo-a1b2c3.mp4");
+  });
+
+  test("create_video runs in the background when enabled and fires follow-up callback with VideoCard", async () => {
+    const sent: Array<{ msg: any; opts: any }> = [];
+    const tools: Record<string, any> = {};
+    const renderers: Record<string, any> = {};
+    const handlers: Record<string, () => void> = {};
+    const fakePi = {
+      registerTool: (t: any) => (tools[t.name] = t),
+      registerMessageRenderer: (type: string, fn: any) => (renderers[type] = fn),
+      sendMessage: (msg: any, opts: any) => sent.push({ msg, opts }),
+      on: (ev: string, fn: () => void) => (handlers[ev] = fn),
+    };
+    let polls = 0;
+    const fakeFetch = (async (url: string) => {
+      if (url.endsWith("/tools/video/quote")) {
+        return new Response(JSON.stringify({ price_credits: 1000, price_usd: "0.10", model: "wan-3.0", resolution: "480p", duration_seconds: 3, premium_balance_credits: 5000 }));
+      }
+      if (url.endsWith("/tools/video")) {
+        return new Response(JSON.stringify({ job_id: "job-bg-1", price_credits: 1000, model: "wan-3.0" }));
+      }
+      if (url.endsWith("/tools/video/job-bg-1")) {
+        polls += 1;
+        return new Response(JSON.stringify({ status: polls >= 2 ? "completed" : "running", model: "wan-3.0" }));
+      }
+      if (url.endsWith("/tools/video/job-bg-1/file")) {
+        return new Response(FAKE_MP4, { headers: { "content-type": "video/mp4" } });
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const ext = createVideoToolExtension({
+      baseUrl: "https://api.example.test",
+      getToken: () => "tok",
+      fetchImpl: fakeFetch,
+      cwd: dir,
+      pollMs: 5,
+      background: true,
+      models: [{
+        id: "wan-3.0",
+        name: "Wan 3.0",
+        summary: "Fast video",
+        durations: [3, 5],
+        resolutions: [{ id: "480p", credits_per_second: 333 }],
+        accepts: { text: true, start_image: false, end_image: false, reference_images: 0, reference_videos: 0 },
+      } as any],
+    });
+    (typeof ext === "function" ? ext : ext.factory)(fakePi as any);
+
+    const res = await tools[VIDEO_TOOL_NAME].execute(
+      "call-1",
+      {
+        model: "wan-3.0",
+        duration_seconds: 3,
+        aspect_ratio: "16:9",
+        subject: "pickle",
+        beats: ["pickle sits in barber chair"],
+        camera: "medium close-up",
+        setting: "barbershop",
+        lighting: "warm studio",
+        style: "realistic",
+        audio: "scissors snipping",
+        avoid: "text",
+      },
+      undefined,
+      undefined,
+      { hasUI: true, cwd: dir, ui: { confirm: async () => true, setStatus: () => {} } },
+    );
+
+    // Returns immediately without blocking the agent turn
+    expect(res.details.background).toBe(true);
+    expect(res.details.job_id).toBe("job-bg-1");
+    expect(res.content[0].text).toContain("Started video render in the background");
+
+    // Wait briefly for the 5ms background poll to finish and invoke pi.sendMessage
+    for (let i = 0; i < 40 && sent.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(sent.length).toBe(1);
+    expect(sent[0]!.msg.customType).toBe(VIDEO_READY_MESSAGE_TYPE);
+    expect(sent[0]!.msg.display).toBe(true);
+    expect(sent[0]!.opts).toEqual({ triggerTurn: true, deliverAs: "followUp" });
+    expect(sent[0]!.msg.details.ok).toBe(true);
+    expect(sent[0]!.msg.details.path).toMatch(/^videos\/.+\.mp4$/);
+
+    // Message renderer renders the inline VideoCard
+    setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+    const comp = renderers[VIDEO_READY_MESSAGE_TYPE](sent[0]!.msg, {}, theme);
+    expect(comp.card).toBeDefined();
+    expect(comp.render(60).join("\n")).toContain(sent[0]!.msg.details.path);
   });
 });

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { link, lstat, mkdir, open, rename, stat, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, stat, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { atomicRename } from "./atomic-rename";
 
 export interface StoredCredentials {
   token: string;
@@ -156,7 +157,7 @@ export async function saveJwt(
         if (opts.replaceToken !== undefined && (await loadCredentials(credentialsPath))?.token !== opts.replaceToken) {
           throw new CredentialsChangedError();
         }
-        await rename(temporaryPath, credentialsPath);
+        await atomicRename(temporaryPath, credentialsPath);
       });
     }
   } finally {
@@ -201,7 +202,7 @@ async function clearLocked(
     `.${basename(credentialsPath)}.logout-${process.pid}-${(opts.id ?? randomUUID)()}`,
   );
   try {
-    await rename(credentialsPath, quarantinePath);
+    await atomicRename(credentialsPath, quarantinePath);
   } catch (err) {
     if (errorCode(err) === "ENOENT") {
       return (await loadCredentials(credentialsPath)) ? "replaced" : "cleared";

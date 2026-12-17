@@ -21,15 +21,20 @@ import * as zlib from "node:zlib";
 export function zstdSupportError(
   zlibModule: { createZstdDecompress?: unknown } = zlib,
   nodeVersion: string = process.versions.node,
+  platform: NodeJS.Platform = process.platform,
 ): string | null {
   if (typeof zlibModule.createZstdDecompress === "function") return null;
+  const upgradeCmd =
+    platform === "win32"
+      ? `  winget install OpenJS.NodeJS.LTS     # then re-run:  npx -y free-pi-cli@latest`
+      : `  nvm install 22     # then re-run:  npx -y free-pi-cli@latest`;
   return [
     `free-pi-cli can't run on Node ${nodeVersion}.`,
     ``,
     `The pi agent needs Node with zstd support (Node >= 22.15, or >= 23.8 on the`,
     `Current line) — older Node crashes mid-request inside the agent. Upgrade Node:`,
     ``,
-    `  nvm install 22     # then re-run:  npx -y free-pi-cli@latest`,
+    upgradeCmd,
     ``,
     `(or update your system Node to the latest LTS.)`,
   ].join("\n");

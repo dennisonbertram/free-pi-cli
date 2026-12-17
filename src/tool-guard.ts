@@ -230,11 +230,24 @@ function globRegex(glob: string, platform: NodeJS.Platform): RegExp {
   return new RegExp(`^${re}$`, platform === "darwin" || platform === "win32" ? "i" : "");
 }
 
+function expandHomeAndAgentDir(raw: string, agentDir: string, platform: NodeJS.Platform): string {
+  let t = raw.replace(/^\$\{?HOME\}?(?=[\\/]|$)/, "~").replace(/^\$\{?PI_CODING_AGENT_DIR\}?(?=[\\/]|$)/, agentDir);
+  if (platform === "win32") {
+    // PowerShell ($env:USERPROFILE, $env:HOME, ${env:USERPROFILE}) and cmd (%USERPROFILE%, %HOME%), case-insensitive.
+    t = t
+      .replace(/^\$\{?env:(?:USERPROFILE|HOME)\}?(?=[\\/]|$)/i, "~")
+      .replace(/^%(?:USERPROFILE|HOME)%(?=[\\/]|$)/i, "~")
+      .replace(/^\$\{?env:PI_CODING_AGENT_DIR\}?(?=[\\/]|$)/i, agentDir)
+      .replace(/^%PI_CODING_AGENT_DIR%(?=[\\/]|$)/i, agentDir);
+  }
+  return t;
+}
+
 /** One word of a bash command names a credential file (directly, through a symlink, or as a glob that matches one). Never throws. */
 function wordTargetsCredential(raw: string, agentDir: string, place: GuardPlace, creds: readonly string[]): boolean {
   try {
     const { cwd, home, platform } = place;
-    const t = raw.replace(/^\$\{?HOME\}?(?=[\\/]|$)/, "~").replace(/^\$\{?PI_CODING_AGENT_DIR\}?(?=[\\/]|$)/, agentDir);
+    const t = expandHomeAndAgentDir(raw, agentDir, platform);
     const abs = resolveLikePi(t, cwd, home, platform);
     if (/[*?[{]/.test(t)) {
       const re = globRegex(abs, platform);
@@ -298,7 +311,7 @@ function bashReason(cmd: string, agentDir: string, place: GuardPlace, creds: rea
     // `cd ~ && rg x`: later segments run in the new folder.
     const cd = segment.match(/^\s*cd\s+(\S+)\s*$/);
     if (cd) {
-      const dir = cd[1]!.replace(/^['"]|['"]$/g, "").replace(/^\$\{?HOME\}?(?=[\\/]|$)/, "~").replace(/^\$\{?PI_CODING_AGENT_DIR\}?(?=[\\/]|$)/, agentDir);
+      const dir = expandHomeAndAgentDir(cd[1]!.replace(/^['"]|['"]$/g, ""), agentDir, at.platform);
       at = { ...at, cwd: resolveLikePi(dir, at.cwd, at.home, at.platform) };
       continue;
     }

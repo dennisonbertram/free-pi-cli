@@ -12,7 +12,8 @@ export type InstallMethod = "npx" | "global" | "unknown";
 // for npm -g, or another package manager's global root — is a real install.
 // A project-local node_modules/free-pi-cli is ambiguous (npm-script or local-bin
 // launch), so only known global roots count.
-const PACKAGE_DIR_PATH = /([\\/]lib[\\/]node_modules|[\\/]npm[\\/]node_modules|[\\/]\.bun[\\/]install[\\/]global[\\/]node_modules)[\\/]free-pi-cli([\\/]|$)/;
+const PACKAGE_DIR_PATH =
+  /([\\/]lib[\\/]node_modules|[\\/]npm[\\/]node_modules|[\\/]nodejs[\\/]node_modules|[\\/]nvm[\\/]v[^\\/]+[\\/]node_modules|[\\/]\.bun[\\/]install[\\/]global[\\/]node_modules)[\\/]free-pi-cli([\\/]|$)/i;
 
 /**
  * The launch path, from npm's environment markers and the resolved script path.
@@ -36,15 +37,18 @@ export interface BlockedUpdate {
   method: InstallMethod;
   /** FREEPI_AUTO_UPDATED's value when an automatic relaunch already ran and still landed below the minimum. */
   autoUpdatedTo?: string;
+  /** Injected in tests; defaults to process.platform. */
+  platform?: NodeJS.Platform;
 }
 
 /** The exit-1 text when a required update could not update the CLI itself. */
 export function blockUpdateMessage(info: BlockedUpdate): string {
   const required = info.required ?? info.latest;
+  const cdHint = (info.platform ?? process.platform) === "win32" ? "cd %USERPROFILE%" : "cd ~";
   const head =
     `free-pi-cli ${info.running} is below the required minimum${required ? ` (${required})` : ""}.` +
     (info.autoUpdatedTo ? ` The automatic update to ${info.autoUpdatedTo} did not take.` : "") +
-    " From a trusted folder (for example: cd ~), run:";
+    ` From a trusted folder (for example: ${cdHint}), run:`;
   if (info.method === "global") return `${head}\n  npm i -g free-pi-cli@latest`;
   if (info.method === "npx") {
     return (

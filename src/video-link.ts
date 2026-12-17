@@ -83,7 +83,8 @@ export function resolveOnPath(command: string, env: NodeJS.ProcessEnv, platform:
     win && !command.includes(".")
       ? [command, ...(env.PATHEXT ?? ".COM;.EXE").split(";").filter((ext) => WIN_SPAWNABLE_EXT.test(ext)).map((ext) => `${command}${ext}`)]
       : [command];
-  for (const dir of dirs) {
+  for (const rawDir of dirs) {
+    const dir = win ? rawDir.trim().replace(/^"+|"+$/g, "") : rawDir;
     if (!dir) continue;
     for (const name of names) {
       const candidate = `${dir}/${name}`;

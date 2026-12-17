@@ -78,6 +78,7 @@ export interface RelaunchDeps {
   execPath: string;
   exists?: (path: string) => boolean;
   mkdtemp?: (prefix: string) => string;
+  rmDir?: (dir: string) => void;
   spawn: (
     cmd: string,
     args: string[],
@@ -94,12 +95,13 @@ export interface RelaunchDeps {
   extraEnv?: Record<string, string>;
 }
 
-function brokenNpmMessage(execPath: string): string {
+function brokenNpmMessage(execPath: string, platform: NodeJS.Platform): string {
   const nvm = /[\\/]\.nvm[\\/]versions[\\/]node[\\/]v([^\\/]+)[\\/]/.exec(execPath);
+  const cdHome = platform === "win32" ? "cd %USERPROFILE%" : "cd ~";
   // Run from the home folder: on Windows cmd looks in the current directory first, and a project folder is not trusted.
   const fix = nvm
-    ? `To fix it, from your home folder (cd ~), reinstall Node ${nvm[1]} with nvm, then run:\n  npm i -g free-pi-cli@latest`
-    : "To fix it, from your home folder (cd ~), reinstall Node or npm for that Node, then run:\n  npm i -g free-pi-cli@latest";
+    ? `To fix it, from your home folder (${cdHome}), reinstall Node ${nvm[1]} with nvm, then run:\n  npm i -g free-pi-cli@latest`
+    : `To fix it, from your home folder (${cdHome}), reinstall Node or npm for that Node, then run:\n  npm i -g free-pi-cli@latest`;
   return `Freepi could not update itself. The npm that belongs to the Node it is running on (${execPath}) is missing or broken.\n${fix}`;
 }
 
@@ -123,7 +125,7 @@ export async function relaunchViaNpx(latest: string | undefined, deps: RelaunchD
   // (resolveNpmCliPath is the shared trust boundary; see npm-cli.ts).
   const npxCliPath = resolveNpmCliPath("npx-cli.js", { execPath: deps.execPath, platform: deps.platform, exists: deps.exists });
   if (!npxCliPath) {
-    deps.onSkip?.(brokenNpmMessage(deps.execPath));
+    deps.onSkip?.(brokenNpmMessage(deps.execPath, deps.platform));
     return undefined;
   }
   const childEnv = npmChildEnv(env, deps.execPath, deps.cwd, deps.homedir, deps.platform);
@@ -167,10 +169,11 @@ export async function relaunchViaNpx(latest: string | undefined, deps: RelaunchD
       // foreground group (us, npx, the CLI), so forwarding it would multiply it.
       // We only need a no-op handler so we outlive the child and can report its
       // status. SIGTERM/SIGHUP are sent to us alone, so those are forwarded (SIGHUP as SIGTERM).
-      // Windows: the console delivers Ctrl+C to the whole group and child.kill()
-      // would only hit the outer cmd.exe, so install nothing there.
+      // Windows: the console also delivers Ctrl+C to the whole group; installing
+      // the same no-op SIGINT handler keeps this waiting parent alive until the
+      // child exits so readyDir cleanup runs and the child's exit code is returned.
       const handlers: Array<[NodeJS.Signals, () => void]> = win
-        ? []
+        ? [["SIGINT", () => {}]]
         : [
             ["SIGINT", () => {}],
             ["SIGTERM", () => void child.kill("SIGTERM")],
@@ -191,6 +194,10 @@ export async function relaunchViaNpx(latest: string | undefined, deps: RelaunchD
       });
     });
   } finally {
-    rmSync(readyDir, { recursive: true, force: true });
+    try {
+      (deps.rmDir ?? ((dir: string) => rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })))(readyDir);
+    } catch {
+      // Best-effort cleanup: Windows Defender or the search indexer can briefly hold readyDir open.
+    }
   }
 }

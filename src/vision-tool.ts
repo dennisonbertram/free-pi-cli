@@ -7,7 +7,9 @@
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
+import { getCapabilities, Text, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { createImageCard } from "./image-card";
 
 export const VISION_TOOL_NAME = "look_at_image";
 
@@ -17,6 +19,8 @@ export interface CreateVisionToolOptions {
   fetchImpl?: typeof fetch;
   /** Project directory images must live in. Defaults to process.cwd(). */
   cwd?: string;
+  /** Additional allowlisted directories (e.g. session clipboard paste cache). */
+  allowedRoots?: string[];
 }
 
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -75,14 +79,22 @@ function outside(root: string, p: string): boolean {
   return rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
 }
 
-export function load(cwd: string, path: string, fs: VisionFs = realFs): Loaded {
+export function load(cwd: string, path: string, fs: VisionFs = realFs, extraRoots: readonly string[] = []): Loaded {
   let fd: number | undefined;
   try {
     const root = fs.realpathSync(cwd);
+    const rawRoots = [resolve(cwd), ...extraRoots.map((r) => resolve(r))];
+    const realRoots = [root];
+    for (const r of extraRoots) {
+      try { realRoots.push(fs.realpathSync(r)); } catch { /* extra root may not exist yet */ }
+    }
     const target = resolve(root, path);
+    const rawTarget = resolve(cwd, path);
     // Refuse an obvious escape before touching the file, so the reply never reveals whether an outside file exists.
     // (cwd may itself sit behind a symlink, e.g. /var -> /private/var, so accept either spelling.)
-    if (outside(root, target) && outside(resolve(cwd), resolve(cwd, path))) return { ok: false, text: OUTSIDE };
+    const inAnyReal = realRoots.some((r) => !outside(r, target));
+    const inAnyRaw = rawRoots.some((r) => !outside(r, rawTarget) || !outside(r, target));
+    if (!inAnyReal && !inAnyRaw) return { ok: false, text: OUTSIDE };
     // Stat BEFORE open: a named pipe, socket or device opened for read blocks
     // the event loop; the file-type check must run first (issue #1211).
     // statSync follows symlinks, so a link to a non-regular file is refused too.
@@ -92,7 +104,7 @@ export function load(cwd: string, path: string, fs: VisionFs = realFs): Loaded {
     // wait; the fstat below then refuses the non-regular file (issue #1211).
     fd = fs.openSync(target, constants.O_RDONLY | constants.O_NONBLOCK);
     const real = fs.realpathSync(target);
-    if (outside(root, real)) return { ok: false, text: OUTSIDE };
+    if (realRoots.every((r) => outside(r, real))) return { ok: false, text: OUTSIDE };
     const st = fs.fstatSync(fd);
     const at = fs.statSync(real);
     if (st.dev !== at.dev || st.ino !== at.ino) return { ok: false, text: OUTSIDE };
@@ -137,7 +149,7 @@ export function createVisionToolExtension(opts: CreateVisionToolOptions): Inline
           question: Type.String({ minLength: 1, maxLength: 2000, description: "One specific question about the image" }),
         }),
         async execute(_id, params, signal) {
-          const img = load(opts.cwd ?? process.cwd(), params.path);
+          const img = load(opts.cwd ?? process.cwd(), params.path, realFs, opts.allowedRoots ?? []);
           if (!img.ok) return fail(img.text);
           try {
             const timeout = AbortSignal.timeout(TIMEOUT_MS);
@@ -164,6 +176,33 @@ export function createVisionToolExtension(opts: CreateVisionToolOptions): Inline
             if (e instanceof Error && e.name === "AbortError") return fail("The vision request was cancelled.");
             return fail("The vision request failed.");
           }
+        },
+        renderResult(res, _options, theme, ctx) {
+          const d = res.details as { ok?: boolean; path?: string } | undefined;
+          const imgPath = d?.path ?? (ctx.args as { path?: string } | undefined)?.path;
+          const text = res.content.find((c) => c.type === "text")?.text ?? "";
+          const textBlock = new Text(theme.fg("toolOutput", text), 0, 0);
+          let card: Component | undefined;
+          if (d?.ok && imgPath && ctx.showImages && getCapabilities().images) {
+            const st = ctx.state as { path?: string; card?: Component };
+            if (st.path !== imgPath) {
+              st.path = imgPath;
+              st.card = createImageCard({
+                cwd: opts.cwd ?? ctx.cwd,
+                path: imgPath,
+                showImages: ctx.showImages,
+                allowedRoots: [opts.cwd ?? ctx.cwd, ...(opts.allowedRoots ?? [])],
+                theme,
+              });
+            }
+            card = st.card;
+          }
+          return {
+            card,
+            render: (w: number) => (card ? [...textBlock.render(w), "", ...card.render(w)] : textBlock.render(w)),
+            handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined => card?.handleMouse?.(event),
+            invalidate: () => { textBlock.invalidate(); card?.invalidate(); },
+          };
         },
       });
     },

@@ -698,4 +698,15 @@ describe("fetchLinkClip", () => {
       expect(r.text).toContain("Nothing was charged");
     }
   });
+
+  test("resolveOnPath strips surrounding quotes from Windows PATH entries", () => {
+    const exists = (p: string) => p === "C:\\Program Files\\yt-dlp/yt-dlp.EXE";
+    const resolved = resolveOnPath(
+      "yt-dlp",
+      { PATH: '"C:\\Program Files\\yt-dlp";""', PATHEXT: ".COM;.EXE" },
+      "win32",
+      exists,
+    );
+    expect(resolved).toBe("C:\\Program Files\\yt-dlp/yt-dlp.EXE");
+  });
 });

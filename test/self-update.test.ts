@@ -6,6 +6,7 @@ import { delimiter, dirname, join, sep } from "node:path";
 import { createRealSpawn } from "../src/real-spawn";
 import { EventEmitter } from "node:events";
 import {
+  isInsideGlobalRoot,
   maybeSelfUpdate,
   recordSelfUpdateFailure,
   selfUpdateFailurePath,
@@ -516,5 +517,162 @@ describe("startBackgroundSelfUpdate — non-blocking background staging", () => 
     });
     expect(status).toBe("skipped");
     expect(calls.some((c) => c.args[1] === "install")).toBe(false);
+  });
+
+  test("passes windowsHide: true to background npm spawns", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "fp-bg-hide-"));
+    const seenOpts: Array<{ windowsHide?: boolean }> = [];
+    const spawnAsync = (_cmd: string, args: string[], opts: { windowsHide?: boolean }) => {
+      seenOpts.push(opts);
+      const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; kill: () => boolean };
+      child.stdout = new EventEmitter();
+      child.kill = () => true;
+      queueMicrotask(() => {
+        if (args[1] === "root") child.stdout.emit("data", Buffer.from(`${NPM_ROOT_OK}\n`));
+        child.emit("close", 0);
+      });
+      return child;
+    };
+    const status = await startBackgroundSelfUpdate("0.3.0", {
+      env: {},
+      autoUpdateEnabled: () => true,
+      cliRealpath: CLI_REALPATH_GLOBAL,
+      execPath: FAKE_EXEC,
+      platform: process.platform,
+      exists: () => true,
+      cliVersion: "0.2.0",
+      stateDir,
+      spawnAsync: spawnAsync as never,
+    });
+    expect(status).toBe("updated");
+    expect(seenOpts).toHaveLength(2);
+    expect(seenOpts.every((o) => o.windowsHide === true)).toBe(true);
+  });
+
+  test("win32 timeout kills process tree with taskkill /T /F /PID <pid> and windowsHide: true", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "fp-bg-win-to-"));
+    const taskkillCalls: Array<{ cmd: string; args: string[]; opts: { stdio: string; windowsHide: boolean } }> = [];
+    let directKillCount = 0;
+    const spawnAsync = () => {
+      const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; kill: () => boolean; pid: number };
+      child.stdout = new EventEmitter();
+      child.pid = 4242;
+      child.kill = () => {
+        directKillCount++;
+        return true;
+      };
+      return child;
+    };
+    const status = await startBackgroundSelfUpdate("0.3.0", {
+      env: {},
+      autoUpdateEnabled: () => true,
+      cliRealpath: "C:\\Users\\Alice\\AppData\\Roaming\\npm\\node_modules\\free-pi-cli\\dist\\index.js",
+      execPath: "C:\\Program Files\\nodejs\\node.exe",
+      platform: "win32",
+      exists: () => true,
+      cliVersion: "0.2.0",
+      stateDir,
+      rootTimeoutMs: 15,
+      spawnAsync: spawnAsync as never,
+      spawnTaskkill: (cmd, args, opts) => {
+        taskkillCalls.push({ cmd, args, opts });
+        return { on: () => {}, unref: () => {} };
+      },
+    });
+    expect(status).toBe("failed");
+    expect(taskkillCalls).toEqual([
+      { cmd: "taskkill", args: ["/T", "/F", "/PID", "4242"], opts: { stdio: "ignore", windowsHide: true } },
+    ]);
+    expect(directKillCount).toBe(0);
+  });
+
+  test("win32 timeout falls back to child.kill() when taskkill fails to spawn", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "fp-bg-win-fb-"));
+    let directKillCount = 0;
+    const spawnAsync = () => {
+      const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; kill: () => boolean; pid: number };
+      child.stdout = new EventEmitter();
+      child.pid = 4243;
+      child.kill = () => {
+        directKillCount++;
+        return true;
+      };
+      return child;
+    };
+    const status = await startBackgroundSelfUpdate("0.3.0", {
+      env: {},
+      autoUpdateEnabled: () => true,
+      cliRealpath: "C:\\Users\\Alice\\AppData\\Roaming\\npm\\node_modules\\free-pi-cli\\dist\\index.js",
+      execPath: "C:\\Program Files\\nodejs\\node.exe",
+      platform: "win32",
+      exists: () => true,
+      cliVersion: "0.2.0",
+      stateDir,
+      rootTimeoutMs: 15,
+      spawnAsync: spawnAsync as never,
+      spawnTaskkill: () => {
+        throw new Error("ENOENT");
+      },
+    });
+    expect(status).toBe("failed");
+    expect(directKillCount).toBe(1);
+  });
+});
+
+describe("isInsideGlobalRoot — Windows canonicalization and case-insensitivity", () => {
+  test("win32 compares drive letters and paths case-insensitively", () => {
+    expect(
+      isInsideGlobalRoot(
+        "c:\\users\\alice\\appdata\\roaming\\npm\\node_modules\\free-pi-cli\\dist\\index.js",
+        "C:\\Users\\ALICE\\AppData\\Roaming\\npm\\node_modules",
+        "win32",
+      ),
+    ).toBe(true);
+  });
+
+  test("win32 canonicalizes via realpath (e.g. 8.3 short paths / junctions) and falls back to win32.resolve", () => {
+    const realpath = (p: string) => {
+      if (p.includes("ALICE~1")) return p.replace("ALICE~1", "AliceLongName");
+      throw new Error("ENOENT");
+    };
+    expect(
+      isInsideGlobalRoot(
+        "C:\\Users\\AliceLongName\\AppData\\Roaming\\npm\\node_modules\\free-pi-cli\\dist\\index.js",
+        "c:\\users\\ALICE~1\\AppData\\Roaming\\npm\\node_modules",
+        "win32",
+        realpath,
+      ),
+    ).toBe(true);
+  });
+
+  test("win32 still rejects sibling directories sharing a prefix regardless of case", () => {
+    expect(
+      isInsideGlobalRoot(
+        "c:\\users\\alice\\appdata\\roaming\\npm\\node_modules-evil\\free-pi-cli\\dist\\index.js",
+        "C:\\Users\\Alice\\AppData\\Roaming\\npm\\node_modules",
+        "win32",
+      ),
+    ).toBe(false);
+  });
+
+  test("maybeSelfUpdate and startBackgroundSelfUpdate accept case-mismatched win32 globalRoot", async () => {
+    const winRoot = "C:\\Users\\ALICE\\AppData\\Roaming\\npm\\node_modules";
+    const winCli = "c:\\users\\alice\\appdata\\roaming\\npm\\node_modules\\free-pi-cli\\dist\\index.js";
+    const { spawn, calls } = spawnRecorder((_cmd, args) =>
+      args[1] === "root" ? { status: 0, stdout: `${winRoot}\r\n` } : { status: 0, stdout: "" },
+    );
+    const outcome = await maybeSelfUpdate(
+      "notice",
+      "0.3.0",
+      baseDeps({
+        spawn,
+        platform: "win32",
+        execPath: "C:\\Program Files\\nodejs\\node.exe",
+        exists: () => true,
+        cliRealpath: winCli,
+      }),
+    );
+    expect(outcome).toBe("updated-continue");
+    expect(calls.some((c) => c.args[1] === "install")).toBe(true);
   });
 });

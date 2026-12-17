@@ -187,25 +187,28 @@ export function createAdsExtension(opts: CreateAdsExtensionOptions): InlineExten
       // The launch ad covers the first message only while it is still that account's and still fresh (a /login after the guest
       // start, or a long wait before the first prompt, means the first message needs its own request).
       const LAUNCH_AD_MAX_AGE_MS = 60 * 60_000;
+      const isPrivateTeeModel = (model: { provider?: string } | undefined): boolean => model?.provider === "free-pi-private";
       const settleRun = () => {
-        if (byoRun && !byoRun.escalated) opts.onByoTurn?.(byoRun.provider);
+        if (byoRun && !byoRun.escalated && !isPrivateTeeModel({ provider: byoRun.provider })) opts.onByoTurn?.(byoRun.provider);
         byoRun = undefined;
         setByoRun(false);
       };
       const newMessage = async (ctx: ExtensionContext, prompt: string | undefined, queued: boolean) => {
         const byo = isByoModel(ctx.model);
-        // Durable, at input time: this message was sent on the user's own key, so it is never ad context, even after a kill and
-        // /resume before any reply (api.ts privateMessageIndexes).
-        if (byo) pi.appendEntry(BYO_INPUT_ENTRY, byoInputData(prompt ?? ""));
+        const privateTee = isPrivateTeeModel(ctx.model);
+        const suppressAds = byo || privateTee;
+        // Durable, at input time: this message was sent on the user's own key or private TEE, so it is never ad context,
+        // even after a kill and /resume before any reply (api.ts privateMessageIndexes).
+        if (suppressAds) pi.appendEntry(BYO_INPUT_ENTRY, byoInputData(prompt ?? ""));
         if (queued) {
-          // A message typed during a run joins that run. On the user's key, or in a run on the user's key, it fetches nothing (a
-          // free-pi request in the run escalates it through the header hook); otherwise one ad per user message, as before.
-          if (byo || byoRun) return;
+          // A message typed during a run joins that run. On the user's key or private TEE, it fetches nothing;
+          // otherwise one ad per user message, as before.
+          if (suppressAds || byoRun) return;
         } else {
           settleRun(); // a new run starts only after the previous one is over
         }
-        if (!queued && byo) {
-          // A run on the user's own key: no /ads/next, no banner. The launch ad is spent so the next free-pi message asks for its own.
+        if (!queued && suppressAds) {
+          // A run on the user's own key or private TEE: no /ads/next, no banner. The launch ad is spent so the next free-pi message asks for its own.
           byoRun = { provider: ctx.model!.provider, escalated: false };
           setByoRun(true);
           launchTurnUnused = false;

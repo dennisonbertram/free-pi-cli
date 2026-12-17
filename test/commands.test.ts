@@ -258,7 +258,7 @@ describe("/update (runUpdate)", () => {
       {
         cmd: FAKE_EXEC,
         args: [WIN_NPM_CLI, "install", "-g", "free-pi-cli@latest"],
-        options: { stdio: "ignore", shell: false, cwd: "C:\\Users\\victim", env: { PATH: "C:\\tools", ComSpec: "C:\\Windows\\System32\\cmd.exe" } },
+        options: { stdio: "ignore", shell: false, windowsHide: true, cwd: "C:\\Users\\victim", env: { PATH: "C:\\tools", ComSpec: "C:\\Windows\\System32\\cmd.exe" } },
       },
     ]);
     expect(notes.at(-1)?.msg).toContain("Updated");
@@ -273,7 +273,7 @@ describe("/update (runUpdate)", () => {
       {
         cmd: execPath,
         args: [posix.join("/fake/node", "lib", "node_modules", "npm", "bin", "npm-cli.js"), "install", "-g", "free-pi-cli@latest"],
-        options: { stdio: "ignore", shell: false, cwd: "/home/victim", env: { PATH: "/fake/node/bin" } },
+        options: { stdio: "ignore", shell: false, windowsHide: true, cwd: "/home/victim", env: { PATH: "/fake/node/bin" } },
       },
     ]);
   });

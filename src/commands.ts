@@ -57,6 +57,7 @@ import { notifyAllowance } from "./allowance-counter";
 import { EXACT_SEMVER, npmChildEnv, resolveNpmCliPath } from "./npm-cli";
 import { withGlobalInstallLock } from "./self-update";
 import type { ExperimentVariant } from "@freepi/shared";
+import type { VerifiedEnclaveProof } from "./timp-e2ee";
 
 export interface CreateCommandsOptions {
   baseUrl: string;
@@ -75,6 +76,10 @@ export interface CreateCommandsOptions {
   nodeVersion?: string;
   /** Injected in tests; defaults to process.platform. */
   platform?: NodeJS.Platform;
+  /** Injected in tests; defaults to process.execPath (used by /reverse-engineer-anything on win32). */
+  execPath?: string;
+  /** Injected in tests; defaults to fs.existsSync (used by /reverse-engineer-anything on win32). */
+  exists?: (path: string) => boolean;
   /** Set after a successful /login so the next restart uses the GitHub JWT. */
   credentialsPath?: string;
   agentDir?: string;
@@ -88,6 +93,8 @@ export interface CreateCommandsOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Sticky guest-handoff variant. Missing = control. */
   variant?: ExperimentVariant | (() => ExperimentVariant | undefined);
+  /** Verified TIMP-E2EE-v1 enclave proofs for /proof (when private TEE models are active). */
+  getTimpProofs?: () => VerifiedEnclaveProof[];
   /** The default model id, used for /import's summary call. */
   model?: string;
   /** Where /import looks for ~/.claude and ~/.codex. Injected in tests; defaults to the user's home. */
@@ -261,6 +268,7 @@ async function defaultInstallLatest(deps: UpdateDeps, pkgSpec: string): Promise<
         const child = spawnImpl(execPath, [npmCli, "install", "-g", pkgSpec], {
           stdio: "ignore",
           shell: false,
+          windowsHide: true,
           // Never the project folder: npm must not read a hostile repo's .npmrc.
           // Same boundary as createRealSpawn (real-spawn.ts).
           cwd: home,
@@ -782,8 +790,22 @@ export function loadRea(pi: Pick<ExtensionAPI, "registerMcpServer" | "getMcpServ
     ctx.ui.notify("REA is already loaded in this session.", "info");
     return;
   }
-  const win = (opts.platform ?? process.platform) === "win32";
-  const server = opts.reaServer ?? (win ? { command: "cmd.exe", args: ["/d", "/c", "npx", ...REA_ARGS] } : { command: "npx", args: REA_ARGS });
+  const platform = opts.platform ?? process.platform;
+  const win = platform === "win32";
+  let server = opts.reaServer;
+  if (!server) {
+    if (win) {
+      const execPath = opts.execPath ?? process.execPath;
+      const npxCli = resolveNpmCliPath("npx-cli.js", { execPath, platform, exists: opts.exists });
+      if (!npxCli) {
+        ctx.ui.notify("Couldn't find npm's npx-cli.js beside Node — reinstall Node or update npm to load REA.", "error");
+        return;
+      }
+      server = { command: execPath, args: [npxCli, ...REA_ARGS] };
+    } else {
+      server = { command: "npx", args: REA_ARGS };
+    }
+  }
   try {
     // 300 s per request: the first npx download and native decompiles can outlast pi's 60 s default.
     pi.registerMcpServer("rea", { ...server, exposure: "codemode", description: REA_DESCRIPTION, timeout: 300 });
@@ -1238,6 +1260,34 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
         description: "Load reverse-engineering tools (REA: binaries, apps, APKs, websites) for this session.",
         handler: async (_args, ctx) => loadRea(pi, opts, ctx),
       });
+      if (opts.getTimpProofs) {
+        const getProofs = opts.getTimpProofs;
+        pi.registerCommand("proof", {
+          description: "Show verified Intel TDX / TIMP-E2EE-v1 enclave attestation for private models.",
+          handler: async (_args, ctx) => {
+            const proofs = getProofs();
+            if (proofs.length === 0) {
+              ctx.ui.notify(
+                "No private TEE enclave verified yet. Select a private model in /model and send a prompt to verify hardware attestation.",
+                "info",
+              );
+              return;
+            }
+            const lines = proofs.flatMap((p) => [
+              `🔒 Verified TIMP-E2EE-v1 Enclave (${p.modelId})`,
+              `  Enclave: ${p.enclaveUrl}`,
+              `  MRTD:    ${p.mrtd}`,
+              `  RTMR3:   ${p.rtmr3}`,
+              `  TLS:     ${p.tlsSpkiSha256}`,
+              `  E2EE PK: ${p.e2eePubkeyHex}`,
+              `  Meter:   ${p.meterAddress}`,
+              `  GPU CC:  ${p.gpuEvidenceCollected ? "evidence collected" : "not reported"}`,
+              `  Checked: ${p.verifiedAtIso}`,
+            ]);
+            ctx.ui.notify(lines.join("\n"), "info");
+          },
+        });
+      }
     },
   };
 }

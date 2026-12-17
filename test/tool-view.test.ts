@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { callSummary, component, readToolMode, registerToolView, toolCountText, toolLines } from "../src/tool-view";
+import { callSummary, component, formatWorkingPhase, readToolMode, registerToolView, shortPath, toolCountText, toolLines } from "../src/tool-view";
 
 const text = (rows: { text: string }[]) => rows.map((r) => r.text);
 const out = (t: string) => ({ content: [{ type: "text", text: t }] });
@@ -81,6 +81,43 @@ describe("renderer by mode", () => {
     draw("docs_lookup", "docs", "0.0033");
     draw("web_search", "free", "0");
     expect(["search", "docs", "free"].map(s.view.isPinned)).toEqual([true, true, false]);
+  });
+
+  test("compact mode appends inline image card only when base renderer returns card", () => {
+    const s = setup();
+    const multilineText = "Description of shot.png (prompt preamble):\nA clean login page";
+    const noCardBase = {
+      renderResult: () => ({ card: undefined, render: () => multilineText.split("\n"), invalidate() {} }),
+    };
+    const rNoCard = s.resolver("look_at_image", () => noCardBase);
+    const linesNoCard = render(
+      rNoCard.renderResult(
+        { content: [{ type: "text", text: multilineText }], details: { ok: true } },
+        { isPartial: false, expanded: false },
+        theme,
+        rctx({ toolCallId: "vis-no-card", args: { path: "shot.png" }, invalidate() {} }),
+      ),
+    );
+    expect(linesNoCard.length).toBe(1);
+    expect(linesNoCard.join("\n")).not.toContain("prompt preamble");
+    expect(s.view.isPinned("vis-no-card")).toBe(false);
+
+    const cardComp = { render: () => ["╭─ shot.png ─╮", "│ [Image]    │", "╰────────────╯"], invalidate() {} };
+    const withCardBase = {
+      renderResult: () => ({ card: cardComp, render: () => ["text", "", ...cardComp.render()], invalidate() {} }),
+    };
+    const rWithCard = s.resolver("look_at_image", () => withCardBase);
+    const linesWithCard = render(
+      rWithCard.renderResult(
+        { content: [{ type: "text", text: multilineText }], details: { ok: true } },
+        { isPartial: false, expanded: false },
+        theme,
+        rctx({ toolCallId: "vis-card", args: { path: "shot.png" }, invalidate() {} }),
+      ),
+    );
+    expect(linesWithCard.join("\n")).toContain("╭─ shot.png ─╮");
+    expect(linesWithCard.join("\n")).not.toContain("prompt preamble");
+    expect(s.view.isPinned("vis-card")).toBe(true);
   });
 
   test("compact is the default; the call row is empty once the result row carries the line", () => {
@@ -236,5 +273,34 @@ describe("working line", () => {
     const n = msgs.length;
     await Bun.sleep(1100);
     expect(msgs.length).toBe(n); // the timer stopped
+  });
+
+  test("formatWorkingPhase shows phase labels and stall hints at 30s/45s thresholds", () => {
+    expect(formatWorkingPhase({ kind: "waiting_model", startedAt: 0 }, 14_000)).toBe("Waiting for model · 14s");
+    expect(formatWorkingPhase({ kind: "waiting_model", startedAt: 0 }, 45_000)).toBe(
+      "Waiting for model · 45s (slow response — Esc to cancel)",
+    );
+    expect(formatWorkingPhase({ kind: "streaming", startedAt: 0 }, 12_000)).toBe("Writing response · 12s");
+    expect(formatWorkingPhase({ kind: "tool", label: "npm test", startedAt: 0, lastOutputAt: 30_000 }, 38_000)).toBe(
+      "Running npm test · 38s",
+    );
+    expect(formatWorkingPhase({ kind: "tool", label: "npm test", startedAt: 0, lastOutputAt: 27_000 }, 72_000)).toBe(
+      "Running npm test · 1m 12s (no output for 45s — Esc to stop)",
+    );
+  });
+
+  test("running compact tool row shows elapsed time once >= 5s", () => {
+    expect(toolLines({ name: "bash", args: { command: "npm test" }, durationMs: 3000 })[0]?.text).toBe("○ Ran npm test …");
+    expect(toolLines({ name: "bash", args: { command: "npm test" }, durationMs: 12_000 })[0]?.text).toBe("○ Ran npm test … 12s");
+  });
+});
+
+describe("shortPath", () => {
+  test("shortens Windows home paths with backslashes and case-insensitive drive/prefix matching", () => {
+    expect(shortPath("C:\\Users\\Dev", "C:\\Users\\Dev", "win32")).toBe("~");
+    expect(shortPath("c:\\users\\dev\\proj\\a.ts", "C:\\Users\\Dev", "win32")).toBe("~\\proj\\a.ts");
+    expect(shortPath("C:/Users/Dev/proj/a.ts", "C:\\Users\\Dev\\", "win32")).toBe("~/proj/a.ts");
+    expect(shortPath("C:\\Users\\Dev2\\proj", "C:\\Users\\Dev", "win32")).toBe("C:\\Users\\Dev2\\proj");
+    expect(shortPath("/home/dev/proj", "/home/dev", "linux")).toBe("~/proj");
   });
 });

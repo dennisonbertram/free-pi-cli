@@ -62,17 +62,59 @@ describe("win32 clip lookup", () => {
     expect(clipboardCommand("win32", { PATH: withClip, PATHEXT: ".COM;.EXE" })?.command).toBe(`${withClip}/clip.COM`);
   });
 
-  test("copyToClipboard spawns the resolved absolute path, never bare 'clip'", () => {
+  test("copyToClipboard spawns the resolved absolute path with windowsHide and handles stdin EPIPE", () => {
     const withClip = tmp("clip-bin-");
     writeFileSync(join(withClip, "clip.EXE"), "");
-    const env = { PATH: `${withClip};C:\\Windows\\System32`, PATHEXT: ".COM;.EXE;.BAT;.CMD" };
-    const spawned: string[] = [];
-    const fakeSpawn = ((cmd: string) => {
-      spawned.push(cmd);
-      return { on: () => {}, stdin: { write: () => {}, end: () => {} } };
+    const env = { PATH: `"${withClip}";C:\\Windows\\System32`, PATHEXT: ".COM;.EXE;.BAT;.CMD" };
+    const spawned: Array<{ cmd: string; args: string[]; opts: Record<string, unknown> }> = [];
+    let stdinErrorHandler: (() => void) | undefined;
+    const fakeSpawn = ((cmd: string, args: string[], opts: Record<string, unknown>) => {
+      spawned.push({ cmd, args, opts });
+      return {
+        on: () => {},
+        stdin: {
+          on: (ev: string, fn: () => void) => {
+            if (ev === "error") stdinErrorHandler = fn;
+          },
+          write: () => {},
+          end: () => {},
+        },
+      };
     }) as unknown as typeof spawn;
     expect(copyToClipboard("code123", "win32", fakeSpawn, env)).toBe(true);
-    expect(spawned).toEqual([`${withClip}/clip.EXE`]);
+    expect(spawned).toEqual([
+      {
+        cmd: `${withClip}/clip.EXE`,
+        args: [],
+        opts: { stdio: ["pipe", "ignore", "ignore"], windowsHide: true },
+      },
+    ]);
+    expect(stdinErrorHandler).toBeDefined();
+    expect(() => stdinErrorHandler?.()).not.toThrow();
+  });
+
+  test("strips surrounding quotes from Windows PATH entries", () => {
+    const withClip = tmp("clip-quoted-");
+    writeFileSync(join(withClip, "clip.EXE"), "");
+    const env = { PATH: `"${withClip}";""`, PATHEXT: ".EXE" };
+    expect(clipboardCommand("win32", env)).toEqual({ command: `${withClip}/clip.EXE`, args: [] });
+  });
+
+  test("non-ASCII UTF-8 text on win32 prefers PowerShell Set-Clipboard and falls back to clip.exe", () => {
+    const withPs = tmp("clip-ps-");
+    const withClip = tmp("clip-only-");
+    writeFileSync(join(withPs, "powershell.EXE"), "");
+    writeFileSync(join(withClip, "clip.EXE"), "");
+    const psCmd = clipboardCommand("win32", { PATH: `${withPs};${withClip}`, PATHEXT: ".EXE" }, "café 🚀");
+    expect(psCmd?.command).toBe(`${withPs}/powershell.EXE`);
+    expect(psCmd?.args.join(" ")).toContain("Set-Clipboard");
+    expect(psCmd?.args.join(" ")).toContain("UTF8");
+    // Falls back to clip.exe when PowerShell is absent
+    const fallback = clipboardCommand("win32", { PATH: withClip, PATHEXT: ".EXE" }, "café 🚀");
+    expect(fallback).toEqual({ command: `${withClip}/clip.EXE`, args: [] });
+    // ASCII still uses clip.exe directly
+    const ascii = clipboardCommand("win32", { PATH: `${withPs};${withClip}`, PATHEXT: ".EXE" }, "ABCD-1234");
+    expect(ascii).toEqual({ command: `${withClip}/clip.EXE`, args: [] });
   });
 });
 

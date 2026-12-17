@@ -13,11 +13,13 @@ export function copyToClipboard(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   try {
-    if (!clipboardAvailable(platform, env)) return false;
-    const cmd = clipboardCommand(platform, env);
+    if (platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY) return false;
+    if (platform === "darwin" && !clipboardAvailable(platform, env)) return false;
+    const cmd = clipboardCommand(platform, env, text);
     if (!cmd) return false;
-    const child = spawnImpl(cmd.command, cmd.args, { stdio: ["pipe", "ignore", "ignore"] });
+    const child = spawnImpl(cmd.command, cmd.args, { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
     child.on("error", () => {});
+    child.stdin?.on?.("error", () => {});
     child.stdin?.write(text);
     child.stdin?.end();
     return true;
@@ -60,7 +62,8 @@ function resolveOnPath(command: string, env: NodeJS.ProcessEnv, platform: NodeJS
   const names = win && !command.includes(".")
     ? [command, ...(env.PATHEXT ?? ".COM;.EXE").split(";").filter((ext) => WINDOWS_SPAWNABLE_EXT.test(ext)).map((ext) => `${command}${ext}`)]
     : [command];
-  for (const dir of dirs) {
+  for (const rawDir of dirs) {
+    const dir = win ? rawDir.trim().replace(/^"+|"+$/g, "") : rawDir;
     if (!dir) continue;
     for (const name of names) {
       const candidate = `${dir}/${name}`;
@@ -74,12 +77,27 @@ function commandOnPath(command: string | undefined, env: NodeJS.ProcessEnv, plat
   return command !== undefined && resolveOnPath(command, env, platform) !== undefined;
 }
 
+const POWERSHELL_CLIPBOARD_ARGS = [
+  "-NoProfile",
+  "-NonInteractive",
+  "-Command",
+  "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+];
+
 export function clipboardCommand(
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv = process.env,
+  text?: string,
 ): { command: string; args: string[] } | null {
   if (platform === "darwin") return { command: "pbcopy", args: [] };
   if (platform === "win32") {
+    // clip.exe reads stdin using the OEM/ANSI codepage and mangles non-ASCII
+    // UTF-8 characters. Prefer PowerShell Set-Clipboard for non-ASCII text
+    // (still shell-free via absolute PATH lookup), falling back to clip.exe.
+    if (text !== undefined && /[^\x00-\x7f]/.test(text)) {
+      const ps = resolveOnPath("pwsh", env, platform) ?? resolveOnPath("powershell", env, platform);
+      if (ps) return { command: ps, args: [...POWERSHELL_CLIPBOARD_ARGS] };
+    }
     // Never a bare "clip": Windows searches the launch folder first, so a
     // project-local clip.exe would run instead of the system one. Spawn the
     // absolute path the lookup resolved (issue #1211).

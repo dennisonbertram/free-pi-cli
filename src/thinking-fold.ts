@@ -16,20 +16,80 @@ export interface Turn {
   thinking: object[];
   tools: object[];
   bashOnly: boolean;
+  reads: number;
+  edits: number;
+  writes: number;
+  commands: number;
+  otherTools: number;
+  failed: number;
+  toolNames: Map<string, number>;
 }
 
-export const newTurn = (start = Date.now()): Turn => ({ start, thinking: [], tools: [], bashOnly: true });
+export const newTurn = (start = Date.now()): Turn => ({
+  start,
+  thinking: [],
+  tools: [],
+  bashOnly: true,
+  reads: 0,
+  edits: 0,
+  writes: 0,
+  commands: 0,
+  otherTools: 0,
+  failed: 0,
+  toolNames: new Map(),
+});
+
+export function recordTurnTool(t: Turn, toolName: string): void {
+  if (toolName === "read") t.reads++;
+  else if (toolName === "edit") t.edits++;
+  else if (toolName === "write") t.writes++;
+  else if (toolName === "bash") t.commands++;
+  else {
+    t.otherTools++;
+    t.toolNames.set(toolName, (t.toolNames.get(toolName) ?? 0) + 1);
+  }
+}
 
 export function elapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 
-export function summaryText(t: Turn, now = Date.now()): string {
-  const n = t.tools.length;
+function summarizeActions(t: Turn): string {
+  const typedTotal = t.reads + t.edits + t.writes + t.commands + t.otherTools;
+  if (typedTotal === 0) {
+    const n = t.tools.length;
+    if (n === 0) return "";
+    return t.bashOnly ? `Ran ${n} command${n === 1 ? "" : "s"}` : `${n} tool call${n === 1 ? "" : "s"}`;
+  }
+  const parts: string[] = [];
+  if (t.reads > 0) parts.push(`read ${t.reads} file${t.reads === 1 ? "" : "s"}`);
+  if (t.edits > 0) parts.push(`edited ${t.edits} file${t.edits === 1 ? "" : "s"}`);
+  if (t.writes > 0) parts.push(`wrote ${t.writes} file${t.writes === 1 ? "" : "s"}`);
+  if (t.commands > 0) parts.push(`ran ${t.commands} command${t.commands === 1 ? "" : "s"}`);
+  if (t.otherTools > 0) {
+    if (t.toolNames.size === 1) {
+      const [name, count] = [...t.toolNames.entries()][0]!;
+      parts.push(count === 1 ? `called ${name}` : `called ${name} ${count} times`);
+    } else {
+      parts.push(`${t.otherTools} tool call${t.otherTools === 1 ? "" : "s"}`);
+    }
+  }
+  const joined = parts.join(", ");
+  return joined.charAt(0).toUpperCase() + joined.slice(1);
+}
+
+export function summaryText(t: Turn, now = Date.now(), opts: { colorFailures?: boolean } = {}): string {
+  const actions = summarizeActions(t);
+  const failTag = t.failed > 0
+    ? opts.colorFailures
+      ? `\x1b[31m${t.failed} failed\x1b[39m`
+      : `${t.failed} failed`
+    : "";
   return [
     `Thought ×${t.thinking.length}`,
-    n === 0 ? "" : t.bashOnly ? `Ran ${n} command${n === 1 ? "" : "s"}` : `${n} tool call${n === 1 ? "" : "s"}`,
+    actions,
+    failTag,
     elapsed((t.end ?? now) - t.start),
     "ctrl+t to expand",
   ]
@@ -40,7 +100,9 @@ export function summaryText(t: Turn, now = Date.now()): string {
 /** Puts `text` where the label was; pi pads that line to the full width, so the padding is dropped (it would overflow a longer text). */
 const swap = (l: string, text: string): string => {
   const at = l.indexOf(THINKING_LABEL);
-  return l.slice(0, at) + text + l.slice(at + THINKING_LABEL.length).replace(/ +$/, "");
+  const sgr = l.slice(0, at).match(/\x1b\[[0-9;]*m/g)?.join("") ?? "";
+  const patched = sgr ? text.replaceAll("\x1b[39m", `\x1b[39m${sgr}`) : text;
+  return l.slice(0, at) + patched + l.slice(at + THINKING_LABEL.length).replace(/ +$/, "");
 };
 
 /** Lines of one assistant message: its first thinking line becomes the summary (if it opens the turn), other thinking lines go. */
@@ -73,6 +135,7 @@ export interface FoldHost {
 // pi's prototypes, so what they read must outlive any one install.
 const state = { current: undefined as Turn | undefined, hidden: true /* pi-launch starts hidden */, host: { mode: () => "compact", pinned: () => false } as FoldHost };
 const owner = new WeakMap<object, Turn>();
+const countedFailed = new WeakSet<object>();
 // Components first drawn while no turn is running (resume, compaction, /new history) are owned by this marker for good,
 // so a later turn cannot adopt them.
 const HISTORY = newTurn(0);
@@ -97,14 +160,14 @@ export function foldKey(c: object, kind: "assistant" | "tool"): string | undefin
   if (!t) return undefined; // the next draw adopts it
   if (t === HISTORY) return `${base}|history`;
   if (t.end === undefined) return undefined;
-  const turn = `${base}|${t.start}|${t.end}|${t.thinking.length}|${t.tools.length}|${t.bashOnly}`;
+  const turn = `${base}|${t.start}|${t.end}|${t.thinking.length}|${t.tools.length}|${t.bashOnly}|${t.reads}|${t.edits}|${t.writes}|${t.commands}|${t.otherTools}|${t.failed}`;
   if (kind === "assistant") return `${turn}|${t.thinking[0] === c}`;
   return `${turn}|${t.tools[t.tools.length - 1] === c}|${state.host.pinned(tool.toolCallId ?? "")}|${tool.executionStarted}|${tool.isPartial}`;
 }
 
 /** Fits the summary to the pane; a narrow pane drops the key hint, then truncates. */
 export function fitSummary(t: Turn, width: number, now = Date.now()): string {
-  const full = summaryText(t, now);
+  const full = summaryText(t, now, { colorFailures: true });
   const room = Math.max(1, width - 2);
   const short = full.replace(" · ctrl+t to expand", "");
   return truncateToWidth(visibleWidth(full) <= room ? full : short, room, "…");
@@ -138,7 +201,15 @@ export function installThinkingFold(host: FoldHost): { startTurn(): void; endTur
     };
   }
 
-  const T = ToolExecutionComponent.prototype as unknown as { render(w: number): string[]; toolCallId: string; toolName: string; expanded?: boolean; executionStarted?: boolean; isPartial?: boolean };
+  const T = ToolExecutionComponent.prototype as unknown as {
+    render(w: number): string[];
+    toolCallId: string;
+    toolName: string;
+    expanded?: boolean;
+    executionStarted?: boolean;
+    isPartial?: boolean;
+    result?: { isError?: boolean };
+  };
   if (!(T.render as { __fold?: boolean }).__fold) {
     const render = T.render;
     const wrapped = function (this: typeof T, w: number): string[] {
@@ -150,9 +221,14 @@ export function installThinkingFold(host: FoldHost): { startTurn(): void; endTur
         if (t) {
           t.tools.push(this);
           if (this.toolName !== "bash") t.bashOnly = false;
+          recordTurnTool(t, this.toolName);
         }
       }
       const t = owner.get(this);
+      if (t && t !== HISTORY && this.result?.isError && !countedFailed.has(this)) {
+        countedFailed.add(this);
+        t.failed++;
+      }
       if (t === HISTORY) return lines;
       // A running row stays: with parallel calls the last declared call is not the one in flight.
       const running = !!this.executionStarted && !!this.isPartial;

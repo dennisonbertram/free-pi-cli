@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { foldAssistantLines, newTurn, summaryText, toolRowVisible } from "../src/thinking-fold";
+import { foldAssistantLines, newTurn, recordTurnTool, summaryText, toolRowVisible } from "../src/thinking-fold";
 import { toolLines } from "../src/tool-view";
 
 const out = (text: string) => ({ content: [{ type: "text", text }] });
@@ -12,6 +12,24 @@ describe("thinking fold", () => {
     expect(summaryText(t, 102_000)).toBe("Thought ×3 · Ran 2 commands · 1m 42s · ctrl+t to expand");
     t.bashOnly = false;
     expect(summaryText(t, 5_000)).toBe("Thought ×3 · 2 tool calls · 5s · ctrl+t to expand");
+  });
+
+  test("plain-language turn summaries format reads, edits, commands, single-tool repeats, and colored failures", () => {
+    const t = newTurn(0);
+    t.thinking.push({}, {});
+    recordTurnTool(t, "read");
+    recordTurnTool(t, "edit");
+    recordTurnTool(t, "edit");
+    recordTurnTool(t, "bash");
+    t.failed = 1;
+    expect(summaryText(t, 65_000)).toBe("Thought ×2 · Read 1 file, edited 2 files, ran 1 command · 1 failed · 1m 5s · ctrl+t to expand");
+    expect(summaryText(t, 65_000, { colorFailures: true })).toContain("\x1b[31m1 failed\x1b[39m");
+
+    const t2 = newTurn(0);
+    t2.thinking.push({});
+    for (let i = 0; i < 4; i++) recordTurnTool(t2, "look_at_image");
+    t2.failed = 3;
+    expect(summaryText(t2, 10_000)).toBe("Thought ×1 · Called look_at_image 4 times · 3 failed · 10s · ctrl+t to expand");
   });
 
   test("only the first thinking line of a turn survives, as the summary", () => {

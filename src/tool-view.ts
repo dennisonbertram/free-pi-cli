@@ -13,7 +13,7 @@ import { dirname } from "node:path";
 import { ToolExecutionComponent, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { installThinkingFold } from "./thinking-fold";
 import { toolCostLine } from "./web-tools";
-import { Box, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { Box, Text, truncateToWidth, visibleWidth, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 
 export type ToolMode = "compact" | "full" | "hidden";
 export const TOOL_MODES: readonly ToolMode[] = ["compact", "full", "hidden"];
@@ -61,9 +61,20 @@ function oneLine(text: string, max = MAX_ARG): string {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : multi ? `${flat} …` : flat;
 }
 
-function shortPath(p: string): string {
-  const home = homedir();
-  return p === home ? "~" : p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p;
+export function shortPath(p: string, home: string = homedir(), platform: NodeJS.Platform = process.platform): string {
+  if (!home) return p;
+  const win = platform === "win32" || /^[A-Za-z]:[\\/]/.test(home);
+  if (win) {
+    const normHome = home.replace(/[\\/]+$/, "");
+    if (!normHome) return p;
+    const hLow = normHome.replace(/\\/g, "/").toLowerCase();
+    const pLow = p.replace(/\\/g, "/").toLowerCase();
+    if (pLow === hLow) return "~";
+    if (pLow.startsWith(`${hLow}/`)) return `~${p.slice(normHome.length)}`;
+    return p;
+  }
+  const normHome = home.length > 1 ? home.replace(/\/+$/, "") : home;
+  return p === normHome ? "~" : p.startsWith(`${normHome}/`) ? `~${p.slice(normHome.length)}` : p;
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -145,7 +156,8 @@ export interface ToolRow {
 
 function row(state: "running" | "done" | "error", verb: string, what: string, note: string): ToolRow {
   const glyph = state === "running" ? "○" : state === "done" ? "✓" : "✗";
-  const rest = `${what ? ` ${what}` : ""}${state === "running" ? " …" : note ? ` · ${note}` : ""}`;
+  const runningTail = state === "running" ? (note ? ` … ${note}` : " …") : note ? ` · ${note}` : "";
+  const rest = `${what ? ` ${what}` : ""}${runningTail}`;
   return { text: `${glyph} ${verb}${rest}`, error: state === "error", parts: { glyph, verb, rest, state } };
 }
 
@@ -169,7 +181,10 @@ const chargeLine = (name: string, details: unknown): string | null =>
 export function toolLines(i: ToolLineInput): ToolRow[] {
   const verb = toolVerb(i.name);
   const what = callSummary(i.name, i.args);
-  if (!i.result) return [row("running", verb, what, "")];
+  if (!i.result) {
+    const runningNote = (i.durationMs ?? 0) >= 5000 ? fmtSeconds((i.durationMs ?? 0) / 1000) : "";
+    return [row("running", verb, what, runningNote)];
+  }
   if (i.isError) {
     const out = outputText(i.result);
     const code = /exited with code (\d+)/.exec(out)?.[1];
@@ -263,6 +278,36 @@ const empty: Line = new ToolRows([], { fg: (_c: string, t: string) => t } as The
 /** The working line after `s` seconds of a turn. */
 export const workingText = (s: number): string => `Working · ${s}s`;
 
+export type TurnPhase =
+  | { kind: "working"; startedAt: number }
+  | { kind: "waiting_model"; startedAt: number }
+  | { kind: "streaming"; startedAt: number }
+  | { kind: "tool"; label: string; startedAt: number; lastOutputAt: number };
+
+function fmtSeconds(s: number): string {
+  const n = Math.max(0, Math.floor(s));
+  return n < 60 ? `${n}s` : `${Math.floor(n / 60)}m ${n % 60}s`;
+}
+
+/** Phase-aware working line with automatic stall hints for slow model responses or silent commands. */
+export function formatWorkingPhase(phase: TurnPhase, now = Date.now()): string {
+  const elapsedSec = Math.max(0, Math.floor((now - phase.startedAt) / 1000));
+  if (phase.kind === "working") {
+    const base = `Working · ${fmtSeconds(elapsedSec)}`;
+    return elapsedSec >= 30 ? `${base} (slow response — Esc to cancel)` : base;
+  }
+  if (phase.kind === "waiting_model") {
+    const base = `Waiting for model · ${fmtSeconds(elapsedSec)}`;
+    return elapsedSec >= 30 ? `${base} (slow response — Esc to cancel)` : base;
+  }
+  if (phase.kind === "streaming") {
+    return `Writing response · ${fmtSeconds(elapsedSec)}`;
+  }
+  const silentSec = Math.max(0, Math.floor((now - phase.lastOutputAt) / 1000));
+  const base = `Running ${phase.label} · ${fmtSeconds(elapsedSec)}`;
+  return silentSec >= 45 ? `${base} (no output for ${fmtSeconds(silentSec)} — Esc to stop)` : base;
+}
+
 /** The text pi shows after `n` calls in hidden mode. */
 export const toolCountText = (n: number): string => `· ${plural(n, "tool call")}`;
 
@@ -307,7 +352,10 @@ export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(
       renderResult: (result, options, theme, ctx) => {
         redraws.set(ctx.toolCallId, ctx.invalidate);
         if (mode === "full" || options.expanded) {
-          if (base?.renderResult) return frame(base.renderResult(result, options, theme, ctx) as unknown as Line, theme, ctx);
+          if (base?.renderResult) {
+            const rendered = base.renderResult(result, options, theme, ctx) as unknown as Line & { card?: Component };
+            return rendered?.card ? rendered : frame(rendered, theme, ctx);
+          }
           // The tool has no renderer of its own: show its text, as pi would, so ctrl+o always reveals the output.
           const all = outputText(result as ResultLike).split("\n");
           const cap = options.expanded ? all.length : 12;
@@ -317,10 +365,32 @@ export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(
         }
         if (options.isPartial) return empty;
         // A charged call stays too: folding it away would hide what the turn cost (#2042).
-        if (ctx.isError || showsLinks(toolName, outputText(result as ResultLike)) || chargeLine(toolName, result.details)) pinned.add(ctx.toolCallId);
+        const isMediaCardTool =
+          (toolName === "generate_image" ||
+            toolName === "look_at_image" ||
+            toolName === "capture_screenshot" ||
+            toolName === "create_video" ||
+            toolName === "resume_video") &&
+          !ctx.isError &&
+          Boolean(base?.renderResult);
+        let renderedCard: Component | undefined;
+        if (isMediaCardTool && base?.renderResult) {
+          const rendered = base.renderResult(result, options, theme, ctx) as unknown as { card?: Component };
+          renderedCard = rendered?.card;
+        }
+        if (ctx.isError || showsLinks(toolName, outputText(result as ResultLike)) || chargeLine(toolName, result.details) || renderedCard) pinned.add(ctx.toolCallId);
         if (mode === "hidden" && !ctx.isError && !showsLinks(toolName, outputText(result as ResultLike))) return empty; // a link to act on still shows
         const rows = toolLines({ name: toolName, args: ctx.args as Record<string, unknown>, result, isError: ctx.isError, durationMs: ctx.durationMs });
-        return component(rows, theme, ctx.outputPad);
+        const compactComp = component(rows, theme, ctx.outputPad);
+        if (renderedCard) {
+          const card = renderedCard;
+          return {
+            render: (w: number) => [...compactComp.render(w), "", ...card.render(w)],
+            handleMouse: (e: TuiMouseEvent): TuiMouseEventResult | undefined => card.handleMouse?.(e),
+            invalidate: () => { compactComp.invalidate(); card.invalidate(); },
+          };
+        }
+        return compactComp;
       },
     };
   });
@@ -340,28 +410,63 @@ export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(
   // Hidden mode: a running count for the turn, under the header's scroll, above the input.
   const show = (ctx: { ui: { setWidget(k: string, c: string[] | undefined): void } }) =>
     ctx.ui.setWidget("freepi-toolcount", mode === "hidden" && count > 0 ? [toolCountText(count)] : undefined);
-  // The working line counts the seconds, like Devin's "Thinking · 27s": a long turn looks alive, not stuck.
+  // The working line tracks turn phase and warns when a model or command goes silent.
   let timer: ReturnType<typeof setInterval> | undefined;
+  let phase: TurnPhase | undefined;
+  let activeUi: { setWorkingMessage?(m?: string): void } | undefined;
   const stopTimer = () => {
     if (timer) clearInterval(timer);
     timer = undefined;
+    phase = undefined;
+    activeUi = undefined;
+  };
+  const pushPhase = () => {
+    if (!phase || !activeUi?.setWorkingMessage) return;
+    try {
+      activeUi.setWorkingMessage(formatWorkingPhase(phase));
+    } catch {
+      stopTimer();
+    }
   };
   pi.on("agent_start", (_e, ctx) => {
     count = 0;
     fold.startTurn();
     show(ctx);
     stopTimer();
-    const started = Date.now();
     const ui = (ctx as { ui: { setWorkingMessage?(m?: string): void } }).ui;
     if (!ui.setWorkingMessage) return;
-    timer = setInterval(() => {
-      try {
-        ui.setWorkingMessage!(workingText(Math.floor((Date.now() - started) / 1000)));
-      } catch {
-        stopTimer();
-      }
-    }, 1000);
+    activeUi = ui;
+    phase = { kind: "working", startedAt: Date.now() };
+    timer = setInterval(pushPhase, 1000);
     timer.unref?.();
+  });
+  pi.on("before_provider_request", () => {
+    if (!activeUi) return;
+    phase = { kind: "waiting_model", startedAt: Date.now() };
+    pushPhase();
+  });
+  pi.on("message_update", () => {
+    if (!activeUi || phase?.kind === "streaming" || phase?.kind === "tool") return;
+    phase = { kind: "streaming", startedAt: Date.now() };
+    pushPhase();
+  });
+  pi.on("tool_execution_start", (e) => {
+    if (!activeUi) return;
+    const ev = e as { toolName?: string; args?: Record<string, unknown> };
+    const name = ev.toolName ?? "tool";
+    const cmd = name === "bash" && typeof ev.args?.command === "string" ? ev.args.command.trim().split("\n")[0]!.slice(0, 32) : "";
+    const label = cmd || name;
+    const now = Date.now();
+    phase = { kind: "tool", label, startedAt: now, lastOutputAt: now };
+    pushPhase();
+  });
+  pi.on("tool_execution_update", () => {
+    if (phase?.kind === "tool") phase.lastOutputAt = Date.now();
+  });
+  pi.on("tool_execution_end", () => {
+    if (!activeUi) return;
+    phase = { kind: "waiting_model", startedAt: Date.now() };
+    pushPhase();
   });
   // A session torn down mid-turn never sends agent_end; its UI is gone, so stop writing to it.
   pi.on("session_shutdown", () => {

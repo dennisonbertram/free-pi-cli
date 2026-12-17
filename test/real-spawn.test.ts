@@ -3,7 +3,7 @@ import type { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { createRealSpawn } from "../src/real-spawn";
 
-type SpawnSyncOptions = { timeout: number; encoding: string; shell: boolean; cwd: string; env: NodeJS.ProcessEnv };
+type SpawnSyncOptions = { timeout: number; encoding: string; shell: boolean; windowsHide: boolean; cwd: string; env: NodeJS.ProcessEnv };
 const cwd = homedir();
 const env = { PATH: "/usr/bin" };
 
@@ -32,7 +32,7 @@ describe("createRealSpawn — the one non-injected spawn in the distro", () => {
       {
         cmd: "C:\\node\\node.exe",
         args: ["C:\\node\\node_modules\\npm\\bin\\npm-cli.js", "root", "-g"],
-        options: { timeout: 10_000, encoding: "utf8", shell: false, cwd, env },
+        options: { timeout: 10_000, encoding: "utf8", shell: false, windowsHide: true, cwd, env },
       },
     ]);
   });

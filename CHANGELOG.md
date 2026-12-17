@@ -5,6 +5,23 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.37] - 2026-12-17
+
+### Added
+- Shadow-ref git auto-checkpoints and `/undo` to roll back recent agent file changes without touching your git history.
+- Inline `ImageCard` (click to expand), side-by-side `ImageGrid` with 24-bit half-block fallback, zero-dep WAV waveform card with local audio playback, and `capture_screenshot` for visual verification.
+- Framed What's New card with pre-update highlights and non-blocking background self-updates.
+- Live phase/stall working status line and plain-language turn summaries with failure counts.
+- `/usage` now shows your active Freepi subscription plan (`plan: <Name> (ad-free, renews|ends <Date>)`).
+- Confidential TEE inference (`TIMP-E2EE-v1`) blind-proxy provider and `/proof` command.
+- Auto-detected builder stack skills for Flutter, Windows ERP, Godot, and Browser Extensions.
+
+### Changed
+- `/help` is grouped into clear sections, and the git branch refreshes automatically at the end of each turn.
+- Agent Drive state is isolated per Freepi account with `account_label` stored alongside credentials.
+- Windows CLI reliability & paste polish: `Ctrl+V` / non-Latin `Alt+V` image & text paste, stuck-paste watchdog, and 4-line collapse chips.
+- Faster startup: video capability probes collapse into one round trip.
+
 ## [0.6.36] - 2026-12-15
 
 ### Added

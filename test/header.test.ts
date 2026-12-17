@@ -372,3 +372,12 @@ describe("fitTail", () => {
     expect(fitTail("short", 20)).toBe("short");
   });
 });
+
+describe("placeLine on Windows", () => {
+  test("shortens home prefix case-insensitively with backslash or forward-slash separators", () => {
+    expect(placeLine("C:\\Users\\Dev", "main", "C:\\Users\\Dev", "win32")).toBe("~ (main)");
+    expect(placeLine("c:\\users\\dev\\app", "main", "C:\\Users\\Dev", "win32")).toBe("~\\app (main)");
+    expect(placeLine("C:/Users/Dev/app", undefined, "C:\\Users\\Dev\\", "win32")).toBe("~/app");
+    expect(placeLine("C:\\Users\\Dev2\\app", "main", "C:\\Users\\Dev", "win32")).toBe("C:\\Users\\Dev2\\app (main)");
+  });
+});

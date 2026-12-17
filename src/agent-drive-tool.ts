@@ -5,13 +5,14 @@
 // CLI and MCP. Local state is <agentDir>/agent-drive.json (0600). No key or token ever appears in tool output or a notice.
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, link, lstat, mkdir, open, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, open, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { AgentDriveApiError, AgentDriveClient, DriveCryptoError, decodeDriveKey, generateDriveKey } from "@dennisonbertram/agent-drive";
 import { plaintextSize } from "@dennisonbertram/agent-drive/crypto";
+import { atomicRename } from "./atomic-rename";
 import { friendlyStatus, friendlyThrown } from "./friendly-error";
 
 export const AGENT_DRIVE_SAVE_TOOL = "agent_drive_save";
@@ -238,7 +239,7 @@ async function writeDriveState(path: string, state: DriveState, onlyIfMissing = 
     } else {
       const cur = await lstat(path).catch(() => null);
       if (cur && !cur.isFile()) throw new Error(`${path} is not a regular file`);
-      await rename(tmp, path);
+      await atomicRename(tmp, path);
     }
     return "written";
   } finally {
@@ -434,7 +435,7 @@ async function turnOff(o: AgentDriveOptions, d: Drive): Promise<Fail> {
   let dest = `${path}.deleted-${new Date().toISOString().slice(0, 10)}`;
   if (await lstat(dest).catch(() => null)) dest = `${dest}-${Date.now()}`;
   await writeOffer(o.agentDir, "off"); // first: once the key file is gone, nothing may provision with a stale "yes"
-  await rename(path, dest);
+  await atomicRename(path, dest);
   return fail(`${DRIVE_DELETED_TEXT} The old key file was kept at ${dest}.`, "deleted");
 }
 
@@ -590,7 +591,7 @@ export async function getFile(o: AgentDriveOptions, cwd: string, p: { remote_pat
       const prior = await lstat(final).catch(() => null);
       if (prior && !prior.isFile()) return { ok: false, text: `${p.local_path} exists and is not a regular file. Nothing was written.` };
       await chmod(tmp, prior && p.overwrite === true ? prior.mode & 0o777 : 0o600);
-      if (p.overwrite === true) await rename(tmp, final);
+      if (p.overwrite === true) await atomicRename(tmp, final);
       else {
         try {
           await link(tmp, final); // fails if a file appeared meanwhile: never replaced without overwrite

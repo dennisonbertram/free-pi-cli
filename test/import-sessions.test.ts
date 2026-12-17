@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  acceptedFolders,
+  claudeDirName,
   findGitRoot,
   listFolderSessions,
   listRecentAnywhere,
@@ -385,5 +387,30 @@ describe("read limits", () => {
     writeClaudeSession(h, "/work/bad", "bad", ["junk", "more junk"], t("2026-10-05T10:00:00Z"));
     const bad = (await listFolderSessions({ cwd: "/work/bad", home: h }))[0]!;
     expect(await peekSession(bad)).toEqual({ readable: false, firstUserMessage: "" });
+  });
+});
+
+describe("Windows path normalization", () => {
+  test("acceptedFolders and claudeDirName normalize slashes, trailing slashes, and drive-letter case on win32", () => {
+    expect([...acceptedFolders("c:\\Users\\Dev\\app\\", "win32")]).toContain("C:/Users/Dev/app");
+    expect([...acceptedFolders("C:/Users/Dev/app", "win32")]).toContain("C:/Users/Dev/app");
+    expect(claudeDirName("c:\\Users\\Dev\\app\\", "win32")).toBe("C--Users-Dev-app");
+    expect(claudeDirName("C:/Users/Dev/app", "win32")).toBe("C--Users-Dev-app");
+  });
+
+  test("listFolderSessions matches Claude Code and Codex sessions across slash styles and drive-letter case on win32", async () => {
+    const h = home();
+    // Claude session stored under uppercase C--Users-Dev-app with forward-slash cwd
+    const claudeDir = join(h, ".claude", "projects", "C--Users-Dev-app");
+    mkdirSync(claudeDir, { recursive: true });
+    writeFileSync(
+      join(claudeDir, "win-claude.jsonl"),
+      JSON.stringify({ ...claudeUser("hello from claude"), cwd: "C:/Users/Dev/app" }) + "\n",
+    );
+    // Codex session with lowercase drive letter and backslashes
+    writeCodexSession(h, "win-codex", [codexMeta("c:\\Users\\Dev\\app", "win-codex")], t("2026-10-05T10:00:00Z"));
+
+    const found = await listFolderSessions({ cwd: "c:\\Users\\dev\\app\\", home: h, platform: "win32" });
+    expect(found.map((r) => r.id).sort()).toEqual(["win-claude", "win-codex"]);
   });
 });

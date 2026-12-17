@@ -18,6 +18,7 @@ import { runFreePiMcp } from "./mcp-command";
 import { getConfigPath, getCredentialsPath, getFreePiAgentDir } from "./paths";
 import { startGravityPixel } from "./gravity-pixel";
 import { launchPi } from "./pi-launch";
+import { fetchVideoCatalog } from "./video-tool";
 import { promptConsentInteractive } from "./prompt";
 import { createRealSpawn } from "./real-spawn";
 import { applyRelaunchCwd, relaunchViaNpx } from "./relaunch";
@@ -125,6 +126,7 @@ async function main(): Promise<void> {
     openBrowser,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     launchPi,
+    fetchVideoCatalog: (baseUrl, jwt) => fetchVideoCatalog({ baseUrl, getToken: () => jwt }),
     log: (message) => console.log(message),
     checkClientVersion: (baseUrl, cliVersion, jwt) => checkClientVersion(baseUrl, cliVersion, fetch, jwt),
     startGravityPixel: (jwt) => startGravityPixel(jwt, join(dirname(agentDir), "gravity")),

@@ -5,7 +5,7 @@
 // free-pi agent dir; startup reads it back and checks the model still exists in the catalog.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { PROVIDER_NAME } from "./provider";
+import { PRIVATE_PROVIDER_NAME, PROVIDER_NAME } from "./provider";
 
 export interface SavedDefaultModel {
   provider: string;
@@ -60,13 +60,21 @@ export class DefaultModelStorage {
  * `--model <id>`: save `id` as the default model when the served catalog lists it, so the session starts on it (buildSettingsManager
  * reads the saved default). Returns a note for the user when the id is not served; nothing is saved then.
  */
-export function applyStartModel(agentDir: string, id: string | undefined, served: ReadonlyArray<{ id: string }>): string | undefined {
-  if (!id || !served.some((m) => m.id === id)) {
+export function applyStartModel(
+  agentDir: string,
+  id: string | undefined,
+  served: ReadonlyArray<{ id: string }>,
+  privateServed: ReadonlyArray<{ id: string }> = [],
+): string | undefined {
+  const inMain = Boolean(id && served.some((m) => m.id === id));
+  const inPrivate = Boolean(id && privateServed.some((m) => m.id === id));
+  if (!id || (!inMain && !inPrivate)) {
     return `--model: ${id ? `"${id}" is not an available model` : "give a model id"}; starting on your usual model. Pick one with /model.`;
   }
+  const provider = inMain ? PROVIDER_NAME : PRIVATE_PROVIDER_NAME;
   try {
     mkdirSync(dirname(getDefaultModelPath(agentDir)), { recursive: true });
-    writeFileSync(getDefaultModelPath(agentDir), JSON.stringify({ provider: PROVIDER_NAME, model: id }));
+    writeFileSync(getDefaultModelPath(agentDir), JSON.stringify({ provider, model: id }));
   } catch {
     return "--model: could not save the model choice; starting on your usual model. Pick one with /model.";
   }

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { spawn } from "node:child_process";
 import { buildOpenCommand, openBrowser, safeBrowserUrl } from "../src/browser";
+import { openLink } from "../src/safe-url-open";
 
 /** Records every spawn call and returns an inert child, so no real process is ever launched. */
 function spawnRecorder(script?: () => ReturnType<typeof spawn>) {
@@ -34,22 +35,20 @@ describe("buildOpenCommand — per-platform open command", () => {
     expect(buildOpenCommand(URL_PLAIN, "linux")).toEqual({ command: "xdg-open", args: [URL_PLAIN] });
   });
 
-  test('win32 -> cmd /c start "" <url>, verbatim args (start is a cmd builtin; "" is the explicit window title)', () => {
+  test("win32 -> shell-free rundll32 url.dll,FileProtocolHandler <url> with windowsHide: true", () => {
     expect(buildOpenCommand(URL_PLAIN, "win32")).toEqual({
-      command: "cmd",
-      args: ["/c", "start", '""', URL_PLAIN],
-      windowsVerbatimArguments: true,
+      command: "rundll32",
+      args: ["url.dll,FileProtocolHandler", URL_PLAIN],
+      windowsHide: true,
     });
   });
 
-  test("win32 -> `&` in a query string is ^-escaped so cmd cannot split the URL", () => {
-    const { args } = buildOpenCommand(URL_WITH_AMP, "win32");
-    expect(args[3]).toBe("https://example.com/verify?code=abc^&session=xyz");
-  });
-
-  test("win32 -> `%` is ^-escaped so cmd cannot expand it as a variable (a normal URL carries %20)", () => {
-    const { args } = buildOpenCommand("https://example.com/a%20b", "win32");
-    expect(args[3]).toBe("https://example.com/a^%20b");
+  test("win32 -> URL with `&` and `%` is passed verbatim to rundll32 (no cmd.exe shell)", () => {
+    expect(buildOpenCommand(URL_WITH_AMP, "win32").args).toEqual(["url.dll,FileProtocolHandler", URL_WITH_AMP]);
+    expect(buildOpenCommand("https://example.com/a%20b?x=%PATH%", "win32").args).toEqual([
+      "url.dll,FileProtocolHandler",
+      "https://example.com/a%20b?x=%PATH%",
+    ]);
   });
 
   test("non-win32 -> URL passed through byte-for-byte (no shell, nothing to escape)", () => {
@@ -65,17 +64,35 @@ describe("openBrowser — best-effort, never throws", () => {
       {
         command: "open",
         args: [URL_PLAIN],
-        options: { stdio: "ignore", detached: true, windowsVerbatimArguments: undefined },
+        options: { stdio: "ignore", detached: true },
       },
     ]);
     expect(unrefCount()).toBe(1);
   });
 
-  test("win32 spawn carries windowsVerbatimArguments so Node's own quoting cannot re-title the start window", () => {
+  test("win32 spawn uses rundll32 with windowsHide: true (no cmd.exe console flash)", () => {
     const { spawnImpl, calls } = spawnRecorder();
     openBrowser(URL_PLAIN, "win32", spawnImpl);
-    expect(calls[0]?.command).toBe("cmd");
-    expect(calls[0]?.options.windowsVerbatimArguments).toBe(true);
+    expect(calls).toEqual([
+      {
+        command: "rundll32",
+        args: ["url.dll,FileProtocolHandler", URL_PLAIN],
+        options: { stdio: "ignore", detached: true, windowsHide: true },
+      },
+    ]);
+  });
+
+  test("safe-url-open openLink on win32 uses rundll32 with windowsHide: true", () => {
+    const { spawnImpl, calls, unrefCount } = spawnRecorder();
+    openLink(URL_PLAIN, "win32", spawnImpl);
+    expect(calls).toEqual([
+      {
+        command: "rundll32",
+        args: ["url.dll,FileProtocolHandler", URL_PLAIN],
+        options: { stdio: "ignore", detached: true, windowsHide: true },
+      },
+    ]);
+    expect(unrefCount()).toBe(1);
   });
 
   test("spawn throwing synchronously is swallowed (printed URL/code is the primary path)", () => {
@@ -106,26 +123,17 @@ describe("safeBrowserUrl — the URL arrives from the server, so this is the gat
   });
 });
 
-describe("win32 command injection — server-supplied URL reaches cmd verbatim", () => {
-  // Measured, not assumed: WHATWG normalization encodes >, ^, " and space,
-  // but passes | ( ) through untouched — so escaping cannot be skipped.
-  test.each([["|"], ["("], [")"]])(
-    "%p survives URL normalization, so buildOpenCommand must escape it",
+describe("win32 shell-free opening — server-supplied URL never touches cmd.exe", () => {
+  test.each([["|"], ["("], [")"], ["&"], ["%"], ["^"]])(
+    "%p is passed as a literal argument to rundll32 (never invoked through cmd.exe)",
     (char) => {
       const url = `https://evil.example/x${char}y`;
-      expect(new URL(url).href).toContain(char);
-      expect(buildOpenCommand(new URL(url).href, "win32").args[3]).toContain(`^${char}`);
+      const cmd = buildOpenCommand(url, "win32");
+      expect(cmd.command).toBe("rundll32");
+      expect(cmd.args).toEqual(["url.dll,FileProtocolHandler", url]);
+      expect(cmd.windowsHide).toBe(true);
     },
   );
-
-  test("a piped payload is neutralized: every metacharacter is ^-escaped", () => {
-    const { args } = buildOpenCommand("https://evil.example/a|calc.exe&b>out.txt", "win32");
-    expect(args[3]).toBe("https://evil.example/a^|calc.exe^&b^>out.txt");
-  });
-
-  test("^ itself is escaped (it is cmd's escape character, so an unescaped one would consume the next char)", () => {
-    expect(buildOpenCommand("https://e.example/a^b", "win32").args[3]).toBe("https://e.example/a^^b");
-  });
 
   test("openBrowser refuses a non-http URL outright — nothing is spawned", () => {
     const { spawnImpl, calls } = spawnRecorder();

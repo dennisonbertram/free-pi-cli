@@ -17,7 +17,7 @@ import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi
 import { formatLimitNotice } from "@freepi/shared";
 import type { ExtensionAPI, ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { FUSION_ID, FUSION_PICKER_ID } from "./fusion";
-import { DEFENSE_PROVIDER_NAME, PROVIDER_NAME } from "./provider";
+import { DEFENSE_PROVIDER_NAME, PRIVATE_PROVIDER_NAME, PROVIDER_NAME } from "./provider";
 import { isByoProvider } from "@freepi/pi-ads";
 import { byoProviderLabel } from "./byo";
 
@@ -246,7 +246,8 @@ const friendlyText = (env: ParsedEnvelope, timeZone?: string): string =>
     : formatLimitEnvelope(env, { timeZone });
 
 /** True for the providers that talk to the free-pi server; another provider's errors (FREEPI_KEEP_ENV_PROVIDERS) stay raw. */
-export const isFreePiProvider = (provider: unknown): boolean => provider === PROVIDER_NAME || provider === DEFENSE_PROVIDER_NAME;
+export const isFreePiProvider = (provider: unknown): boolean =>
+  provider === PROVIDER_NAME || provider === DEFENSE_PROVIDER_NAME || provider === PRIVATE_PROVIDER_NAME;
 
 /** Friendly text for the known non-envelope shapes (openai SDK transport errors, bare or HTML 5xx, pi-ai finish reasons). Unknown text returns undefined. */
 export function friendlyRawText(raw: string): string | undefined {

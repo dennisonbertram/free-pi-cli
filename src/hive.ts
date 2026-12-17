@@ -124,7 +124,7 @@ const timedOut = (e: unknown) => (e as { code?: string }).code === "ETIMEDOUT";
 /** Runs git; returns undefined when git fails (not a repo), throws GIT_TIMED_OUT when it hangs. */
 function runGit(g: GitEnv, ...args: string[]): string | undefined {
   try {
-    return g.exec("git", args, { cwd: g.cwd, timeout: GIT_TIMEOUT_MS, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 }).toString();
+    return g.exec("git", args, { cwd: g.cwd, timeout: GIT_TIMEOUT_MS, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024, windowsHide: true }).toString();
   } catch (e) {
     if (timedOut(e)) throw new Error(GIT_TIMED_OUT);
     return undefined;

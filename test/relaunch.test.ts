@@ -142,6 +142,15 @@ describe("relaunchViaNpx", () => {
     expect(msgs[0]).toContain("npm i -g free-pi-cli@latest");
   });
 
+  test("win32: broken npm message uses cd %USERPROFILE% instead of cd ~", async () => {
+    const msgs: string[] = [];
+    const h = harness({ platform: "win32", execPath: "C:\\Program Files\\nodejs\\node.exe", exists: () => false, onSkip: (m) => msgs.push(m) });
+    await relaunchViaNpx("0.4.6", h.deps);
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]).toContain("cd %USERPROFILE%");
+    expect(msgs[0]).not.toContain("cd ~");
+  });
+
   test("FREEPI_NO_AUTO_UPDATE -> onSkip not called", async () => {
     const msgs: string[] = [];
     const h = harness({ exists: () => false, env: { PATH: "/bin", FREEPI_NO_AUTO_UPDATE: "1" }, onSkip: (m) => msgs.push(m) });
@@ -285,14 +294,26 @@ describe("relaunchViaNpx", () => {
     expect(h.signals.size).toBe(0);
   });
 
-  test("win32: no signal handlers are installed at all (console delivers Ctrl+C to the whole group)", async () => {
+  test("win32: installs a no-op SIGINT handler (no SIGTERM/SIGHUP) so Ctrl+C keeps parent alive for cleanup and exit code, then removes it", async () => {
     const h = harness({ platform: "win32" }, (hh, opts) => {
       writeFileSync(opts.env.FREEPI_RELAUNCH_READY!, "");
-      expect(h.signals.size).toBe(0);
+      expect([...h.signals.keys()]).toEqual(["SIGINT"]);
+      h.signals.get("SIGINT")?.();
       hh.child.emit("exit", 0, null);
     });
     expect(await relaunchViaNpx("0.4.6", h.deps)).toBe(0);
     expect(h.child.killed).toEqual([]);
+    expect(h.signals.size).toBe(0);
+  });
+
+  test("readyDir cleanup error (e.g. Windows Defender / indexer lock) does not crash exit", async () => {
+    const h = harness({
+      platform: "win32",
+      rmDir: () => {
+        throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+      },
+    });
+    expect(await relaunchViaNpx("0.4.6", h.deps)).toBe(0);
   });
 
   test("Ctrl+C (SIGINT) before the CLI wrote the ready file -> 130, not a fallback", async () => {

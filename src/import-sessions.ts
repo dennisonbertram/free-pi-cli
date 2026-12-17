@@ -51,19 +51,45 @@ export function findGitRoot(cwd: string): string | undefined {
   }
 }
 
+const looksWindowsPath = (p: string): boolean => /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("\\\\");
+
+/** Normalize `/` vs `\` and drive-letter case on Windows so Claude Code and Codex cwds match reliably. */
+function normalizeFolder(p: string, platform: NodeJS.Platform = process.platform): string {
+  const win = platform === "win32" || looksWindowsPath(p);
+  let s = win ? p.replace(/\\/g, "/") : p;
+  if (win && /^[A-Za-z]:/.test(s)) s = `${s[0]!.toUpperCase()}${s.slice(1)}`;
+  while (s.length > 1 && s.endsWith("/") && !(win && /^[A-Za-z]:\/$/.test(s))) {
+    s = s.slice(0, -1);
+  }
+  return s;
+}
+
+function matchesAcceptedFolder(candidate: string, folders: Set<string>, platform: NodeJS.Platform): boolean {
+  const norm = normalizeFolder(candidate, platform);
+  if (folders.has(norm)) return true;
+  if (platform === "win32" || looksWindowsPath(candidate)) {
+    const low = norm.toLowerCase();
+    for (const f of folders) {
+      if (normalizeFolder(f, platform).toLowerCase() === low) return true;
+    }
+  }
+  return false;
+}
+
 /** The folders whose sessions count as "this folder": the cwd, its real path, and the git root. */
-function acceptedFolders(cwd: string): Set<string> {
-  const set = new Set<string>([cwd]);
+export function acceptedFolders(cwd: string, platform: NodeJS.Platform = process.platform): Set<string> {
+  const set = new Set<string>([normalizeFolder(cwd, platform)]);
   try {
-    set.add(realpathSync(cwd));
+    set.add(normalizeFolder(realpathSync(cwd), platform));
   } catch {}
   const root = findGitRoot(cwd);
-  if (root) set.add(root);
+  if (root) set.add(normalizeFolder(root, platform));
   return set;
 }
 
 /** Claude Code names a project folder after the cwd with every non-alphanumeric character as "-". */
-const claudeDirName = (cwd: string) => cwd.replace(/[^a-zA-Z0-9]/g, "-");
+export const claudeDirName = (cwd: string, platform: NodeJS.Platform = process.platform): string =>
+  normalizeFolder(cwd, platform).replace(/[^a-zA-Z0-9]/g, "-");
 
 // ---- discovery ------------------------------------------------------------------------------
 
@@ -128,14 +154,16 @@ async function jsonlFiles(dir: string, prefix = ""): Promise<string[]> {
   return entries.filter((e) => e.isFile() && e.name.startsWith(prefix) && e.name.endsWith(".jsonl")).map((e) => e.name);
 }
 
-async function claudeRefs(home: string, folders?: Set<string>): Promise<SessionRef[]> {
+async function claudeRefs(home: string, folders?: Set<string>, platform: NodeJS.Platform = process.platform): Promise<SessionRef[]> {
   const root = join(home, ".claude", "projects");
   const realRoot = await realRootOf(root);
   if (!realRoot) return [];
   const all = await subdirs(root);
-  const wanted = folders ? new Set([...folders].map(claudeDirName)) : undefined;
+  const foldDir = (name: string) =>
+    platform === "win32" || (folders && [...folders].some(looksWindowsPath)) ? name.toLowerCase() : name;
+  const wanted = folders ? new Set([...folders].map((f) => foldDir(claudeDirName(f, platform)))) : undefined;
   const out: SessionRef[] = [];
-  for (const dir of all.filter((d) => !wanted || wanted.has(d))) {
+  for (const dir of all.filter((d) => !wanted || wanted.has(foldDir(d)))) {
     const realDir = await realpath(join(root, dir)).catch(() => undefined);
     if (!realDir || !inside(realRoot, realDir)) continue;
     for (const f of await jsonlFiles(join(root, dir))) {
@@ -144,12 +172,12 @@ async function claudeRefs(home: string, folders?: Set<string>): Promise<SessionR
       if (!st?.isFile()) continue;
       const cwd = await claudeCwd(path);
       // The encoding is lossy (a/b-c and a/b/c collide), so trust a recorded cwd over the folder name.
-      if (folders && cwd !== undefined && !folders.has(cwd)) continue;
+      if (folders && cwd !== undefined && !matchesAcceptedFolder(cwd, folders, platform)) continue;
       out.push({
         source: "claude",
         path,
         id: f.slice(0, -".jsonl".length),
-        cwd: cwd ?? [...(folders ?? [])].find((x) => claudeDirName(x) === dir) ?? "",
+        cwd: cwd ?? [...(folders ?? [])].find((x) => foldDir(claudeDirName(x, platform)) === foldDir(dir)) ?? "",
         modified: st.mtime,
       });
     }
@@ -159,7 +187,7 @@ async function claudeRefs(home: string, folders?: Set<string>): Promise<SessionR
 
 const CODEX_SCAN_LIMIT = 500;
 
-async function codexRefs(home: string, folders: Set<string> | undefined, want: number): Promise<SessionRef[]> {
+async function codexRefs(home: string, folders: Set<string> | undefined, want: number, platform: NodeJS.Platform = process.platform): Promise<SessionRef[]> {
   const root = join(home, ".codex", "sessions");
   const realRoot = await realRootOf(root);
   if (!realRoot) return [];
@@ -181,7 +209,7 @@ async function codexRefs(home: string, folders: Set<string> | undefined, want: n
       const p = meta.payload;
       if (meta.type !== "session_meta" || typeof p?.cwd !== "string") continue;
       if (typeof p.source === "object" && p.source !== null && "subagent" in p.source) continue;
-      if (folders && !folders.has(p.cwd)) continue;
+      if (folders && !matchesAcceptedFolder(p.cwd, folders, platform)) continue;
       const st = await lstat(path);
       if (!st.isFile() || !inside(realRoot, await realpath(path))) continue;
       out.push({ source: "codex", path, id: typeof p.id === "string" ? p.id : basename(path, ".jsonl"), cwd: p.cwd, modified: st.mtime });
@@ -192,18 +220,19 @@ async function codexRefs(home: string, folders: Set<string> | undefined, want: n
 
 const newestFirst = (a: SessionRef, b: SessionRef) => b.modified.getTime() - a.modified.getTime();
 
-async function collect(home: string, source: ImportSource | undefined, folders: Set<string> | undefined, limit: number): Promise<SessionRef[]> {
+async function collect(home: string, source: ImportSource | undefined, folders: Set<string> | undefined, limit: number, platform: NodeJS.Platform = process.platform): Promise<SessionRef[]> {
   const parts = await Promise.all([
-    source === undefined || source === "claude" ? claudeRefs(home, folders) : [],
-    source === undefined || source === "codex" ? codexRefs(home, folders, limit) : [],
+    source === undefined || source === "claude" ? claudeRefs(home, folders, platform) : [],
+    source === undefined || source === "codex" ? codexRefs(home, folders, limit, platform) : [],
     source === undefined || source === "opencode" ? opencodeRefs(home, folders, limit) : [],
   ]);
   return parts.flat().sort(newestFirst).slice(0, limit);
 }
 
 /** Sessions that ran in this folder (or its git root), newest first. */
-export function listFolderSessions(o: { cwd: string; home: string; source?: ImportSource; limit?: number }): Promise<SessionRef[]> {
-  return collect(o.home, o.source, acceptedFolders(o.cwd), o.limit ?? 10);
+export function listFolderSessions(o: { cwd: string; home: string; source?: ImportSource; limit?: number; platform?: NodeJS.Platform }): Promise<SessionRef[]> {
+  const platform = o.platform ?? process.platform;
+  return collect(o.home, o.source, acceptedFolders(o.cwd, platform), o.limit ?? 10, platform);
 }
 
 /** The newest sessions from any folder. */
@@ -482,6 +511,6 @@ export async function peekSession(ref: SessionRef): Promise<{ readable: boolean;
 export { redactSecrets };
 
 /** True when a session's folder is this folder (or this folder's git root). */
-export function folderMatches(cwd: string, sessionCwd: string): boolean {
-  return acceptedFolders(cwd).has(sessionCwd);
+export function folderMatches(cwd: string, sessionCwd: string, platform: NodeJS.Platform = process.platform): boolean {
+  return matchesAcceptedFolder(sessionCwd, acceptedFolders(cwd, platform), platform);
 }

@@ -15,9 +15,11 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpat
 import { mkdir, open } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
+import { getCapabilities, Text, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { ToolVideoModelsResponseSchema, type ToolVideoModel } from "@freepi/shared";
 import { Type } from "typebox";
 import { friendlyStatus, friendlyThrown } from "./friendly-error";
+import { createVideoCard } from "./video-card";
 import {
   checkLinkUrl,
   cleanLinkTmp,
@@ -545,6 +547,47 @@ function modelLine(m: ToolVideoModel): string {
   return `${m.id} — ${m.name}: ${m.summary} · ${res}${vids}${needs}`;
 }
 
+const SAFE_VIDEO_PATH = /^videos\/[a-z0-9-]+-[0-9a-f]{6}\.mp4$/;
+
+/**
+ * UI-only rendering of a saved video result: shows a short saved line plus a framed 2x2
+ * storyboard card (Kitty / half-block / metadata) that opens the video in the OS player on click.
+ */
+export function renderVideoResult(
+  res: { content: Array<{ type: string; text?: string }>; details?: unknown },
+  ctx: { cwd: string; showImages: boolean; state: any },
+  theme: { fg: (c: any, s: string) => string },
+) {
+  const d = res.details as { ok?: boolean; path?: string } | undefined;
+  const text = d?.ok && d.path ? `Saved video to ${d.path}` : (res.content.find((c) => c.type === "text")?.text ?? "");
+  const textBlock = new Text(theme.fg("toolOutput", text), 0, 0);
+  let card: Component | undefined;
+  if (d?.ok && d.path && SAFE_VIDEO_PATH.test(d.path) && (ctx.showImages || getCapabilities().trueColor)) {
+    try {
+      const st = ctx.state as { path?: string; card?: Component };
+      if (st.path !== d.path) {
+        st.path = d.path;
+        st.card = createVideoCard({
+          cwd: ctx.cwd,
+          path: d.path,
+          showImages: ctx.showImages,
+          theme,
+        });
+      }
+      card = st.card;
+    } catch { /* unreadable video: text line only */ }
+  }
+  return {
+    card,
+    render: (width: number) => (card ? [...textBlock.render(width), "", ...card.render(width)] : textBlock.render(width)),
+    handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined => card?.handleMouse?.(event),
+    invalidate: () => {
+      textBlock.invalidate();
+      card?.invalidate();
+    },
+  };
+}
+
 export function createVideoToolExtension(opts: CreateVideoToolOptions): InlineExtension {
   return {
     name: "free-pi-video-tool",
@@ -831,6 +874,13 @@ export function createVideoToolExtension(opts: CreateVideoToolOptions): InlineEx
             }, VIDEO_TOOL_NAME, setStatus);
           }
         },
+        renderResult(result, _options, theme, context) {
+          return renderVideoResult(
+            result as { content: Array<{ type: string; text?: string }>; details?: unknown },
+            { cwd: context.cwd, showImages: context.showImages, state: context.state },
+            theme,
+          );
+        },
       });
 
       pi.registerTool({
@@ -846,6 +896,13 @@ export function createVideoToolExtension(opts: CreateVideoToolOptions): InlineEx
         async execute(_id, params, signal, onUpdate, ctx) {
           const cwd = ctx?.cwd ?? opts.cwd ?? process.cwd();
           return pollAndSave(opts, cwd, params.job_id, params.name, signal, onUpdate, {}, RESUME_VIDEO_TOOL_NAME, statusSetter(ctx));
+        },
+        renderResult(result, _options, theme, context) {
+          return renderVideoResult(
+            result as { content: Array<{ type: string; text?: string }>; details?: unknown },
+            { cwd: context.cwd, showImages: context.showImages, state: context.state },
+            theme,
+          );
         },
       });
     },

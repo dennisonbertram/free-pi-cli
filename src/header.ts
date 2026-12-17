@@ -9,8 +9,8 @@ import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-ag
 import { Text, visibleWidth } from "@earendil-works/pi-tui";
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
-import { registerToolView } from "./tool-view";
+import { dirname, join, resolve } from "node:path";
+import { registerToolView, shortPath } from "./tool-view";
 import { CLI_VERSION } from "./version";
 
 /** Structural subset of pi's `Theme` class actually used for styling. */
@@ -221,8 +221,13 @@ export function gitBranch(cwd: string): string | undefined {
 }
 
 /** "~/develop/app (main)": the folder, home shortened to ~, then the branch when there is one. */
-export function placeLine(cwd: string, branch: string | undefined, home: string = homedir()): string {
-  const folder = cwd === home ? "~" : cwd.startsWith(home + sep) ? `~${cwd.slice(home.length)}` : cwd;
+export function placeLine(
+  cwd: string,
+  branch: string | undefined,
+  home: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const folder = shortPath(cwd, home, platform);
   return branch ? `${folder} (${branch})` : folder;
 }
 

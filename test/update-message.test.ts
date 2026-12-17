@@ -21,6 +21,8 @@ describe("detectInstallMethod", () => {
   test("a script inside node_modules/free-pi-cli is a package install", () => {
     expect(detectInstallMethod({}, "/usr/local/lib/node_modules/free-pi-cli/dist/index.js")).toBe("global");
     expect(detectInstallMethod({}, "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\free-pi-cli\\dist\\index.js")).toBe("global");
+    expect(detectInstallMethod({}, "C:\\Program Files\\nodejs\\node_modules\\free-pi-cli\\dist\\index.js")).toBe("global");
+    expect(detectInstallMethod({}, "C:\\Users\\u\\AppData\\Roaming\\nvm\\v22.19.0\\node_modules\\free-pi-cli\\dist\\index.js")).toBe("global");
     expect(detectInstallMethod({}, "/home/u/.bun/install/global/node_modules/free-pi-cli/dist/index.js")).toBe("global");
   });
 
@@ -71,5 +73,10 @@ describe("blockUpdateMessage", () => {
   test("a failed automatic update is called out", () => {
     const msg = blockUpdateMessage({ ...base, method: "npx", autoUpdatedTo: "0.6.26" });
     expect(msg).toContain("The automatic update to 0.6.26 did not take.");
+  });
+
+  test("uses cd %USERPROFILE% on win32 and cd ~ on POSIX", () => {
+    expect(blockUpdateMessage({ ...base, method: "global", platform: "win32" })).toContain("cd %USERPROFILE%");
+    expect(blockUpdateMessage({ ...base, method: "global", platform: "darwin" })).toContain("cd ~");
   });
 });

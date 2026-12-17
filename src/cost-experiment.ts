@@ -6,10 +6,11 @@
 import { isFreePiRequest } from "@freepi/pi-ads";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { COST_ARMS, type CostArm } from "@freepi/shared";
-import { DEFENSE_PROVIDER_NAME, LONG_CONTEXT_MODEL_ID, PROVIDER_NAME, contextWindowFor } from "./provider";
+import { DEFENSE_PROVIDER_NAME, LONG_CONTEXT_MODEL_ID, PRIVATE_PROVIDER_NAME, PROVIDER_NAME, contextWindowFor } from "./provider";
 
 /** The experiment touches runs on free-pi's own models only, never a model from any other provider. */
-const onFreePiModel = (model: { provider?: string } | undefined) => model?.provider === PROVIDER_NAME || model?.provider === DEFENSE_PROVIDER_NAME;
+const onFreePiModel = (model: { provider?: string } | undefined) =>
+  model?.provider === PROVIDER_NAME || model?.provider === DEFENSE_PROVIDER_NAME || model?.provider === PRIVATE_PROVIDER_NAME;
 
 export type { CostArm };
 export const COST_EXP_HEADER = "x-freepi-cost-exp";

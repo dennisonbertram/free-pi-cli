@@ -12,6 +12,8 @@ export const PROVIDER_NAME = "free-pi";
 /** Second provider for the Defense models; pi badges each picker row with its provider name.
  * Picker order comes from pickerScopeFor (pi-launch.ts), not from this name. */
 export const DEFENSE_PROVIDER_NAME = "free-pi-defense";
+/** Third provider for confidential TIMP-E2EE-v1 models routed through the local blind-proxy shim. */
+export const PRIVATE_PROVIDER_NAME = "free-pi-private";
 /**
  * Context window reported to pi, which compacts above window - reserve (default 16,384). The server refuses prompts over 500,000
  * estimated tokens (JSON chars / 4, spend rule prompt-size-cap) and its refusal does not trigger pi auto-compaction, so each window
@@ -35,10 +37,12 @@ const CONTEXT_WINDOWS: Record<string, number> = {
   "savant-1.4": 3_400_000,
   // Real windows unverified; pinned low until confirmed.
   "deepseek-v4.1-flash-1017-ultrafast": 200_000, "deepseek-v4.1-flash-600tps": 200_000, "abliterated-large-v2": 200_000,
+  "qwen4-35b-a3b-fp8-uncensored": 131_072,
 };
 export const contextWindowFor = (modelId: string): number => {
   const id = modelId.slice(modelId.lastIndexOf("/") + 1); // MODEL_ID is "deepseek/deepseek-v4-flash"
-  return CONTEXT_WINDOWS[id] ?? (id.startsWith("deepseek-v4.1-flash") || id.startsWith("deepseek-v4-flash") ? CONTEXT_WINDOW : UNKNOWN_MODEL_WINDOW);
+  const lower = id.toLowerCase();
+  return CONTEXT_WINDOWS[id] ?? CONTEXT_WINDOWS[lower] ?? (lower.startsWith("deepseek-v4.1-flash") || lower.startsWith("deepseek-v4-flash") ? CONTEXT_WINDOW : UNKNOWN_MODEL_WINDOW);
 };
 export const MODEL_ID = "deepseek/deepseek-v4-flash";
 /** Savant 1.4, the long-context model (4M-token window). */
@@ -100,12 +104,22 @@ export interface CatalogModel {
   /** Premium rows: billed whole credits per million input / output tokens (big-turn warning). */
   input_credits_per_mtok?: number;
   output_credits_per_mtok?: number;
+  /** Confidential TIMP-E2EE-v1 enclave metadata (present on section === "private" rows). */
+  timp_enclave_url?: string;
+  timp_expected_mrtd?: string[];
+  timp_expected_rtmr3?: string[];
+  timp_stream_supported?: boolean;
 }
 
-export function splitCatalogModels(models: CatalogModel[]): { main: CatalogModel[]; defense: CatalogModel[] } {
+export function splitCatalogModels(models: CatalogModel[]): {
+  main: CatalogModel[];
+  defense: CatalogModel[];
+  private: CatalogModel[];
+} {
   return {
-    main: models.filter((m) => m.section !== "defense"),
+    main: models.filter((m) => m.section !== "defense" && m.section !== "private"),
     defense: models.filter((m) => m.section === "defense"),
+    private: models.filter((m) => m.section === "private"),
   };
 }
 

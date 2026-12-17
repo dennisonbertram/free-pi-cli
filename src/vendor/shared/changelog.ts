@@ -11,6 +11,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.37",
+    highlights: [
+      "Shadow-ref git auto-checkpoints and /undo let you roll back agent edits cleanly.",
+      "Inline ImageCard, side-by-side ImageGrid, WAV waveform playback, and capture_screenshot visual verification.",
+      "Live phase/stall status line, plain-language turn summaries, framed What's New card, and non-blocking background updates.",
+      "Active subscription plans now show in /usage, /help is grouped by section, and Windows paste & reliability got a major polish.",
+    ],
+  },
+  {
     version: "0.6.36",
     highlights: [
       "Switching to a paid model mid-conversation now warns that the whole conversation is sent again.",

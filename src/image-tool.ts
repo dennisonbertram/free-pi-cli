@@ -5,13 +5,14 @@
 // Errors come back as text, never thrown. cost_usd stays in `details`, out of
 // model context. Outside packages/pi-ads on the same grounds as web-tools.ts.
 import { randomBytes } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
-import { getCapabilities, Image, Text } from "@earendil-works/pi-tui";
+import { getCapabilities, Text, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { friendlyStatus, friendlyThrown } from "./friendly-error";
+import { createImageCard } from "./image-card";
 
 export const IMAGE_TOOL_NAME = "generate_image";
 
@@ -93,23 +94,34 @@ export function renderImageResult(
   const d = res.details as { ok?: boolean; path?: string } | undefined;
   const text = d?.ok && d.path ? `Saved image to ${d.path}` : (res.content.find((c) => c.type === "text")?.text ?? "");
   const textBlock = new Text(theme.fg("toolOutput", text), 0, 0);
-  let img: Image | undefined;
+  let card: Component | undefined;
   if (d?.ok && d.path && SAFE_PATH.test(d.path) && ctx.showImages && getCapabilities().images) {
     try {
-      const st = ctx.state as { path?: string; img?: Image };
+      const st = ctx.state as { path?: string; card?: Component };
       if (st.path !== d.path) {
         const ext = d.path.split(".").pop() ?? "";
         const mime = Object.hasOwn(MIME, ext) ? MIME[ext] : undefined;
         const file = join(ctx.cwd, d.path);
         st.path = d.path;
-        st.img = mime && statSync(file).size <= MAX_BYTES ? new Image(readFileSync(file).toString("base64"), mime, { fallbackColor: (s) => theme.fg("toolOutput", s) }, { maxWidthCells: MAX_CELLS_W, maxHeightCells: MAX_CELLS_H }) : undefined;
+        st.card = mime && statSync(file).size <= MAX_BYTES
+          ? createImageCard({
+              cwd: ctx.cwd,
+              path: d.path,
+              showImages: ctx.showImages,
+              maxWidthCells: MAX_CELLS_W,
+              maxHeightCells: MAX_CELLS_H,
+              theme,
+            })
+          : undefined;
       }
-      img = st.img;
+      card = st.card;
     } catch { /* file gone or unreadable: text line only */ }
   }
   return {
-    render: (w: number) => (img ? [...textBlock.render(w), "", ...img.render(w)] : textBlock.render(w)),
-    invalidate: () => { textBlock.invalidate(); img?.invalidate(); },
+    card,
+    render: (w: number) => (card ? [...textBlock.render(w), "", ...card.render(w)] : textBlock.render(w)),
+    handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined => card?.handleMouse?.(event),
+    invalidate: () => { textBlock.invalidate(); card?.invalidate(); },
   };
 }
 

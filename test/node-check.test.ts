@@ -10,11 +10,18 @@ describe("zstdSupportError", () => {
   });
 
   test("returns a friendly, actionable error when zstd is missing (old Node)", () => {
-    const err = zstdSupportError({}, "20.11.1");
+    const err = zstdSupportError({}, "20.11.1", "darwin");
     expect(err).not.toBeNull();
     expect(err).toContain("Node 20.11.1"); // names the user's actual version
     expect(err).toContain("zstd");
     expect(err).toContain("nvm install 22"); // actionable next step
+  });
+
+  test("on win32 suggests winget instead of nvm", () => {
+    const err = zstdSupportError({}, "20.11.1", "win32");
+    expect(err).not.toBeNull();
+    expect(err).toContain("winget install OpenJS.NodeJS.LTS");
+    expect(err).not.toContain("nvm install 22");
   });
 
   test("catches the 23.0-23.7 gap a >=22.19.0 semver check would miss", () => {

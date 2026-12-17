@@ -7,7 +7,7 @@
 // injected `spawn` (R7: fully unit-testable with zero real npm calls).
 import { homedir } from "node:os";
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix, win32 } from "node:path";
 import { compareVersions } from "@freepi/shared";
 import { EXACT_SEMVER, npmChildEnv, resolveNpmCliPath } from "./npm-cli";
@@ -44,6 +44,8 @@ export interface SelfUpdateDeps {
   platform?: NodeJS.Platform;
   /** Injected in tests; defaults to fs.existsSync (inside npm-cli.ts). */
   exists?: (path: string) => boolean;
+  /** Injected in tests; defaults to fs.realpathSync.native. */
+  realpath?: (path: string) => string;
   /**
    * The running CLI's version — the advertised target must be strictly newer
    * or nothing is installed. Injected in tests; defaults to CLI_VERSION.
@@ -88,6 +90,44 @@ function clearSelfUpdateFailure(stateDir: string): void {
   try {
     rmSync(selfUpdateFailurePath(stateDir), { force: true });
   } catch {}
+}
+
+function canonicalizePath(
+  p: string,
+  platform: NodeJS.Platform,
+  realpathFn: (path: string) => string = (path) => realpathSync.native(path),
+): string {
+  const pathImpl = platform === "win32" ? win32 : posix;
+  let resolved: string;
+  try {
+    resolved = realpathFn(p);
+  } catch {
+    resolved = pathImpl.resolve(p);
+  }
+  const parsedRoot = pathImpl.parse(resolved).root;
+  if (resolved.length > parsedRoot.length) {
+    resolved = resolved.replace(platform === "win32" ? /[\\/]+$/ : /\/+$/, "");
+  }
+  return platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * Checks whether `cliRealpath` is equal to or inside `globalRoot` using
+ * canonicalized paths (realpathSync.native with resolve fallback) and
+ * case-insensitive comparison on win32.
+ */
+export function isInsideGlobalRoot(
+  cliRealpath: string,
+  globalRoot: string,
+  platform: NodeJS.Platform,
+  realpathFn?: (path: string) => string,
+): boolean {
+  if (!cliRealpath || !globalRoot) return false;
+  const normCli = canonicalizePath(cliRealpath, platform, realpathFn);
+  const normRoot = canonicalizePath(globalRoot, platform, realpathFn);
+  const { sep } = platform === "win32" ? win32 : posix;
+  const prefix = normRoot.endsWith(sep) ? normRoot : normRoot + sep;
+  return normCli === normRoot || normCli.startsWith(prefix);
 }
 
 export async function maybeSelfUpdate(
@@ -152,9 +192,7 @@ export async function maybeSelfUpdate(
       return fallback();
     }
     const globalRoot = root.stdout.trim();
-    const { sep } = platform === "win32" ? win32 : posix;
-    const isGlobalInstall =
-      deps.cliRealpath === globalRoot || deps.cliRealpath.startsWith(globalRoot + sep);
+    const isGlobalInstall = isInsideGlobalRoot(deps.cliRealpath, globalRoot, platform, deps.realpath);
     if (!isGlobalInstall) return fallback();
 
     const install = deps.spawn(execPath, [npmCli, "install", "-g", `free-pi-cli@${target}`], {
@@ -189,16 +227,27 @@ export interface BackgroundSelfUpdateDeps {
   execPath?: string;
   platform?: NodeJS.Platform;
   exists?: (path: string) => boolean;
+  /** Injected in tests; defaults to fs.realpathSync.native. */
+  realpath?: (path: string) => string;
   /** Injected in tests; defaults to fs.readFileSync (for checking the version already on disk). */
   readFile?: (path: string) => string;
   cliVersion?: string;
   stateDir?: string;
+  /** Injected in tests; defaults to NPM_ROOT_TIMEOUT_MS / NPM_INSTALL_TIMEOUT_MS. */
+  rootTimeoutMs?: number;
+  installTimeoutMs?: number;
   /** Injected in tests; defaults to child_process.spawn. */
   spawnAsync?: (
     cmd: string,
     args: string[],
-    opts: { cwd: string; env: NodeJS.ProcessEnv; stdio: ["ignore", "pipe", "ignore"]; shell: false },
-  ) => Pick<ChildProcess, "stdout" | "on" | "kill">;
+    opts: { cwd: string; env: NodeJS.ProcessEnv; stdio: ["ignore", "pipe", "ignore"]; shell: false; windowsHide: true },
+  ) => Pick<ChildProcess, "stdout" | "on" | "kill"> & { pid?: number };
+  /** Injected in tests for win32 timeout taskkill; defaults to child_process.spawn. */
+  spawnTaskkill?: (
+    cmd: string,
+    args: string[],
+    opts: { stdio: "ignore"; windowsHide: true },
+  ) => { on?: (event: string, cb: () => void) => unknown; unref?: () => void };
 }
 
 /**
@@ -233,18 +282,58 @@ export function readInstalledGlobalVersion(
   }
 }
 
+function killTimedOutChild(
+  child: Pick<ChildProcess, "kill"> & { pid?: number },
+  platform: NodeJS.Platform,
+  spawnTaskkill?: BackgroundSelfUpdateDeps["spawnTaskkill"],
+): void {
+  if (platform === "win32" && typeof child.pid === "number" && child.pid > 0) {
+    try {
+      const runKill = spawnTaskkill ?? ((cmd, args, opts) => nodeSpawn(cmd, args, opts));
+      const killer = runKill("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      killer?.on?.("error", () => {
+        try {
+          child.kill?.();
+        } catch {}
+      });
+      killer?.unref?.();
+      return;
+    } catch {
+      // Fall back to child.kill() if taskkill could not be spawned.
+    }
+  }
+  try {
+    child.kill?.();
+  } catch {}
+}
+
 function runAsyncCommand(
   spawnAsync: NonNullable<BackgroundSelfUpdateDeps["spawnAsync"]>,
   cmd: string,
   args: string[],
-  opts: { cwd: string; env: NodeJS.ProcessEnv; timeout: number },
+  opts: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    timeout: number;
+    platform: NodeJS.Platform;
+    spawnTaskkill?: BackgroundSelfUpdateDeps["spawnTaskkill"];
+  },
 ): Promise<{ status: number | null; stdout: string; error?: Error }> {
   return new Promise((resolve) => {
     let settled = false;
     let stdout = "";
-    let child: Pick<ChildProcess, "stdout" | "on" | "kill">;
+    let child: Pick<ChildProcess, "stdout" | "on" | "kill"> & { pid?: number };
     try {
-      child = spawnAsync(cmd, args, { cwd: opts.cwd, env: opts.env, stdio: ["ignore", "pipe", "ignore"], shell: false });
+      child = spawnAsync(cmd, args, {
+        cwd: opts.cwd,
+        env: opts.env,
+        stdio: ["ignore", "pipe", "ignore"],
+        shell: false,
+        windowsHide: true,
+      });
     } catch (err) {
       resolve({ status: null, stdout: "", error: err instanceof Error ? err : new Error(String(err)) });
       return;
@@ -252,9 +341,7 @@ function runAsyncCommand(
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      try {
-        child.kill?.();
-      } catch {}
+      killTimedOutChild(child, opts.platform, opts.spawnTaskkill);
       resolve({ status: null, stdout, error: new Error("timeout") });
     }, opts.timeout);
     timer.unref?.();
@@ -307,15 +394,16 @@ export async function startBackgroundSelfUpdate(
     const root = await runAsyncCommand(spawnAsync, execPath, [npmCli, "root", "-g"], {
       cwd,
       env,
-      timeout: NPM_ROOT_TIMEOUT_MS,
+      timeout: deps.rootTimeoutMs ?? NPM_ROOT_TIMEOUT_MS,
+      platform,
+      spawnTaskkill: deps.spawnTaskkill,
     });
     if (root.error || root.status !== 0) {
       recordSelfUpdateFailure(stateDir, latest);
       return "failed";
     }
     const globalRoot = root.stdout.trim();
-    const { sep } = platform === "win32" ? win32 : posix;
-    const isGlobalInstall = deps.cliRealpath === globalRoot || deps.cliRealpath.startsWith(globalRoot + sep);
+    const isGlobalInstall = isInsideGlobalRoot(deps.cliRealpath, globalRoot, platform, deps.realpath);
     if (!isGlobalInstall) return "skipped";
 
     return await withGlobalInstallLock(async () => {
@@ -327,7 +415,9 @@ export async function startBackgroundSelfUpdate(
       const install = await runAsyncCommand(spawnAsync, execPath, [npmCli, "install", "-g", `free-pi-cli@${latest}`], {
         cwd,
         env,
-        timeout: NPM_INSTALL_TIMEOUT_MS,
+        timeout: deps.installTimeoutMs ?? NPM_INSTALL_TIMEOUT_MS,
+        platform,
+        spawnTaskkill: deps.spawnTaskkill,
       });
       if (install.error || install.status !== 0) {
         recordSelfUpdateFailure(stateDir, latest);

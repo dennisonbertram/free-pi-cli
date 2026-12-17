@@ -3,9 +3,10 @@
 // server origin and a SHA-256 of the token (stored credentials have no account id; the token itself is never saved),
 // and wraps the check so every call site gets the same fallback, retry and one-line notice.
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ClientVersionResponseSchema } from "@freepi/shared";
+import { atomicRenameSync } from "./atomic-rename";
 import type { ClientVersionCheck } from "./update-check";
 
 const ListSchema = ClientVersionResponseSchema.pick({ models: true, fusion: true });
@@ -39,7 +40,7 @@ function save(agentDir: string, key: string, list: SavedList): void {
     mkdirSync(agentDir, { recursive: true });
     const tmp = `${cachePath(agentDir)}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify({ key, saved_at: Date.now(), ...list }));
-    renameSync(tmp, cachePath(agentDir));
+    atomicRenameSync(tmp, cachePath(agentDir));
   } catch {
     // Best effort; the session keeps working.
   }

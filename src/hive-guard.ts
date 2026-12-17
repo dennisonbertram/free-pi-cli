@@ -73,7 +73,7 @@ const SECRET_BASENAME = SECRET_NAME_PATTERNS.map((p) => new RegExp(`^(?:${p})$`,
 const SECRET_HOME_DIRS = [".ssh", ".aws", join(".config", "freepi"), ".free-pi"];
 // The same secrets, as they appear inside a shell command.
 const SECRET_IN_TEXT =
-  /(?:^|[\s"'=:/])\.env(?:\.[\w.-]+)?(?=$|[\s"';|&)])|\.pem\b|\bid_(?:rsa|dsa|ecdsa|ed25519)|\.ssh\b|\.aws\b|\.config\/freepi|\.free-pi\b/;
+  /(?:^|[\s"'=:/\\])\.env(?:\.[\w.-]+)?(?=$|[\s"';|&)])|\.pem\b|\bid_(?:rsa|dsa|ecdsa|ed25519)|\.ssh\b|\.aws\b|\.config[\\/]freepi|\.free-pi\b/;
 const BASH_DENY: Array<[RegExp, string]> = [
   [/\brm\s+(?:-\S+\s+)*(?:\/|~|\$HOME)\*?(?:\s|$)/, "destructive command"],
   [/(?:^|[\s;&|(])sudo\b/, "privileged command"],

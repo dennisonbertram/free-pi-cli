@@ -547,4 +547,15 @@ describe("hive guard secret-named links", () => {
       rmSync(join(cwd, "link-dir"), { recursive: true, force: true });
     }
   });
+
+  test("denies bash commands referencing .env or .config\\freepi with Windows backslashes", async () => {
+    const h = harness();
+    for (const command of [
+      "type C:\\app\\.env",
+      "type .\\.env.local",
+      "Get-Content C:\\Users\\alice\\.config\\freepi\\token",
+    ]) {
+      expect([command, (await h.decide("bash", { command })).action]).toEqual([command, "deny"]);
+    }
+  });
 });

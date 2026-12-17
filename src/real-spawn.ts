@@ -25,6 +25,7 @@ export function createRealSpawn(
       ...opts,
       encoding: "utf8",
       shell: false,
+      windowsHide: true,
     });
     return { status: result.status, stdout: result.stdout ?? "", error: result.error };
   };

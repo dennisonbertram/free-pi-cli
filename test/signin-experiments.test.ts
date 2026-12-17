@@ -257,4 +257,18 @@ describe("measurement events", () => {
     expect(h.events).toEqual(["signin_exited"]);
     void result;
   });
+
+  test("setRawMode throwing in the nudge listener does not crash sign-in", async () => {
+    const h = (current = harness({ signin_nudge: "help" }, [{ status: "pending", opened: false }, { token: "jwt" }]));
+    Object.assign(h.stdin, {
+      isTTY: true,
+      setRawMode() {
+        throw new Error("setRawMode unsupported in mintty");
+      },
+    });
+    const result = h.run();
+    await nudgeTimer(h);
+    expect(() => h.timers.find((t) => t.ms === 25_000)!.fn()).not.toThrow();
+    expect(await result).toBe("jwt");
+  });
 });

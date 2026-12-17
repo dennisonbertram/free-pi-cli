@@ -66,13 +66,38 @@ describe("/reverse-engineer-anything handler", () => {
     expect(text).toMatch(/IDA/);
   });
 
-  test("on win32 wraps npx in cmd.exe", async () => {
-    const { servers, run } = fakePi({ nodeVersion: "24.15.0", platform: "win32" });
+  test("on win32 launches npx-cli.js directly via process.execPath without cmd.exe", async () => {
+    const execPath = "C:\\Program Files\\nodejs\\node.exe";
+    const npxCli = "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npx-cli.js";
+    const present = new Set([
+      npxCli,
+      "C:\\Program Files\\nodejs\\node_modules\\npm\\package.json",
+      "C:\\Program Files\\nodejs\\node_modules\\npm\\lib\\cli.js",
+    ]);
+    const { servers, run } = fakePi({
+      nodeVersion: "24.15.0",
+      platform: "win32",
+      execPath,
+      exists: (p) => present.has(p),
+    });
     await run();
     expect(servers[0]!.config).toMatchObject({
-      command: "cmd.exe",
-      args: ["/d", "/c", "npx", "-y", "rea-agents@6.7.0", "mcp"],
+      command: execPath,
+      args: [npxCli, "-y", "rea-agents@6.7.0", "mcp"],
     });
+  });
+
+  test("on win32 notifies an error when npx-cli.js cannot be resolved beside Node", async () => {
+    const { servers, notes, run } = fakePi({
+      nodeVersion: "24.15.0",
+      platform: "win32",
+      execPath: "C:\\Program Files\\nodejs\\node.exe",
+      exists: () => false,
+    });
+    await run();
+    expect(servers).toEqual([]);
+    expect(notes[0]?.type).toBe("error");
+    expect(notes[0]?.msg).toContain("npx-cli.js");
   });
 
   test("running twice leaves one registration and says it is already loaded", async () => {

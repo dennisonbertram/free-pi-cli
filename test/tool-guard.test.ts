@@ -268,4 +268,21 @@ describe("Agent Drive recovery files", () => {
     expect(denied(l, "write", { path: futurePath })).toBe(true);
     expect(denied(l, "bash", { command: `echo x > ${futurePath}` })).toBe(true);
   });
+
+  test("expands Windows PowerShell and cmd env vars ($env:USERPROFILE, $env:HOME, %USERPROFILE%, %HOME%) in bash checks", () => {
+    const place = { cwd: "C:\\work\\app", home: "C:\\Users\\alice", platform: "win32" as const };
+    const agentDir = "C:\\Users\\alice\\.free-pi\\agent";
+    for (const command of [
+      "Get-Content $env:USERPROFILE\\.free-pi\\agent\\credentials.json",
+      "Get-Content ${env:USERPROFILE}\\.free-pi\\agent\\auth.json",
+      "Get-Content $env:HOME/.free-pi/agent/credentials.json",
+      "type %USERPROFILE%\\.free-pi\\agent\\credentials.json",
+      "type %HOME%\\.free-pi\\agent\\agent-drive.json",
+      "cd %USERPROFILE% && type .free-pi\\agent\\credentials.json",
+      "cd $env:USERPROFILE; Get-Content .free-pi\\agent\\auth.json",
+    ]) {
+      expect([command, credentialAccessReason(agentDir, "bash", { command }, place) !== undefined]).toEqual([command, true]);
+    }
+    expect(credentialAccessReason(agentDir, "bash", { command: "Get-Content $env:USERPROFILE\\notes.txt" }, place)).toBeUndefined();
+  });
 });

@@ -3,7 +3,7 @@
 // premium (a `premium_only` model, billed even with allowance left). `ask` is the default; strict
 // `{"spendBonusCredits": true}` in ~/.free-pi/config.json is `auto` (cli-config.ts). Any failure — the /me read, the
 // select, an exception in the caller — sends without asking: this guard never blocks a turn because of its own failure.
-import { DEFENSE_PROVIDER_NAME, type CatalogModel } from "./provider";
+import { DEFENSE_PROVIDER_NAME, PRIVATE_PROVIDER_NAME, type CatalogModel } from "./provider";
 import { ULTRAFAST_CATALOG_ID, ULTRAFAST_LEGACY_PICKER_ID, ULTRAFAST_PICKER_ID } from "./ultrafast";
 
 export type SpendMode = "ask" | "auto";
@@ -77,8 +77,8 @@ export function createSavedCreditsGuard(opts: {
   const send: SavedCreditsCheck = { decision: "send" };
   return {
     async check({ model, select }) {
-      // A model on the user's own key is not billed in credits; free-pi-defense bills the same wallets (freePiEndpoint).
-      if (!model?.id || (model.provider !== opts.providerName && model.provider !== DEFENSE_PROVIDER_NAME)) return send;
+      // A model on the user's own key is not billed in credits; free-pi-defense and free-pi-private bill the same wallets.
+      if (!model?.id || (model.provider !== opts.providerName && model.provider !== DEFENSE_PROVIDER_NAME && model.provider !== PRIVATE_PROVIDER_NAME)) return send;
       // The ultrafast picker ids are virtual aliases of one catalog row (ultrafast.ts); ask on that row's access.
       const catalogId = model.id === ULTRAFAST_PICKER_ID || model.id === ULTRAFAST_LEGACY_PICKER_ID ? ULTRAFAST_CATALOG_ID : model.id;
       const entry = opts.models().find((m) => m.id === catalogId);

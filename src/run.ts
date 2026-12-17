@@ -16,7 +16,7 @@ import { redeemCode } from "./redeem-tool";
 import { applyStartModel } from "./default-model";
 import { splitCatalogModels } from "./provider";
 import type { ImportSource } from "./import-sessions";
-import { findLatestSession, getSessionDir } from "./pi-launch";
+import { findLatestSession, getSessionDir, privateModelsFor } from "./pi-launch";
 import {
   isRecentSession,
   parseResumeFlags,
@@ -45,6 +45,7 @@ import {
   STARTER_EXPERIMENT,
 } from "./starter";
 import { SWITCH_IN_EXPERIMENT } from "./switch-in";
+import type { ToolVideoModel } from "@freepi/shared";
 import type { LaunchOptions } from "./pi-launch";
 import {
   argvWithSession,
@@ -162,6 +163,8 @@ export interface RunDeps {
   startupTip?: (o: { importAvailable: boolean }) => string | undefined;
   /** Whether a Claude Code, Codex or OpenCode session exists for this folder (lets the tip mention /import). */
   hasImportableSession?: () => Promise<boolean>;
+  /** Optional video catalog prefetch (started in parallel with resume/trust prompts to avoid a post-prompt RTT). */
+  fetchVideoCatalog?: (baseUrl: string, jwt: string) => Promise<ToolVideoModel[]>;
   /**
    * Subscribe to SIGTERM/SIGHUP for the 426 handoff abort. Returns unsubscribe.
    * Default: process prependListener. Tests inject a bus — never emit SIGTERM on
@@ -632,6 +635,12 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   const interactive = deps.stdinIsTTY ?? process.stdin.isTTY === true;
   /** Startup sign-in offers never block a scripted run: no TTY, a prompt on the command line, or print mode. */
   const canPrompt = interactive && !resumeFlags.hasPrompt && !argv.some((a) => a === "-p" || a === "--print");
+  // Prefetch the local importable-session scan in parallel with /me and the resume prompt so returning launches
+  // do not pay a ~300ms disk scan sequentially after the user presses Y/Enter.
+  const prefetchImportable =
+    deps.startupTip && deps.hasImportableSession && canPrompt && hadJwt && !parseImportFlag(argv).requested
+      ? deps.hasImportableSession().catch(() => false)
+      : undefined;
   /** What the rejected stored token was, when the server refused it. */
   /** The rejected token itself; sent on sign-in only when it was a guest token (links the guest-to-GitHub bonus). */
   let rejectedJwt: string | undefined;
@@ -962,11 +971,18 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   // --model <id> (the homepage copies it for a model's ad): saved as the default when the server serves that id.
   const modelFlag = parseModelFlag(argv);
   if (modelFlag.requested) {
-    const problem = applyStartModel(deps.agentDir, modelFlag.id, splitCatalogModels(versionCheck.models ?? []).main);
+    const split = splitCatalogModels(versionCheck.models ?? []);
+    const priv = privateModelsFor({ models: versionCheck.models } as never);
+    const problem = applyStartModel(deps.agentDir, modelFlag.id, split.main, priv);
     if (problem) note(`\n${problem}\n`);
   }
 
   const importFlag = parseImportFlag(argv);
+  // Start the video-catalog probe in parallel with session lookup and the resume prompt (0ms wait after keypress).
+  const prefetchVideoModels =
+    !me?.guest && jwt && deps.fetchVideoCatalog
+      ? deps.fetchVideoCatalog(deps.baseUrl, jwt).catch(() => [] as ToolVideoModel[])
+      : undefined;
   let session = resumeFlags.session;
   const lookupLatest = deps.findLatestSession ?? defaultFindLatestSession;
   if (!session && resumeFlags.continueLast && !resumeFlags.startNew) {
@@ -1101,7 +1117,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   // hint; the import tip is skipped when the hint already says it.
   if (deps.startupTip && !importFlag.requested && canPrompt && hadJwt) {
     try {
-      const importAvailable = !hintShown && ((await deps.hasImportableSession?.().catch(() => false)) ?? false);
+      const importAvailable = !hintShown && ((await (prefetchImportable ?? deps.hasImportableSession?.().catch(() => false))) ?? false);
       const tip = deps.startupTip({ importAvailable });
       if (tip) note(tip);
     } catch {}
@@ -1246,6 +1262,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       initialMessage,
       startupNotes: startupNotes.splice(0),
       updateResume,
+      ...(prefetchVideoModels ? { videoModelsPromise: prefetchVideoModels } : {}),
       ...(askSource ? { askSource } : {}),
     }).then(
       (id) => ({ kind: "returned" as const, id }),

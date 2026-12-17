@@ -5,12 +5,19 @@
 import { spawn } from "node:child_process";
 import { openBrowser, safeBrowserUrl } from "./browser";
 
-// Link clicks carry arbitrary (model/ad-supplied) URLs. On Windows our openBrowser goes through
-// `cmd /c start`, where cmd expands %NAME% from the environment, so a clicked link could leak a
-// variable. Use the shell-free rundll32 handler there, as pi's own opener does.
-function openLink(url: string): void {
-  if (process.platform !== "win32") return void openBrowser(url);
-  spawn("rundll32", ["url.dll,FileProtocolHandler", url], { stdio: "ignore", detached: true })
+// Link clicks carry arbitrary (model/ad-supplied) URLs. On Windows use the shell-free
+// rundll32 handler with windowsHide so no console window flashes and no shell runs.
+export function openLink(
+  url: string,
+  platform: NodeJS.Platform = process.platform,
+  spawnImpl: typeof spawn = spawn,
+): void {
+  if (platform !== "win32") return void openBrowser(url, platform, spawnImpl);
+  spawnImpl("rundll32", ["url.dll,FileProtocolHandler", url], {
+    stdio: "ignore",
+    detached: true,
+    windowsHide: true,
+  })
     .on("error", () => {})
     .unref();
 }

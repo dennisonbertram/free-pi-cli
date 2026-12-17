@@ -17,7 +17,8 @@ import { Spacer, visibleWidth } from "@earendil-works/pi-tui";
 import { BYO_PROVIDER_IDS, createAdsExtension, createTurnHeaderExtension, isByoProvider, isFreePiRequest } from "@freepi/pi-ads";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { adOptOutHeaders, buildProviderConfig, webSearchAdHeaders, completionsBaseUrl, DEFENSE_PROVIDER_NAME, HTTP_IDLE_TIMEOUT_MS, MODEL_ID, PROVIDER_NAME, SAFE_TOOLS, splitCatalogModels, type CatalogModel } from "./provider";
+import { adOptOutHeaders, buildProviderConfig, webSearchAdHeaders, completionsBaseUrl, DEFENSE_PROVIDER_NAME, HTTP_IDLE_TIMEOUT_MS, MODEL_ID, PRIVATE_PROVIDER_NAME, PROVIDER_NAME, SAFE_TOOLS, splitCatalogModels, type CatalogModel } from "./provider";
+import { startTimpE2eeProxy, type TimpE2eeProxyHandle } from "./timp-e2ee";
 import { createUsageToolExtension, USAGE_TOOL_NAME } from "./usage-tool";
 import { createStackToolExtension, STACK_TOOL_NAME } from "./stack-tool";
 import { createImageToolExtension, IMAGE_TOOL_NAME } from "./image-tool";
@@ -26,6 +27,8 @@ import { ARTIFACT_TOOL_NAME, createArtifactToolExtension } from "./artifact-tool
 import { CHOICE_RULES, ASK_USER_TOOL_NAME, choiceEnabled, createChoiceToolExtension, type ChoiceArm } from "./choice-tool";
 import { getConfigPath } from "./paths";
 import { createVisionToolExtension, VISION_TOOL_NAME } from "./vision-tool";
+import { createScreenshotToolExtension, SCREENSHOT_TOOL_NAME } from "./screenshot-tool";
+import { defaultPasteCacheDir } from "./image-paste";
 import { createSvgToolExtension, SVG_TOOL_NAME } from "./svg-tool";
 import { createTweetToolExtension, TWEET_TOOL_NAME } from "./tweet-tool";
 import { createVideoToolExtension, fetchVideoCatalog, RESUME_VIDEO_TOOL_NAME, VIDEO_TOOL_NAME } from "./video-tool";
@@ -54,12 +57,14 @@ import { agentRulesFor } from "./agent-rules";
 import { compactionSettingsFor, createCostExperimentExtension, type CostArm } from "./cost-experiment";
 import { detectShell, shellPromptLine, type ShellKind } from "./windows-shell";
 import { installPastePolish } from "./paste-polish";
+import { stackSkillPaths } from "./stack-skills";
 import { createToolGuardExtension } from "./tool-guard";
 import { installBugHandler } from "./bug-report";
 import { installBottomPin, installCompactUserMessages, installEditorPlaceholder, installFooterRightAlign, installModelStatus, installWidthGuard } from "./footer-align";
 import { createGuestNotesExtension } from "./guest-handoff";
 import { createSourceQuestionExtension } from "./source-question";
 import { createFreePiCommandsExtension, createGuestLoginExtension, installImportHandler, installLoginHandler, installLogoutHandler } from "./commands";
+import { createCheckpointsExtension } from "./checkpoints";
 import { getToolModePath } from "./paths";
 import { installModelPicker, orderPicker, setPickerEntries } from "./model-picker";
 import { createHeaderExtension, FREE_LABEL, freeModelBase } from "./header";
@@ -183,6 +188,8 @@ export interface LaunchOptions {
   /** The video model catalog from launchPi's startup probes of GET /tools/video/enabled + /models:
    *  a non-empty list registers create_video, empty/undefined means the tools stay unregistered. */
   videoModels?: ToolVideoModel[];
+  /** Optional prefetched video catalog promise started by run.ts before the resume prompt. */
+  videoModelsPromise?: Promise<ToolVideoModel[]>;
   /** First run with no source yet: ask "How did you find free-pi?" once, after the first answer. */
   askSource?: boolean;
   /**
@@ -192,6 +199,8 @@ export interface LaunchOptions {
    * launchPi to return.
    */
   updateResume?: UpdateResumeState;
+  /** Local loopback TIMP-E2EE-v1 blind-proxy handle when private TEE models are enabled. */
+  timpProxy?: TimpE2eeProxyHandle;
 }
 
 /** The models to register + scope the picker to: the server catalog when it
@@ -209,11 +218,11 @@ function catalogModelsFor(opts: LaunchOptions): CatalogModel[] {
  * providers have a picker name: the same id on another provider (a BYO OpenRouter model) is not the free-pi model and is never "free".
  */
 export function pickerModelName(opts: LaunchOptions, id: string | undefined, provider?: string): string | undefined {
-  if (provider !== undefined && provider !== PROVIDER_NAME && provider !== DEFENSE_PROVIDER_NAME) return undefined;
+  if (provider !== undefined && provider !== PROVIDER_NAME && provider !== DEFENSE_PROVIDER_NAME && provider !== PRIVATE_PROVIDER_NAME) return undefined;
   if (id === ULTRAFAST_PICKER_ID) {
     return opts.models?.find((m) => m.id === ULTRAFAST_CATALOG_ID)?.name ?? ULTRAFAST_PICKER_ID;
   }
-  return [...catalogModelsFor(opts), ...defenseModelsFor(opts)].find((m) => m.id === id)?.name;
+  return [...catalogModelsFor(opts), ...defenseModelsFor(opts), ...privateModelsFor(opts)].find((m) => m.id === id)?.name;
 }
 
 /** Header title for the active model: its picker name, or for a model on the user's key `<id> · your <Provider> key`. */
@@ -223,16 +232,42 @@ export function headerModelName(opts: LaunchOptions, model: { provider?: string;
   return pickerModelName(opts, model.id, model.provider);
 }
 
-/** Footer tag for the active model: "🔥 <name> · free" on a free free-pi model, "your <Provider> key" on a BYO model. */
+/** Footer tag for the active model: "🔥 <name> · free" on a free free-pi model, "🔒 <name> · private TEE" on TIMP-E2EE-v1, "your <Provider> key" on a BYO model. */
 export function footerTag(opts: LaunchOptions, model: { provider?: string; id?: string } | undefined): string | undefined {
   // Not "no ads": a turn that also uses a free-pi tool shows an ad.
   if (isByoProvider(model?.provider)) return `your ${byoProviderLabel(model!.provider)} key`;
+  if (model?.provider === PRIVATE_PROVIDER_NAME) {
+    const label = pickerModelName(opts, model.id, model.provider) ?? model.id ?? "private";
+    return `🔒 ${label.replace(/^🔒\s*/, "")} · private TEE`;
+  }
   const free = freeModelBase(pickerModelName(opts, model?.id, model?.provider));
   return free ? `🔥 ${free.toLowerCase()} · free` : undefined;
 }
 
 function defenseModelsFor(opts: LaunchOptions): CatalogModel[] {
   return splitCatalogModels(opts.models ?? []).defense;
+}
+
+export function privateModelsFor(opts: LaunchOptions, env: Record<string, string | undefined> = process.env): CatalogModel[] {
+  const fromCatalog = splitCatalogModels(opts.models ?? []).private.filter((m) => Boolean(m.timp_enclave_url));
+  const envUrl = env.FREEPI_TIMP_ENCLAVE_URL?.trim();
+  if (!envUrl) return fromCatalog;
+  const envModelId = env.FREEPI_TIMP_MODEL?.trim() || "Jaython/Qwen4-35B-A3B-FP8-Uncensored";
+  if (fromCatalog.some((m) => m.id === envModelId)) return fromCatalog;
+  const parseList = (raw: string | undefined) => (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  return [
+    ...fromCatalog,
+    {
+      id: envModelId,
+      name: `🔒 ${envModelId.slice(envModelId.lastIndexOf("/") + 1)}`,
+      display_name: `🔒 ${envModelId.slice(envModelId.lastIndexOf("/") + 1)}`,
+      section: "private",
+      timp_enclave_url: envUrl,
+      timp_expected_mrtd: parseList(env.FREEPI_TIMP_EXPECTED_MRTD),
+      timp_expected_rtmr3: parseList(env.FREEPI_TIMP_EXPECTED_RTMR3),
+      timp_stream_supported: env.FREEPI_TIMP_STREAM === "1",
+    },
+  ];
 }
 
 /** The completely free models the server is serving right now (it labels them FREE_LABEL), in the server's order: the limit-pause offer switches to the first. */
@@ -266,6 +301,7 @@ export const ALLOWED_TOOL_NAMES: readonly string[] = [
   DOCS_LOOKUP_TOOL_NAME,
   IMAGE_TOOL_NAME,
   VISION_TOOL_NAME,
+  SCREENSHOT_TOOL_NAME,
   SVG_TOOL_NAME,
   TWEET_TOOL_NAME,
   ARTIFACT_TOOL_NAME,
@@ -286,6 +322,7 @@ export const FREE_PI_SERVER_TOOLS: readonly string[] = [
   DOCS_LOOKUP_TOOL_NAME,
   IMAGE_TOOL_NAME,
   VISION_TOOL_NAME,
+  SCREENSHOT_TOOL_NAME,
   SVG_TOOL_NAME,
   // create_artifact is local-only since 2026-11-24, but stays: by owner rule (2026-11-17) our tools mean ads on a BYO turn.
   ARTIFACT_TOOL_NAME,
@@ -364,6 +401,7 @@ export function buildSettingsManager(opts: LaunchOptions, models: CatalogModel[]
   const known = new Map<string, Set<string>>([
     [PROVIDER_NAME, new Set([...models.map((m) => m.id), FUSION_PICKER_ID, ...(models.some((m) => m.id === ULTRAFAST_CATALOG_ID) ? [ULTRAFAST_PICKER_ID] : [])])],
     [DEFENSE_PROVIDER_NAME, new Set(defenseModelsFor(opts).map((m) => m.id))],
+    [PRIVATE_PROVIDER_NAME, new Set(privateModelsFor(opts).map((m) => m.id))],
   ]);
   // A saved default on the user's own key is kept while that key is connected (pi checks the model itself when it starts).
   const byoDefault = saved && isByoProvider(saved.provider) && opts.byoConnected?.includes(saved.provider);
@@ -441,6 +479,13 @@ export function buildRuntimeOptions(
       pi.registerProvider(
         DEFENSE_PROVIDER_NAME,
         buildProviderConfig(opts.baseUrl, auth.getJwt(), sid, defense, DEFENSE_PROVIDER_NAME, { ...optOutHeader, ...extraHeaders }),
+      );
+    }
+    const priv = privateModelsFor(opts);
+    if (opts.timpProxy && priv.length > 0) {
+      pi.registerProvider(
+        PRIVATE_PROVIDER_NAME,
+        buildProviderConfig(opts.timpProxy.baseUrl, opts.timpProxy.localToken, sid, priv, PRIVATE_PROVIDER_NAME, extraHeaders),
       );
     }
     pi.on("before_provider_headers", (event) => {
@@ -545,10 +590,11 @@ export function buildRuntimeOptions(
     agentDir: opts.agentDir,
   });
 
-  // look_at_image: sends one project image to a server-side vision model; the answer comes back as text.
+  // look_at_image: sends one project image (or pasted clipboard image) to a server-side vision model; the answer comes back as text.
   const visionToolExtension: InlineExtension = createVisionToolExtension({
     baseUrl: opts.baseUrl,
     getToken: () => auth.getJwt(),
+    allowedRoots: [defaultPasteCacheDir(opts.agentDir)],
   });
 
   // image_to_svg: deferred tool (behind tool_search) that vectorizes a project image via POST /tools/svg.
@@ -675,6 +721,7 @@ export function buildRuntimeOptions(
     savedCredits: opts.savedCredits,
     updateLatest: opts.updateLatest,
     serverWhatsNew: opts.serverWhatsNew,
+    getTimpProofs: opts.timpProxy ? () => opts.timpProxy!.getVerifiedProofs() : undefined,
   });
   const guestLoginExtension: InlineExtension | undefined = opts.guest
     ? createGuestLoginExtension({
@@ -805,6 +852,7 @@ export function buildRuntimeOptions(
     sitesToolExtension,
     agentDriveToolExtension,
     visionToolExtension,
+    createScreenshotToolExtension(),
     svgToolExtension,
     tweetToolExtension,
     stackToolExtension,
@@ -817,6 +865,7 @@ export function buildRuntimeOptions(
     createCostExperimentExtension(opts.costArm),
     toolGuardExtension,
     commandsExtension,
+    createCheckpointsExtension({ sessionId }),
     // Reacts to a compaction that failed at the token cap (retries once with a brevity instruction)
     // or on a model limit/credit refusal (temporarily compacts on a free model, then restores).
     createCompactFallbackExtension({ freeModels: () => freeCatalogModels(opts) }),
@@ -952,8 +1001,12 @@ reportHerdrDisplayName();
  */
 /** The catalog rows as the picker shows them, each with the provider name pi lists it under. */
 export function pickerRows(opts: LaunchOptions) {
-  return (opts.models ?? []).map((m) => ({
-    provider: m.section === "defense" ? DEFENSE_PROVIDER_NAME : PROVIDER_NAME,
+  const combined = [...(opts.models ?? [])];
+  for (const pm of privateModelsFor(opts)) {
+    if (!combined.some((m) => m.id === pm.id && m.section === "private")) combined.push(pm);
+  }
+  return combined.map((m) => ({
+    provider: m.section === "defense" ? DEFENSE_PROVIDER_NAME : m.section === "private" ? PRIVATE_PROVIDER_NAME : PROVIDER_NAME,
     id: m.id === ULTRAFAST_CATALOG_ID ? ULTRAFAST_PICKER_ID : m.id,
     display_name: m.display_name,
     access: m.access,
@@ -965,9 +1018,10 @@ export function pickerRows(opts: LaunchOptions) {
 export function pickerScopeFor(modelRuntime: Parameters<typeof resolveFreePiScope>[0], opts: LaunchOptions, byoModels: ReturnType<typeof resolveFreePiScope> = []) {
   const main = resolveFreePiScope(modelRuntime, PROVIDER_NAME, catalogModelsFor(opts).map((m) => m.id));
   const defense = resolveFreePiScope(modelRuntime, DEFENSE_PROVIDER_NAME, defenseModelsFor(opts).map((m) => m.id));
+  const priv = resolveFreePiScope(modelRuntime, PRIVATE_PROVIDER_NAME, privateModelsFor(opts).map((m) => m.id));
   // The completely free models (the server labels them FREE_LABEL, and only while it serves them) come first, whichever provider
   // group they sit in, in the server's order. Every other model follows, alphabetical by id.
-  const all = [...main, ...defense];
+  const all = [...main, ...defense, ...priv];
   const nameOf = (s: (typeof all)[number]) => (s.model as { name?: string }).name ?? "";
   const idOf = (s: (typeof all)[number]) => (s.model as { id: string }).id;
   const serverOrder = new Map((opts.models ?? []).map((m, i) => [m.id, i]));
@@ -1010,6 +1064,39 @@ export interface InstallPiPatchesOptions {
  * Installs every free-pi monkey-patch on a freshly constructed InteractiveMode.
  * Exported so pi-patches-contract.test.ts exercises the exact production installer.
  */
+/**
+ * Drops stray leading `\n` / `\r\n` bytes left in stdin from pre-TUI prompts
+ * (e.g. typing `y` + Enter at `Continue last session? [Y/n]`, where cooked-mode
+ * ICRNL turns Enter into `\n`, which Kitty keyboard protocol treats as insert-newline).
+ * Only active for the first 350ms while the editor is completely empty and before
+ * any non-newline input arrives.
+ */
+export function installStartupNewlineGuard(
+  mode: object,
+  opts: { now?: () => number; windowMs?: number } = {},
+): void {
+  const now = opts.now ?? Date.now;
+  const windowMs = opts.windowMs ?? 350;
+  const m = mode as { defaultEditor?: { handleInput?: (d: string) => void; getText?: () => string } };
+  const ed = m.defaultEditor;
+  if (!ed || typeof ed.handleInput !== "function") return;
+  const orig = ed.handleInput.bind(ed);
+  const startedAt = now();
+  let active = true;
+  ed.handleInput = (data: string) => {
+    if (active) {
+      if (now() - startedAt > windowMs) {
+        active = false;
+      } else if ((data === "\n" || data === "\r\n") && (ed.getText?.() ?? "") === "") {
+        return;
+      } else if (data.length > 0) {
+        active = false;
+      }
+    }
+    orig(data);
+  };
+}
+
 export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { modelAllowanceInstalled: boolean } {
   const { opts, auth, cwd, runtime } = p;
   p.byo?.attach(mode as never);
@@ -1050,6 +1137,7 @@ export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { mo
   installModelStatus(mode, (id) => pickerModelName(opts, id, runtime.session?.model?.provider));
   installEditorPlaceholder(mode);
   installPastePolish(mode);
+  installStartupNewlineGuard(mode);
   installCompactUserMessages(UserMessageComponent);
   // Clamps each chat child to the width itself (also the "×N" count); the width guard below skips the chat.
   installRetryErrorCollapse(mode, (c) => c instanceof Spacer, visibleWidth, { key: chatCacheKey, same: sameKey });
@@ -1061,15 +1149,24 @@ export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { mo
 export async function launchPi(opts: LaunchOptions): Promise<string> {
   const cwd = process.cwd();
   const sessionDir = getSessionDir(cwd, opts.agentDir);
-  const sm = await createSessionManager(cwd, sessionDir, opts.session);
   const auth = opts.sessionAuth ?? createSessionAuth({ jwt: opts.jwt, guest: Boolean(opts.guest) });
+  // create_video and resume_video register only when the server enables video for this signed-in
+  // account (feature flag + FAL key; a guest is always off) AND the model catalog comes back.
+  // Start (or reuse run.ts's prefetch) at the very top of launchPi so it overlaps with session
+  // loading, BYO keychain checks, TIMP proxy startup, and project trust.
+  const videoModels = opts.guest
+    ? Promise.resolve([])
+    : (opts.videoModelsPromise ?? fetchVideoCatalog({ baseUrl: opts.baseUrl, getToken: () => auth.getJwt() }));
   // Hidden unless FREEPI_BYO=1: no /connect, no key storage (see byoSetup).
   const { enabled: byoOn, keyBackend, controller: byo } = byoSetup(opts.agentDir);
-  const byoConnected = byoOn
-    ? (await Promise.all(BYO_PROVIDER_IDS.map(async (id) => ((await keyBackend.has(id).catch(() => false)) ? id : undefined)))).filter(
-        (id): id is (typeof BYO_PROVIDER_IDS)[number] => id !== undefined,
-      )
-    : [];
+  const [sm, byoConnected] = await Promise.all([
+    createSessionManager(cwd, sessionDir, opts.session),
+    byoOn
+      ? Promise.all(BYO_PROVIDER_IDS.map(async (id) => ((await keyBackend.has(id).catch(() => false)) ? id : undefined))).then((ids) =>
+          ids.filter((id): id is (typeof BYO_PROVIDER_IDS)[number] => id !== undefined),
+        )
+      : Promise.resolve([] as (typeof BYO_PROVIDER_IDS)[number][]),
+  ]);
   const bigTurn = createBigTurnGuard({
     providerName: PROVIDER_NAME,
     models: () => opts.models ?? [],
@@ -1094,10 +1191,29 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
 
   // The pi logical session id is the lease key shared by the provider and ads.
   const sessionId = sm.getSessionId();
-  // create_video and resume_video register only when the server enables video for this signed-in
-  // account (feature flag + FAL key; a guest is always off) AND the model catalog comes back —
-  // the tool schema and its prices are built from it. One probe pair at startup; any failure = off.
-  const videoModels = opts.guest ? Promise.resolve([]) : fetchVideoCatalog({ baseUrl: opts.baseUrl, getToken: () => auth.getJwt() });
+  const privateModels = privateModelsFor(launchOpts);
+  const timpUpstreamBaseUrl = process.env.FREEPI_TIMP_UPSTREAM_BASE_URL?.trim() || completionsBaseUrl(opts.baseUrl);
+  const timpExplicitToken = process.env.FREEPI_TIMP_UPSTREAM_TOKEN?.trim();
+  // Never leak the user's Freepi JWT to a cross-origin custom TIMP gateway.
+  const timpSameOrigin = normalizeOrigin(timpUpstreamBaseUrl) === normalizeOrigin(opts.baseUrl);
+  const timpProxy =
+    privateModels.length > 0
+      ? await startTimpE2eeProxy({
+          upstreamBaseUrl: timpUpstreamBaseUrl,
+          getUpstreamToken: () => timpExplicitToken || (timpSameOrigin ? auth.getJwt() : ""),
+          upstreamHeaders: { "x-session-id": sessionId, "x-client-version": CLI_VERSION },
+          targets: privateModels
+            .filter((m) => Boolean(m.timp_enclave_url))
+            .map((m) => ({
+              modelId: m.id,
+              enclaveUrl: m.timp_enclave_url!,
+              expectedMrtd: m.timp_expected_mrtd,
+              expectedRtmr3: m.timp_expected_rtmr3,
+              streamSupported: m.timp_stream_supported,
+            })),
+        })
+      : undefined;
+  launchOpts.timpProxy = timpProxy;
   const projectTrusted = await decideProjectTrustInteractive(cwd, opts.agentDir);
   const { resourceLoaderOptions, tools } = buildRuntimeOptions({ ...launchOpts, projectTrusted, videoModels: await videoModels }, sessionId, onLogin);
   const launchTrust = { cwd, trusted: projectTrusted };
@@ -1116,7 +1232,13 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
       modelRuntime,
       // Trust is per folder: /resume may switch to a session from another one.
       settingsManager: settingsForRuntime(launchOpts, rtCwd, launchTrust),
-      resourceLoaderOptions,
+      resourceLoaderOptions: {
+        ...resourceLoaderOptions,
+        additionalSkillPaths: [
+          ...resourceLoaderOptions.additionalSkillPaths,
+          ...stackSkillPaths(rtCwd, SKILLS_GATED_DIR),
+        ],
+      },
     });
     // Lock the model picker to just the free-pi catalog models — pi's own
     // model-scope, no env vars touched. See provider-lock.ts.
@@ -1159,6 +1281,10 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
   });
   if (pinBottom) process.stdout.write("\x1b[2J\x1b[H");
 
-  await mode.run();
+  try {
+    await mode.run();
+  } finally {
+    await timpProxy?.close();
+  }
   return sm.getSessionId();
 }

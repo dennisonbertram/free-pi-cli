@@ -13,9 +13,10 @@
 // unreachable (this file never calls pi's login dialogs; test/byo.test.ts).
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, link, mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, open, readFile, unlink, writeFile } from "node:fs/promises";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { atomicRename } from "./atomic-rename";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Container, Input, Text } from "@earendil-works/pi-tui";
 import { PROVIDER_NAME } from "./provider";
@@ -243,7 +244,7 @@ export function fileBackend(path: string): KeyBackend {
     const tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
     await writeFile(tmp, JSON.stringify(data), { mode: 0o600 });
     await chmod(tmp, 0o600);
-    await rename(tmp, path);
+    await atomicRename(tmp, path);
   };
   // Read-modify-write under a lock file, so two free-pi sessions connecting at once do not drop each other's key.
   const update = async (fn: (data: Record<string, string>) => Record<string, string>) => {
@@ -298,7 +299,7 @@ export async function withFileLock<T>(lockPath: string, fn: () => Promise<T>, ti
       const seen = await readFile(lockPath, "utf8").catch(() => undefined);
       if (seen !== undefined && holderIsGone(seen)) {
         const aside = `${lockPath}.stale.${randomUUID()}`;
-        if (await rename(lockPath, aside).then(() => true, () => false)) {
+        if (await atomicRename(lockPath, aside).then(() => true, () => false)) {
           const moved = await readFile(aside, "utf8").catch(() => undefined);
           // Someone else's live lock was moved by mistake (it replaced the stale one meanwhile): put it back.
           if (moved !== seen) await link(aside, lockPath).catch(() => {});

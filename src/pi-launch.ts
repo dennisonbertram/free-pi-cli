@@ -53,6 +53,7 @@ import { createCompactFallbackExtension } from "./compact-fallback";
 import { agentRulesFor } from "./agent-rules";
 import { compactionSettingsFor, createCostExperimentExtension, type CostArm } from "./cost-experiment";
 import { detectShell, shellPromptLine, type ShellKind } from "./windows-shell";
+import { installPastePolish } from "./paste-polish";
 import { createToolGuardExtension } from "./tool-guard";
 import { installBugHandler } from "./bug-report";
 import { installBottomPin, installCompactUserMessages, installEditorPlaceholder, installFooterRightAlign, installModelStatus, installWidthGuard } from "./footer-align";
@@ -1048,6 +1049,7 @@ export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { mo
   // Only free-pi's own models get the "✓ Model set to <name>" wording; a BYO pick keeps its own notice (byo.ts).
   installModelStatus(mode, (id) => pickerModelName(opts, id, runtime.session?.model?.provider));
   installEditorPlaceholder(mode);
+  installPastePolish(mode);
   installCompactUserMessages(UserMessageComponent);
   // Clamps each chat child to the width itself (also the "×N" count); the width guard below skips the chat.
   installRetryErrorCollapse(mode, (c) => c instanceof Spacer, visibleWidth, { key: chatCacheKey, same: sameKey });

@@ -8,7 +8,7 @@
 // execute it, and report the occurrence. A real report is a should-never-
 // fire, high-signal event, never a normal one.
 import { homedir } from "node:os";
-import { closeSync, constants, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, InlineExtension, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
@@ -97,17 +97,47 @@ function covers(a: string, b: string, platform: NodeJS.Platform): boolean {
   return rel === "" || (!rel.startsWith("..") && !P.isAbsolute(rel));
 }
 
-/** Both spellings (as given, and with symlinks resolved) of every credential file. */
-function credentialTargets(agentDir: string, platform: NodeJS.Platform): string[] {
-  return [...new Set(credentialFiles(agentDir, platform).flatMap((f) => [f, realish(f, platform)]))];
+const AGENT_DRIVE_STATE_RE = /^agent-drive(?:-[0-9a-f]{16})?\.json$/i;
+
+/** Every Agent Drive key file in `agentDir`: the default `agent-drive.json` plus any existing per-account `agent-drive-<hash>.json` files. */
+function agentDriveFiles(agentDir: string, platform: NodeJS.Platform = process.platform): string[] {
+  const P = pathsFor(platform);
+  const dir = P.resolve(agentDir);
+  const files = new Set<string>([P.join(dir, "agent-drive.json")]);
+  if (platform === process.platform) {
+    try {
+      for (const name of readdirSync(dir)) {
+        if (AGENT_DRIVE_STATE_RE.test(name)) files.add(P.join(dir, name));
+      }
+    } catch {
+      // agentDir may not exist yet
+    }
+  }
+  return [...files];
 }
 
-/** Both spellings of the Agent Drive key file (agent-drive.json), which no tool may overwrite. */
+/** Both spellings (as given, and with symlinks resolved) of every credential file. */
+function credentialTargets(agentDir: string, platform: NodeJS.Platform): string[] {
+  const all = [...credentialFiles(agentDir, platform), ...agentDriveFiles(agentDir, platform)];
+  return [...new Set(all.flatMap((f) => [f, realish(f, platform)]))];
+}
+
+/** Both spellings of every Agent Drive key file (agent-drive.json and per-account agent-drive-<hash>.json), which no tool may overwrite. */
 function agentDriveKeyTargets(agentDir: string, platform: NodeJS.Platform): string[] {
-  const f = credentialFiles(agentDir, platform)[2]!;
-  return [...new Set([f, realish(f, platform)])];
+  return [...new Set(agentDriveFiles(agentDir, platform).flatMap((f) => [f, realish(f, platform)]))];
 }
 const KEY_FILE_REASON = "agent-drive.json holds the only copy of the user's Agent Drive key; tools may not overwrite it";
+
+/** True when `target` is a per-account `agent-drive-<hash>.json` inside `agentDir` (even if not created yet). */
+function isAgentDriveKeyInDir(target: string, agentDir: string, platform: NodeJS.Platform): boolean {
+  const P = pathsFor(platform);
+  const fold = foldFor(platform);
+  const dir = P.resolve(agentDir);
+  const dirs = new Set([fold(dir), fold(realish(dir, platform))]);
+  return [...new Set([target, realish(target, platform)])].some(
+    (t) => AGENT_DRIVE_STATE_RE.test(P.basename(t)) && dirs.has(fold(P.dirname(t))),
+  );
+}
 
 /** `target` names a credential file, or (`asRoot`: a search, listing or archive root) a folder that contains one. */
 function touchesCredential(target: string, creds: readonly string[], asRoot: boolean, platform: NodeJS.Platform): boolean {
@@ -216,6 +246,7 @@ function wordTargetsCredential(raw: string, agentDir: string, place: GuardPlace,
     const P = pathsFor(platform);
     const fold = foldFor(platform);
     if (isNetworkPath(abs, platform)) return false;
+    if (isAgentDriveKeyInDir(abs, agentDir, platform)) return true;
     if (isRecoveryFile(abs, platform)) return true;
     if (!creds.some((c) => fold(P.basename(c)) === fold(P.basename(abs)))) {
       if (platform !== process.platform) return false;
@@ -307,7 +338,7 @@ export function credentialAccessReason(agentDir: string, toolName: string, input
       } catch {
         continue; // file://host/x and the like: pi cannot open it either, and it is not a credential path
       }
-      if (touchesCredential(abs, checked, false, at.platform)) return why;
+      if (touchesCredential(abs, checked, false, at.platform) || isAgentDriveKeyInDir(abs, agentDir, at.platform)) return why;
       if (toolName !== "write" && isRecoveryFile(abs, at.platform)) return reason;
     }
     return undefined;
@@ -336,8 +367,8 @@ function secretValues(agentDir: string): string[] {
       else if (x && typeof x === "object") collect(x);
     }
   };
-  const [credentials, auth, agentDrive, byoFile] = credentialFiles(agentDir);
-  for (const f of [credentials!, auth!, agentDrive!]) {
+  const [credentials, auth, _agentDrive, byoFile] = credentialFiles(agentDir);
+  for (const f of [credentials!, auth!, ...agentDriveFiles(agentDir)]) {
     try {
       collect(JSON.parse(readFileSync(f, "utf8")));
     } catch {

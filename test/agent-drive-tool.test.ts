@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { decryptFile, generateDriveKey } from "@dennisonbertram/agent-drive";
 import {
   AGENT_DRIVE_TIP,
+  agentDriveAccountStatePath,
   agentDriveStatePath,
   createAgentDriveToolExtension,
   decodeRecovery,
@@ -18,6 +19,7 @@ import {
   saveFile,
   KEY_CHECK_PATH,
   OTHER_ACCOUNT_TEXT,
+  otherAccountText,
   KEY_CONFLICT_TEXT,
   SECOND_MACHINE_TEXT,
   type AgentDriveOptions,
@@ -207,13 +209,46 @@ describe("provisioning", () => {
     expect((await readDriveState(path))!.claimed_at).toBeString();
   });
 
-  test("another FreePi account signed in on the same computer cannot use the drive", async () => {
+  test("a second Freepi account on the same computer gets its own drive file without touching the first account's key", async () => {
     const a = machine("uid-1");
     writeFileSync(join(a.project, "a.txt"), "a");
     await a.run("agent_drive_save", { local_path: "a.txt" });
+    const firstPath = agentDriveStatePath(a.agentDir);
+    const firstBefore = readFileSync(firstPath, "utf8");
+
+    // Second account on the same computer has its own server-side drive and gets a separate per-account file,
+    // never touching uid-1's key or seeing uid-1's files.
+    const fake2 = startFakeAgentDrive();
+    try {
+      const other = { ...a.opts, baseUrl: fake2.url, getToken: () => jwtFor("uid-2") };
+      const status2 = await driveCommand(other, "status");
+      expect(status2.type).toBe("info");
+      const secondPath = agentDriveAccountStatePath(a.agentDir, "uid-2");
+      expect(existsSync(secondPath)).toBe(true);
+      expect(status2.text).toContain(secondPath);
+      expect(readFileSync(firstPath, "utf8")).toBe(firstBefore);
+
+      // uid-1 switching back still reads its own files untouched.
+      expect(await a.run("agent_drive_list", {})).toContain("/my-proj/a.txt");
+      expect((await driveCommand(other, "ls")).text).not.toContain("/my-proj/a.txt");
+    } finally {
+      fake2.stop();
+    }
+  });
+
+  test("a mismatched per-account state file names the owning account when account_label is stored", async () => {
+    const a = machine("uid-1");
+    writeFileSync(join(a.project, "a.txt"), "a");
+    await a.run("agent_drive_save", { local_path: "a.txt" });
+    const state = JSON.parse(readFileSync(agentDriveStatePath(a.agentDir), "utf8"));
+    const badPath = agentDriveAccountStatePath(a.agentDir, "uid-2");
+    writeFileSync(badPath, JSON.stringify({ ...state, freepi_user_id: "uid-1", account_label: "@alice" }), { mode: 0o600 });
+
     const other = { ...a.opts, getToken: () => jwtFor("uid-2") };
-    expect((await driveCommand(other, "ls")).text).toBe(OTHER_ACCOUNT_TEXT);
-    expect((await driveCommand(other, "backup x.txt")).text).toBe(OTHER_ACCOUNT_TEXT);
+    expect((await driveCommand(other, "ls")).text).toBe(otherAccountText("@alice"));
+    expect(otherAccountText("@alice")).toContain("(@alice)");
+    expect(otherAccountText("@alice")).toContain("Freepi");
+    expect(OTHER_ACCOUNT_TEXT).toContain("Freepi");
   });
 
   test("a revoked Agent Drive key is replaced once from FreePi, keeping the drive key", async () => {

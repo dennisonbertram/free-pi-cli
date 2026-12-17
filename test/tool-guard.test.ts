@@ -253,4 +253,19 @@ describe("Agent Drive recovery files", () => {
     expect(JSON.stringify(r3)).not.toContain(apiKey);
     expect(JSON.stringify(r3)).not.toContain(driveKey);
   });
+
+  test("per-account agent-drive-<hash>.json files are protected from read, write, bash, and output leaks", async () => {
+    const l = layout();
+    const perAccountPath = join(l.agentDir, "agent-drive-0123456789abcdef.json");
+    writeFileSync(perAccountPath, JSON.stringify({ api_key: apiKey, drive_key: driveKey }), { mode: 0o600 });
+    for (const tool of ["read", "write", "edit"]) {
+      expect([tool, denied(l, tool, { path: perAccountPath })]).toEqual([tool, true]);
+    }
+    expect(denied(l, "bash", { command: `cat ${perAccountPath}` })).toBe(true);
+    expect(denied(l, "bash", { command: `echo x > ${perAccountPath}` })).toBe(true);
+    // Even a not-yet-created per-account key path in agentDir cannot be written to.
+    const futurePath = join(l.agentDir, "agent-drive-fedcba9876543210.json");
+    expect(denied(l, "write", { path: futurePath })).toBe(true);
+    expect(denied(l, "bash", { command: `echo x > ${futurePath}` })).toBe(true);
+  });
 });

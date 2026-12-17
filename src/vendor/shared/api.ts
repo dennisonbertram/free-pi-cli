@@ -582,6 +582,11 @@ export const ClientVersionResponseSchema = z.object({
             refreshes_on_hit: z.boolean().nullable().optional(),
           })
           .optional(),
+        // TIMP Private TEE enclave metadata (present only on `section === "private"` rows).
+        timp_enclave_url: z.string().optional(),
+        timp_expected_mrtd: z.array(z.string()).optional(),
+        timp_expected_rtmr3: z.array(z.string()).optional(),
+        timp_stream_supported: z.boolean().optional(),
       }),
     )
     .optional(),

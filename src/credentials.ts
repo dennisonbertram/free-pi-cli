@@ -22,6 +22,16 @@ export function normalizeOrigin(url: string): string | undefined {
 const errorCode = (err: unknown): string | undefined =>
   typeof err === "object" && err !== null && "code" in err ? String(err.code) : undefined;
 
+/**
+ * Whether an open handle's stats and a path's stats name the same file. On some Windows versions Node 23 reports `dev: 0` from
+ * lstat()/stat() while FileHandle.stat() reports the volume serial number (issue #36). On win32 only, a path-side `dev` of 0 is
+ * treated as unknown and the file is matched by `ino` (the NTFS file index) alone. A handle-side 0, any other `dev` mismatch, or
+ * any `ino` mismatch is still a different file.
+ */
+export function sameFile(handle: Pick<Stats, "dev" | "ino">, path: Pick<Stats, "dev" | "ino">, platform: string = process.platform): boolean {
+  return handle.ino === path.ino && (handle.dev === path.dev || (path.dev === 0 && platform === "win32"));
+}
+
 async function regularFileAt(path: string): Promise<Stats | null> {
   try {
     const entry = await lstat(path);
@@ -48,8 +58,7 @@ export async function loadCredentials(credentialsPath: string): Promise<StoredCr
       // we observed before open and that the path is still a regular file before reading.
       if (!constants.O_NOFOLLOW) {
         const current = await regularFileAt(credentialsPath);
-        if (!current || opened.dev !== entry.dev || opened.ino !== entry.ino ||
-          opened.dev !== current.dev || opened.ino !== current.ino) {
+        if (!current || !sameFile(opened, entry) || !sameFile(opened, current)) {
           throw new Error(`credentials path changed while opening: ${credentialsPath}`);
         }
       }

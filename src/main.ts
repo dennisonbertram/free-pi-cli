@@ -3,6 +3,7 @@ import { realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { openBrowser } from "./browser";
+import { reportExperiment } from "./experiment-telemetry";
 import { prepareStartupImport, startupImportHint } from "./import-handoff";
 import { listFolderSessions } from "./import-sessions";
 import { readOneKeypress } from "./resume-on-launch";
@@ -115,15 +116,8 @@ async function main(): Promise<void> {
         model,
         now: new Date(),
         askKey: (prompt) => readOneKeypress(prompt),
-        report: (event) => {
-          void fetch(new URL("/telemetry/experiment", baseUrl), {
-            method: "POST",
-            headers: { authorization: `Bearer ${jwt}`, "content-type": "application/json" },
-            body: JSON.stringify({ experiment: SWITCH_IN_EXPERIMENT, event }),
-            signal: AbortSignal.timeout(3_000),
-            redirect: "error",
-          }).catch(() => {});
-        },
+        report: (event) =>
+          reportExperiment({ baseUrl, jwt, experiment: SWITCH_IN_EXPERIMENT, event }),
       }),
     agentDir,
     credentialsPath: getCredentialsPath(agentDir),

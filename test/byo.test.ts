@@ -1589,7 +1589,9 @@ describe("BYO UX: discovery only while BYO is on (P12), and the file key store s
       expect(helpLines().join("\n")).not.toContain("/connect");
       process.env.FREEPI_BYO = "1";
       const rows = helpLines([{ name: "connect", description: "x" }]);
-      expect(rows[1]).toMatch(/^\/connect\s+use your own API key \(no ads\)$/);
+      const modelIdx = rows.findIndex((r) => r.startsWith("/model "));
+      expect(modelIdx).toBeGreaterThanOrEqual(0);
+      expect(rows[modelIdx + 1]).toMatch(/^\/connect\s+use your own API key \(no ads\)$/);
       expect(rows.filter((r) => r.startsWith("/connect "))).toHaveLength(1);
     } finally {
       saved === undefined ? delete process.env.FREEPI_BYO : (process.env.FREEPI_BYO = saved);

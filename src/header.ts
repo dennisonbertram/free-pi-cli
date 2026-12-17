@@ -19,26 +19,7 @@ export interface ThemeLike {
   bold(text: string): string;
 }
 
-// Command list shown by /help, in order, with descriptions.
-const ALL_COMMANDS: ReadonlyArray<{ name: string; description: string }> = [
-  { name: "/login", description: "sign in on freepi.ai for a free daily allowance" },
-  { name: "/usage", description: "credits left today and refill time" },
-  { name: "/dashboard", description: "open your dashboard in the browser" },
-  { name: "/import", description: "continue a Claude Code or Codex session" },
-  { name: "/hive", description: "share this session with friends" },
-  { name: "/tos", description: "terms of service" },
-  { name: "/privacy-policy", description: "privacy policy" },
-  { name: "/buy-credits", description: "get more usage" },
-  { name: "/close-other-session", description: "free a stuck session on another machine" },
-  { name: "/invite", description: "invite a friend, you both get +5k credits/day" },
-  { name: "/referrals", description: "your referral status" },
-  { name: "/redeem", description: "redeem a credit code" },
-  { name: "/update", description: "get the latest Freepi" },
-  { name: "/tools", description: "tool calls: compact (default), full, or hidden" },
-];
-
-// Hive mode is hidden unless FREEPI_HIVE=1 (dev escape hatch); read at call time so tests can toggle it.
-const commands = () => ALL_COMMANDS.filter((c) => c.name !== "/hive" || process.env.FREEPI_HIVE === "1");
+type CommandRow = { name: string; description: string };
 
 const NAME_COLUMN = 22; // longest name (20) + 2 spaces gap
 
@@ -50,38 +31,73 @@ export const STARTUP_NOTES_WIDGET = "freepi-startup-notes";
 export const COMPACTION_NOTE =
   "◇ Long conversation: earlier steps were summarized to keep replies fast. Some models summarize sooner than others.";
 
-/** Text for /help: every command, since the startup screen no longer lists them. */
-// pi built-ins users rely on (pi has no way to list them for an extension).
-const PI_BUILTINS: ReadonlyArray<{ name: string; description: string }> = [
-  { name: "/new", description: "start a new session" },
-  { name: "/resume", description: "resume a different session" },
-  { name: "/compact", description: "summarize the conversation to free up room" },
-  { name: "/logout", description: "sign out" },
-  { name: "/quit", description: "quit Freepi" },
-  { name: "!<command>", description: "run a shell command in this folder and share its output with the model" },
-  { name: "!!<command>", description: "run a shell command without sending its output to the model" },
-];
-
-/** `registered`: every command pi reports as registered, so a new command shows up here without editing this file. */
+/** Text for /help, grouped into scannable sections. */
 export function helpLines(registered: ReadonlyArray<{ name: string; description?: string }> = []): string[] {
-  const rows: Array<{ name: string; description: string }> = [
-    { name: "/model", description: "switch models (\ud83d\udd25 = free, no credits)" },
-    // Bring your own key is hidden unless FREEPI_BYO=1 (read at call time, like /hive).
-    ...(process.env.FREEPI_BYO === "1" ? [{ name: "/connect", description: "use your own API key (no ads)" }] : []),
-    ...commands(),
-    ...PI_BUILTINS,
-    { name: "/help", description: "show this list" },
+  const sections: Array<{ title: string; rows: CommandRow[] }> = [
+    {
+      title: "Core",
+      rows: [
+        { name: "/model", description: "switch models (\ud83d\udd25 = free, no credits)" },
+        // Bring your own key is hidden unless FREEPI_BYO=1 (read at call time, like /hive).
+        ...(process.env.FREEPI_BYO === "1" ? [{ name: "/connect", description: "use your own API key (no ads)" }] : []),
+        { name: "/tools", description: "tool calls: compact (default), full, or hidden" },
+        { name: "/new", description: "start a new session" },
+        { name: "/resume", description: "resume a different session" },
+        { name: "/compact", description: "summarize the conversation to free up room" },
+        { name: "/import", description: "continue a Claude Code, Codex or OpenCode session" },
+        { name: "/help", description: "show this list" },
+        { name: "/quit", description: "quit Freepi" },
+      ],
+    },
+    {
+      title: "Account & Credits",
+      rows: [
+        { name: "/login", description: "sign in on freepi.ai for a free daily allowance" },
+        { name: "/logout", description: "sign out" },
+        { name: "/usage", description: "credits left today and refill time" },
+        { name: "/buy-credits", description: "get more usage" },
+        { name: "/redeem", description: "redeem a credit code" },
+        { name: "/dashboard", description: "open your dashboard in the browser" },
+        { name: "/invite", description: "invite a friend, you both get +5k credits/day" },
+        { name: "/referrals", description: "your referral status" },
+        { name: "/close-other-session", description: "free a stuck session on another machine" },
+      ],
+    },
+    {
+      title: "Shell & Other",
+      rows: [
+        { name: "!<command>", description: "run a shell command in this folder and share its output with the model" },
+        { name: "!!<command>", description: "run a shell command without sending its output to the model" },
+        ...(process.env.FREEPI_HIVE === "1" ? [{ name: "/hive", description: "share this session with friends" }] : []),
+        { name: "/update", description: "get the latest Freepi" },
+        { name: "/tos", description: "terms of service" },
+        { name: "/privacy-policy", description: "privacy policy" },
+      ],
+    },
   ];
-  const seen = new Set(rows.map((r) => r.name));
+
+  const seen = new Set(sections.flatMap((s) => s.rows.map((r) => r.name)));
+  const extra: CommandRow[] = [];
   for (const c of registered) {
     const name = c.name.startsWith("/") ? c.name : `/${c.name}`;
     if (name === "/hive" && process.env.FREEPI_HIVE !== "1") continue;
     if (!seen.has(name)) {
       seen.add(name);
-      rows.push({ name, description: c.description ?? "" });
+      extra.push({ name, description: c.description ?? "" });
     }
   }
-  return rows.map(({ name, description }) => (name.length >= NAME_COLUMN ? `${name} ` : name.padEnd(NAME_COLUMN, " ")) + description);
+  if (extra.length > 0) sections.push({ title: "More", rows: extra });
+
+  const formatRow = ({ name, description }: CommandRow) =>
+    (name.length >= NAME_COLUMN ? `${name} ` : name.padEnd(NAME_COLUMN, " ")) + description;
+  const out: string[] = [];
+  for (let i = 0; i < sections.length; i++) {
+    const s = sections[i]!;
+    if (i > 0) out.push("");
+    out.push(s.title);
+    for (const r of s.rows) out.push(formatRow(r));
+  }
+  return out;
 }
 
 /** "Particle · 🔥 Free Unlimited: limited time" -> "Particle"; undefined for a model that is not free. */
@@ -243,6 +259,15 @@ export function createHeaderExtension(opts: CreateHeaderExtensionOptions): Inlin
       pi.on("session_shutdown", () => clearTimeout(noteTimer));
       pi.on("agent_start", (_e, ctx) => ctx.ui.setWidget(STARTUP_NOTES_WIDGET, undefined));
       let notes = opts.startupNotes;
+      let place: string | undefined;
+      let headerCwd: string | undefined;
+      const refreshPlace = (cwd: unknown) => {
+        headerCwd = typeof cwd === "string" ? cwd : headerCwd;
+        place = headerCwd ? placeLine(headerCwd, gitBranch(headerCwd)) : undefined;
+      };
+      // Refresh branch on turn_end (reading .git/HEAD is a tiny file read, no subprocess) so a mid-session
+      // `git checkout` or `git switch` updates the header immediately.
+      pi.on("turn_end", (_event, ctx) => refreshPlace(ctx.cwd));
       pi.on("session_start", (_event, ctx) => {
         clearTimeout(noteTimer);
         if (notes?.length) {
@@ -254,8 +279,7 @@ export function createHeaderExtension(opts: CreateHeaderExtensionOptions): Inlin
         }
         // pi resets this label whenever it resets extension UI, so set it each session.
         ctx.ui.setHiddenThinkingLabel(THINKING_LABEL);
-        // Read once per session: a branch switched mid-session shows on the next start.
-        const place = typeof ctx.cwd === "string" ? placeLine(ctx.cwd, gitBranch(ctx.cwd)) : undefined;
+        refreshPlace(ctx.cwd);
         ctx.ui.setHeader((_tui: unknown, theme: ThemeLike) => ({
           render(width: number): string[] {
             // The ACTIVE model decides: a resumed session on another model must not say it is free.

@@ -36,6 +36,7 @@ import { createDocsSectionExtension, createDocsToolExtension, DOCS_TOOL_NAME } f
 import { createTodoToolExtension, TODO_TOOL_NAME } from "./todo-tool";
 import { createToolAliasesExtension } from "./tool-aliases";
 import { createErrorNoticeExtension, createHourlyNoRetryExtension } from "./error-notice";
+import { reportExperiment } from "./experiment-telemetry";
 import { readAutoUpdate } from "./cli-config";
 import { resolveNpmCliPath } from "./npm-cli";
 import {
@@ -575,19 +576,14 @@ export function buildRuntimeOptions(
         });
     }
     if (!state.report) {
-      state.report = (event, extra) => {
-        void fetch(new URL("/telemetry/experiment", opts.baseUrl), {
-          method: "POST",
-          headers: { authorization: `Bearer ${auth.getJwt()}`, "content-type": "application/json" },
-          body: JSON.stringify({
-            experiment: UPDATE_RESUME_ON_426,
-            event,
-            ...(extra?.reason ? { reason: extra.reason } : {}),
-          }),
-          signal: AbortSignal.timeout(3_000),
-          redirect: "error",
-        }).catch(() => {});
-      };
+      state.report = (event, extra) =>
+        reportExperiment({
+          baseUrl: opts.baseUrl,
+          jwt: auth.getJwt(),
+          experiment: UPDATE_RESUME_ON_426,
+          event,
+          ...(extra?.reason ? { extra: { reason: extra.reason } } : {}),
+        });
     }
     if (!state.refreshLatest) {
       state.refreshLatest = () => fetchExactLatestVersion(opts.baseUrl, auth.getJwt());
@@ -971,6 +967,70 @@ export function interactiveModeOptions(opts: LaunchOptions): { initialImages: []
   return { initialImages: [], initialMessages: [], ...(opts.initialMessage ? { initialMessage: opts.initialMessage } : {}) };
 }
 
+export interface InstallPiPatchesOptions {
+  opts: LaunchOptions;
+  auth: SessionAuth;
+  cwd: string;
+  runtime: { session?: { model?: { id?: string; name?: string; provider?: string } } };
+  onLogin: (token: string) => void;
+  getCredentialIssuer: () => string | undefined;
+  byo?: ByoController;
+  bigTurn?: BigTurnGuard;
+  openUrl?: (url: string) => unknown;
+  bottomPin?: boolean;
+}
+
+/**
+ * Installs every free-pi monkey-patch on a freshly constructed InteractiveMode.
+ * Exported so pi-patches-contract.test.ts exercises the exact production installer.
+ */
+export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { modelAllowanceInstalled: boolean } {
+  const { opts, auth, cwd, runtime } = p;
+  p.byo?.attach(mode as never);
+  p.bigTurn?.attach(mode as never);
+  installBugHandler(mode, { baseUrl: opts.baseUrl, getToken: () => auth.getJwt() });
+  installLoginHandler(mode, {
+    baseUrl: opts.baseUrl,
+    getToken: () => auth.getJwt(),
+    credentialsPath: opts.credentialsPath,
+    agentDir: opts.agentDir,
+    isGuest: () => auth.isGuest(),
+    onLogin: p.onLogin,
+    variant: () => opts.guestHandoffVariant,
+  });
+  installImportHandler(mode, {
+    baseUrl: opts.baseUrl,
+    getToken: () => auth.getJwt(),
+    model: opts.model,
+    cwd,
+  });
+  installLogoutHandler(mode, {
+    credentialsPath: opts.credentialsPath,
+    baseUrl: opts.baseUrl,
+    isGuest: () => auth.isGuest(),
+    getCredentials: () => ({ token: auth.getJwt(), issuer: p.getCredentialIssuer() }),
+  });
+  const modelAllowanceInstalled = installModelAllowanceHandler(mode);
+  installSafeUrlOpen(mode, p.openUrl);
+  installRetryFailedLine(mode);
+  installFooterRightAlign(mode, () => {
+    const model = runtime.session?.model;
+    // A model on the user's key is never "free": it shows the model id and whose key it is.
+    if (isByoProvider(model?.provider)) return { name: model?.id, tag: footerTag(opts, model) };
+    const name = pickerModelName(opts, model?.id, model?.provider) ?? model?.name ?? model?.id;
+    return { name, free: freeModelBase(name) !== undefined };
+  });
+  // Only free-pi's own models get the "✓ Model set to <name>" wording; a BYO pick keeps its own notice (byo.ts).
+  installModelStatus(mode, (id) => pickerModelName(opts, id, runtime.session?.model?.provider));
+  installEditorPlaceholder(mode);
+  installCompactUserMessages(UserMessageComponent);
+  // Clamps each chat child to the width itself (also the "×N" count); the width guard below skips the chat.
+  installRetryErrorCollapse(mode, (c) => c instanceof Spacer, visibleWidth, { key: chatCacheKey, same: sameKey });
+  installWidthGuard(mode);
+  if (p.bottomPin) installBottomPin(mode);
+  return { modelAllowanceInstalled };
+}
+
 export async function launchPi(opts: LaunchOptions): Promise<string> {
   const cwd = process.cwd();
   const sessionDir = getSessionDir(cwd, opts.agentDir);
@@ -1056,53 +1116,21 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
   });
 
   const mode = new InteractiveMode(runtime, interactiveModeOptions(opts));
-  byo.attach(mode as never);
-  bigTurn.attach(mode as never);
-  installBugHandler(mode, { baseUrl: opts.baseUrl, getToken: () => auth.getJwt() });
-  installLoginHandler(mode, {
-    baseUrl: opts.baseUrl,
-    getToken: () => auth.getJwt(),
-    credentialsPath: opts.credentialsPath,
-    agentDir: opts.agentDir,
-    isGuest: () => auth.isGuest(),
-    onLogin,
-    variant: () => opts.guestHandoffVariant,
-  });
-  installImportHandler(mode, {
-    baseUrl: opts.baseUrl,
-    getToken: () => auth.getJwt(),
-    model: opts.model,
-    cwd,
-  });
-  installLogoutHandler(mode, {
-    credentialsPath: opts.credentialsPath,
-    baseUrl: opts.baseUrl,
-    isGuest: () => auth.isGuest(),
-    getCredentials: () => ({ token: auth.getJwt(), issuer: credentialIssuer }),
-  });
-  installModelAllowanceHandler(mode);
-  installSafeUrlOpen(mode);
-  installRetryFailedLine(mode);
-  installFooterRightAlign(mode, () => {
-    const model = (runtime as { session?: { model?: { id?: string; name?: string; provider?: string } } }).session?.model;
-    // A model on the user's key is never "free": it shows the model id and whose key it is.
-    if (isByoProvider(model?.provider)) return { name: model?.id, tag: footerTag(opts, model) };
-    const name = pickerModelName(opts, model?.id, model?.provider) ?? model?.name ?? model?.id;
-    return { name, free: freeModelBase(name) !== undefined };
-  });
-  // Only free-pi's own models get the "✓ Model set to <name>" wording; a BYO pick keeps its own notice (byo.ts).
-  installModelStatus(mode, (id) => pickerModelName(opts, id, (runtime as { session?: { model?: { provider?: string } } }).session?.model?.provider));
-  installEditorPlaceholder(mode);
-  installCompactUserMessages(UserMessageComponent);
-  // Clamps each chat child to the width itself (also the "×N" count); the width guard below skips the chat.
-  installRetryErrorCollapse(mode, (c) => c instanceof Spacer, visibleWidth, { key: chatCacheKey, same: sameKey });
-  installWidthGuard(mode);
   // Start from a clean screen (after the first-run terms and the folder-trust prompt), like Claude Code.
   // Screen only, not scrollback: startup results printed earlier (guest claim code, --redeem) stay reachable by scrolling up.
-  if (process.stdin.isTTY && process.stdout.isTTY && !process.env.CI) {
-    process.stdout.write("\x1b[2J\x1b[H");
-    installBottomPin(mode);
-  }
+  const pinBottom = Boolean(process.stdin.isTTY && process.stdout.isTTY && !process.env.CI);
+  installPiPatches(mode, {
+    opts,
+    auth,
+    cwd,
+    runtime: runtime as { session?: { model?: { id?: string; name?: string; provider?: string } } },
+    onLogin,
+    getCredentialIssuer: () => credentialIssuer,
+    byo,
+    bigTurn,
+    bottomPin: pinBottom,
+  });
+  if (pinBottom) process.stdout.write("\x1b[2J\x1b[H");
 
   await mode.run();
   return sm.getSessionId();

@@ -19,24 +19,11 @@ import {
   UserMessageComponent,
   type CreateAgentSessionRuntimeFactory,
 } from "@earendil-works/pi-coding-agent";
-import { Spacer, visibleWidth } from "@earendil-works/pi-tui";
-import { installModelAllowanceHandler } from "../src/allowance-counter";
-import { installBugHandler } from "../src/bug-report";
-import { chatCacheKey, sameKey } from "../src/chat-cache";
-import { installImportHandler, installLoginHandler, installLogoutHandler } from "../src/commands";
-import {
-  installBottomPin,
-  installCompactUserMessages,
-  installEditorPlaceholder,
-  installFooterRightAlign,
-  installModelStatus,
-  installWidthGuard,
-} from "../src/footer-align";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { installModelPicker, setPickerEntries } from "../src/model-picker";
-import { buildRuntimeOptions, type LaunchOptions } from "../src/pi-launch";
+import { buildRuntimeOptions, installPiPatches, type LaunchOptions } from "../src/pi-launch";
 import { PROVIDER_NAME } from "../src/provider";
-import { installRetryErrorCollapse, installRetryFailedLine } from "../src/retry-failed-line";
-import { installSafeUrlOpen } from "../src/safe-url-open";
+import { createSessionAuth } from "../src/session-auth";
 
 const tmpDirs: string[] = [];
 function tempDir(prefix: string): string {
@@ -148,7 +135,7 @@ describe("pi-coding-agent / pi-tui monkey-patch contract", () => {
   });
 
   test("real InteractiveMode instance exposes all patched containers, footer, editor, safeUrlOpen, and renders within width", async () => {
-    const { mode, runtime, opts, agentDir, cwd } = await createRealInteractiveMode();
+    const { mode, runtime, opts, cwd } = await createRealInteractiveMode();
     const m = mode as unknown as Record<string, unknown>;
     const origRowsDesc = Object.getOwnPropertyDescriptor(process.stdout, "rows");
     try {
@@ -190,23 +177,21 @@ describe("pi-coding-agent / pi-tui monkey-patch contract", () => {
         expect(typeof container?.render).toBe("function");
       }
 
-      // Install every patch just like launchPi() does
+      // Install every patch through the exact production installer used by launchPi()
       installModelPicker();
-      installBugHandler(mode, { baseUrl: opts.baseUrl, getToken: () => opts.jwt });
-      installLoginHandler(mode, { baseUrl: opts.baseUrl, getToken: () => opts.jwt, agentDir, isGuest: () => false });
-      installImportHandler(mode, { baseUrl: opts.baseUrl, getToken: () => opts.jwt, model: opts.model, cwd });
-      installLogoutHandler(mode, { baseUrl: opts.baseUrl, isGuest: () => false, getCredentials: () => ({ token: opts.jwt }) });
-      expect(installModelAllowanceHandler(mode)).toBe(true);
       const openedUrls: string[] = [];
-      installSafeUrlOpen(mode, (url) => openedUrls.push(url));
-      installRetryFailedLine(mode);
-      installFooterRightAlign(mode, () => ({ name: "DeepSeek V4 Flash · 🔥 Free Unlimited: limited time", free: true }));
-      installModelStatus(mode, () => "DeepSeek V4 Flash");
-      installEditorPlaceholder(mode);
-      installCompactUserMessages(UserMessageComponent);
-      installRetryErrorCollapse(mode, (c) => c instanceof Spacer, visibleWidth, { key: chatCacheKey, same: sameKey });
-      installWidthGuard(mode);
-      installBottomPin(mode);
+      const auth = createSessionAuth({ jwt: opts.jwt, guest: false });
+      const { modelAllowanceInstalled } = installPiPatches(mode, {
+        opts,
+        auth,
+        cwd,
+        runtime: runtime as { session?: { model?: { id?: string; name?: string; provider?: string } } },
+        onLogin: () => {},
+        getCredentialIssuer: () => undefined,
+        openUrl: (url) => openedUrls.push(url),
+        bottomPin: true,
+      });
+      expect(modelAllowanceInstalled).toBe(true);
 
       // Verify installSafeUrlOpen intercepts openUrl when InteractiveMode swaps in a fullscreen renderer
       const fakeRenderer = { openUrl: (_u: string) => {} };

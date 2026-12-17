@@ -43,7 +43,7 @@ On first run you accept the terms and sign in on freepi.ai (GitHub recommended; 
 
 For some coding changes, Freepi may run a failing test before it edits your source files. If your project has no tests, it may add a small test file. You can ask it to skip the test.
 
-Run it again the same way and you stay signed in. Common flags: `--continue` (or `--resume`) resumes the last session, `--new` starts fresh, `--session <id>` resumes a specific one, `--import [claude|codex]` brings over a session, `--device-login` uses GitHub device flow instead of a browser, `--redeem <code>` redeems a credit code, and `--ref <code>` / `--src <channel>` record attribution. Settings and your sign-in live in `~/.free-pi/agent`, separate from any existing `~/.pi/agent`.
+Run it again the same way and you stay signed in. Common flags: `--continue` (or `--resume`) resumes the last session, `--new` starts fresh, `--session <id>` resumes a specific one, `--import [claude|codex|opencode]` brings over a session, `--device-login` uses GitHub device flow instead of a browser, `--redeem <code>` redeems a credit code, and `--ref <code>` / `--src <channel>` record attribution. Settings and your sign-in live in `~/.free-pi/agent`, separate from any existing `~/.pi/agent`.
 
 Useful in-session slash commands include `/usage`, `/model`, `/buy-credits`, `/redeem`, `/dashboard`, `/import`, `/todos`, `/tools`, `/copy-code`, `/rename`, `/remote` (Telegram), `/invite`, `/referrals`, `/feedback`, `/bug`, `/reverse-engineer-anything`, `/update`, `/whats-new`, and `/help`.
 
@@ -55,7 +55,7 @@ To sign out, run `npx free-pi-cli logout`. When it can reach the server that iss
 
 - **Free to start.** Sign in with GitHub and get a daily free allowance. `/usage` shows what is left, and you can buy credits with `/buy-credits` if you want more.
 - **Many models.** Pick one with `/model`, including DeepSeek, GPT, Claude, GLM, Kimi, Qwen and others. See the FAQ for the list.
-- **Free web search, docs, images, vision, and sites.** The agent can search the web, look up current library docs, generate and inspect images, publish static apps with FreePi Sites, build local HTML artifacts, and (for eligible accounts) generate videos or run subagents and Fusion planning.
+- **Free web search, docs, images, vision, and sites.** The agent can search the web, look up current library docs, generate and inspect images, publish static apps with Freepi Sites, build local HTML artifacts, and (for eligible accounts) generate videos or run subagents and Fusion planning.
 - **Bring your sessions with you.** `/import` continues a Claude Code or Codex session in Freepi, or start with `free-pi-cli --import`. It asks before sending anything and removes secrets on your machine first.
 - **Extend it.** Add your own MCP servers with `free-pi-cli mcp add`, use bundled skills (for example `freepi-security-audit`, `freepi-sites`, `long-jobs`, `browser`, `documents-pdf`, `presentations` and the `ux-*` skills; the full list is in `packages/cli/skills`), and let the agent track multi-step work with a todo list (`/todos`).
 - **Invite friends.** `/invite` gives you a link, and referrals earn bonus credits (`/referrals`).

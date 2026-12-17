@@ -28,6 +28,7 @@ import {
 } from "./resume-on-launch";
 import { CredentialsChangedError, loadCredentials, normalizeOrigin, saveJwt, type StoredCredentials } from "./credentials";
 import { DEFAULT_BASE_URL } from "./env";
+import { reportExperiment } from "./experiment-telemetry";
 import { redactSecrets } from "./import-sessions";
 import { sourceAskedPath } from "./source-question";
 import { CONSENT_VERSION, hasCurrentConsentReceipt, REPROMPT_CONSENT_TEXT, saveConsentReceipt } from "./consent";
@@ -325,26 +326,11 @@ function reportResumeExposure(
     deps.reportFirstTaskExposure();
     return;
   }
-  void fetch(new URL("/telemetry/experiment", deps.baseUrl), {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${jwt}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({ experiment, event }),
-    signal: AbortSignal.timeout(3_000),
-    redirect: "error",
-  }).catch(() => {});
+  reportExperiment({ baseUrl: deps.baseUrl, jwt, experiment, event });
 }
 
 function reportStarterEvent(deps: RunDeps, jwt: string, event: "starter_shown" | "starter_picked"): void {
-  void fetch(new URL("/telemetry/experiment", deps.baseUrl), {
-    method: "POST",
-    headers: { authorization: `Bearer ${jwt}`, "content-type": "application/json" },
-    body: JSON.stringify({ experiment: STARTER_EXPERIMENT, event }),
-    signal: AbortSignal.timeout(3_000),
-    redirect: "error",
-  }).catch(() => {});
+  reportExperiment({ baseUrl: deps.baseUrl, jwt, experiment: STARTER_EXPERIMENT, event });
 }
 
 function reportUpdateResume(
@@ -353,13 +339,13 @@ function reportUpdateResume(
   event: UpdateResumeEvent,
   reason?: UpdateResumeFallbackReason,
 ): void {
-  void fetch(new URL("/telemetry/experiment", deps.baseUrl), {
-    method: "POST",
-    headers: { authorization: `Bearer ${jwt}`, "content-type": "application/json" },
-    body: JSON.stringify({ experiment: UPDATE_RESUME_ON_426, event, ...(reason ? { reason } : {}) }),
-    signal: AbortSignal.timeout(3_000),
-    redirect: "error",
-  }).catch(() => {});
+  reportExperiment({
+    baseUrl: deps.baseUrl,
+    jwt,
+    experiment: UPDATE_RESUME_ON_426,
+    event,
+    ...(reason ? { extra: { reason } } : {}),
+  });
 }
 
 async function relaunchAfterUpgradeRequired(

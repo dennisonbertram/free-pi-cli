@@ -87,6 +87,17 @@ describe("/help lists every command", () => {
     expect(helpLines().join("\n")).not.toContain("/support");
   });
 
+  test("groups commands under Core, Account & Credits, Shell & Other, and More", () => {
+    const lines = helpLines([{ name: "todos", description: "task list" }]);
+    expect(lines).toContain("Core");
+    expect(lines).toContain("Account & Credits");
+    expect(lines).toContain("Shell & Other");
+    expect(lines).toContain("More");
+    expect(lines.indexOf("Core")).toBeLessThan(lines.indexOf("Account & Credits"));
+    expect(lines.indexOf("Account & Credits")).toBeLessThan(lines.indexOf("Shell & Other"));
+    expect(lines.indexOf("Shell & Other")).toBeLessThan(lines.indexOf("More"));
+  });
+
   test("hive is hidden unless FREEPI_HIVE=1", () => {
     const prev = process.env.FREEPI_HIVE;
     delete process.env.FREEPI_HIVE;
@@ -180,6 +191,26 @@ describe("createHeaderExtension", () => {
     await new Promise((r) => setTimeout(r, 400)); // the note is printed just after pi rebuilds the chat
     expect(notes).toEqual([COMPACTION_NOTE]); // back-to-back events print one note
     expect(COMPACTION_NOTE).toBe("◇ Long conversation: earlier steps were summarized to keep replies fast. Some models summarize sooner than others.");
+  });
+
+  test("turn_end refreshes the git branch shown in the header after a mid-session checkout", () => {
+    const repo = mkdtempSync(join(tmpdir(), "hdr-branch-"));
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    writeFileSync(join(repo, ".git/HEAD"), "ref: refs/heads/main\n");
+    const { pi, handlers } = setup();
+    asObjectExtension(createHeaderExtension({ modelName: FREE })).factory(pi);
+    let factory: ((t: unknown, th: ThemeLike) => { render(w: number): string[] }) | undefined;
+    const ctx = {
+      cwd: repo,
+      model: { id: "particle" },
+      ui: { setHiddenThinkingLabel() {}, setHeader: (f: typeof factory) => (factory = f) },
+    };
+    handlers.get("session_start")!({}, ctx);
+    const comp = factory!({}, fakeTheme());
+    expect(plain(comp.render(120).join("\n"))).toContain("(main)");
+    writeFileSync(join(repo, ".git/HEAD"), "ref: refs/heads/feat/new-branch\n");
+    handlers.get("turn_end")!({}, ctx);
+    expect(plain(comp.render(120).join("\n"))).toContain("(feat/new-branch)");
   });
 });
 

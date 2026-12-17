@@ -101,6 +101,7 @@ import { getAllowanceCache, installModelAllowanceHandler, updateAllowanceCache }
 import { createSubagentsExtension, SEND_MESSAGE_TOOL, SUBAGENT_TOOL, SUBMIT_PLAN_TOOL } from "./subagents";
 import { normalizeOrigin } from "./credentials";
 import { createSessionAuth, type SessionAuth } from "./session-auth";
+import { installSessionResilience } from "./session-resilience";
 import { CLI_VERSION } from "./version";
 import type { ExperimentVariant, MeResponse, ToolVideoModel } from "@freepi/shared";
 
@@ -1287,11 +1288,15 @@ export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { mo
   // Clamps each chat child to the width itself (also the "×N" count); the width guard below skips the chat.
   installRetryErrorCollapse(mode, (c) => c instanceof Spacer, visibleWidth, { key: chatCacheKey, same: sameKey });
   installWidthGuard(mode);
+  installSessionResilience({
+    onNotice: (msg) => (mode as { showWarning?: (m: string) => void }).showWarning?.(msg),
+  });
   if (p.bottomPin) installBottomPin(mode);
   return { modelAllowanceInstalled };
 }
 
 export async function launchPi(opts: LaunchOptions): Promise<string> {
+  installSessionResilience();
   const cwd = process.cwd();
   const sessionDir = getSessionDir(cwd, opts.agentDir);
   const auth = opts.sessionAuth ?? createSessionAuth({ jwt: opts.jwt, guest: Boolean(opts.guest) });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { BIG_TURN_MIN_CREDITS, BIG_TURN_PERCENT, CANCEL, COMPACT, createBigTurnGuard, estimateTurnCredits, FRESH, isBigTurn, SEND } from "../src/big-turn";
+import { BIG_TURN_MIN_CREDITS, BIG_TURN_PERCENT, CANCEL, COMPACT, createBigTurnGuard, estimateTurnCredits, FRESH, isBigTurn, LONG_SESSION_THRESHOLDS, SEND } from "../src/big-turn";
 
 const models = [
   { id: "astra", name: "Astra", display_name: "GPT-6.2 Astra", tier: "premium" as const, access: "premium_only" as const, input_credits_per_mtok: 200_000, output_credits_per_mtok: 1_000_000 },
@@ -203,5 +203,81 @@ describe("model-switch warnings", () => {
     expect(await check(guard, astra, "s1", 65_000, a.select)).toBe("send");
     expect(a.titles).toHaveLength(2);
     expect(a.titles[1]).toBe("You switched to GPT-6.2 Astra. This first message sends the whole conversation again: about 14,000 credits. Send it?");
+  });
+});
+
+describe("long-session context cost warnings (#2779)", () => {
+  const flash = { provider: "free-pi", id: "flash" };
+  const astra = { provider: "free-pi", id: "astra" };
+  const particle = { provider: "free-pi", id: "particle" };
+
+  test("warns once per threshold (>= 150k, 300k, 500k) with /compact and /new guidance and no dollar amounts", async () => {
+    expect(LONG_SESSION_THRESHOLDS).toEqual([150_000, 300_000, 500_000]);
+    const notes: Array<{ msg: string; level?: string }> = [];
+    const notify = (msg: string, level?: "info" | "warning") => notes.push({ msg, level });
+    const { guard } = mk(100_000);
+    const select = ask(SEND).select;
+
+    // Below 150k: silent
+    await guard.check({ model: flash, sessionId: "s1", inputTokens: 149_999, select, notify });
+    expect(notes).toEqual([]);
+
+    // Crosses 150k: warns once with warning level, /compact, /new, and zero dollar amounts
+    await guard.check({ model: flash, sessionId: "s1", inputTokens: 150_000, select, notify });
+    await guard.check({ model: flash, sessionId: "s1", inputTokens: 220_000, select, notify });
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.level).toBe("warning");
+    expect(notes[0]!.msg).toContain("150k tokens");
+    expect(notes[0]!.msg).toContain("resends the full conversation history");
+    expect(notes[0]!.msg).toContain("/compact");
+    expect(notes[0]!.msg).toContain("/new");
+    expect(notes[0]!.msg).not.toMatch(/\$/);
+
+    // Crosses 300k: warns once again; crosses 500k: warns once again
+    await guard.check({ model: flash, sessionId: "s1", inputTokens: 310_000, select, notify });
+    await guard.check({ model: flash, sessionId: "s1", inputTokens: 450_000, select, notify });
+    expect(notes).toHaveLength(2);
+    expect(notes[1]!.msg).toContain("310k tokens");
+
+    await guard.check({ model: flash, sessionId: "s1", inputTokens: 520_000, select, notify });
+    expect(notes).toHaveLength(3);
+    expect(notes[2]!.msg).toContain("520k tokens");
+  });
+
+  test("jumping over multiple thresholds at once emits only a single warning for the highest threshold", async () => {
+    const notes: string[] = [];
+    const { guard } = mk(100_000);
+    await guard.check({ model: flash, sessionId: "s1", inputTokens: 350_000, select: ask(SEND).select, notify: (m) => notes.push(m) });
+    await guard.check({ model: flash, sessionId: "s1", inputTokens: 400_000, select: ask(SEND).select, notify: (m) => notes.push(m) });
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain("350k tokens");
+  });
+
+  test("resetLongContext lets the warning fire again after compaction", async () => {
+    const notes: string[] = [];
+    const { guard } = mk(100_000);
+    await guard.check({ model: flash, sessionId: "s1", inputTokens: 160_000, select: ask(SEND).select, notify: (m) => notes.push(m) });
+    expect(notes).toHaveLength(1);
+    guard.resetLongContext?.("s1");
+    await guard.check({ model: flash, sessionId: "s1", inputTokens: 165_000, select: ask(SEND).select, notify: (m) => notes.push(m) });
+    expect(notes).toHaveLength(2);
+  });
+
+  test("skips free_unlimited and BYO models; on premium models warns only when user sends (not on cancel/fresh)", async () => {
+    const notes: string[] = [];
+    const notify = (m: string) => notes.push(m);
+    const { guard } = mk(100_000);
+
+    await guard.check({ model: particle, sessionId: "s1", inputTokens: 200_000, select: ask(SEND).select, notify });
+    await guard.check({ model: { provider: "openai", id: "astra" }, sessionId: "s1", inputTokens: 200_000, select: ask(SEND).select, notify });
+    expect(notes).toEqual([]);
+
+    // Cancelled premium turn does not warn or consume the threshold
+    await guard.check({ model: astra, sessionId: "s1", inputTokens: 160_000, select: ask(CANCEL).select, notify });
+    expect(notes).toEqual([]);
+
+    // Confirmed premium turn warns once
+    await guard.check({ model: astra, sessionId: "s1", inputTokens: 160_000, select: ask(SEND).select, notify });
+    expect(notes).toHaveLength(1);
   });
 });

@@ -21,9 +21,11 @@ function setupBigTurnHandler(opts: {
   freeModels?: ModelRef[];
 }) {
   let inputHandler: InputHandler | undefined;
+  let compactHandler: ((event: unknown, ctx: unknown) => void) | undefined;
   const setModelCalls: ModelRef[] = [];
   const checkCalls: unknown[] = [];
   let startFreshCalls = 0;
+  const resetLongContextCalls: string[] = [];
 
   const premiumModel: ModelRef = { provider: "free-pi", id: "savant-1.4" };
   const freeModel: ModelRef = { provider: "free-pi", id: "deepseek-v4-flash" };
@@ -37,6 +39,7 @@ function setupBigTurnHandler(opts: {
     registerCommand() {},
     on(event: string, fn: InputHandler) {
       if (event === "input") inputHandler = fn;
+      else if (event === "session_compact") compactHandler = fn as (event: unknown, ctx: unknown) => void;
     },
     setModel: async (m: ModelRef) => {
       setModelCalls.push(m);
@@ -52,6 +55,7 @@ function setupBigTurnHandler(opts: {
       checkCalls.push(req);
       return opts.decision;
     },
+    resetLongContext: (sid) => resetLongContextCalls.push(sid),
     startFresh: async () => {
       startFreshCalls++;
       if (opts.startFreshReject) throw new Error("boom");
@@ -96,11 +100,13 @@ function setupBigTurnHandler(opts: {
 
   return {
     run: (text: string, source = "user") => inputHandler!({ source, text }, ctx),
+    triggerCompact: () => compactHandler?.({}, ctx),
     ctx,
     premiumModel,
     freeModel,
     setModelCalls,
     checkCalls,
+    resetLongContextCalls,
     notifications,
     editorTexts,
     getCompactCallbacks: () => compactCallbacks,
@@ -201,5 +207,15 @@ describe("big-turn input handler (commands.ts)", () => {
     expect(await h.run("nevermind")).toEqual({ action: "handled" });
     expect(h.editorTexts).toEqual(["nevermind"]);
     expect(h.notifications.some((n) => n.msg.includes("Not sent"))).toBe(true);
+  });
+
+  test("forwards notification level and resets long-context warning on session_compact", async () => {
+    const h = setupBigTurnHandler({ decision: "send" });
+    await h.run("hello");
+    const req = h.checkCalls[0] as { notify?: (m: string, level?: "info" | "warning") => void };
+    req.notify?.("Long session warning", "warning");
+    expect(h.notifications).toEqual([{ msg: "Long session warning", type: "warning" }]);
+    h.triggerCompact();
+    expect(h.resetLongContextCalls).toEqual(["sess-1"]);
   });
 });

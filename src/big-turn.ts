@@ -12,6 +12,8 @@ export const BIG_TURN_MIN_CREDITS = 2_500;
 export const COMPACT_OFFER_MIN_TOKENS = 20_000;
 /** Below this context size a model switch is never mentioned — the resend is small. */
 export const SWITCH_MIN_TOKENS = 20_000;
+/** Prompt context thresholds where a once-per-threshold warning explains why long sessions use more credits per turn. */
+export const LONG_SESSION_THRESHOLDS = [150_000, 300_000, 500_000] as const;
 /** Output is small next to a long context; counted as this many tokens. */
 const EXPECTED_OUTPUT_TOKENS = 1_000;
 
@@ -51,8 +53,10 @@ export interface BigTurnGuard {
     canCompact?: boolean;
     select: (title: string, options: string[]) => Promise<string | undefined>;
     /** Shown once per (session, model) when a free model resends a long conversation after a switch. */
-    notify?: (message: string) => void;
+    notify?: (message: string, level?: "info" | "warning") => void;
   }): Promise<BigTurnChoice>;
+  /** Clears the long-session threshold watermark for a session (e.g. after /compact). */
+  resetLongContext?(sessionId: string): void;
   startFresh(): Promise<void>;
 }
 
@@ -65,9 +69,23 @@ export function createBigTurnGuard(opts: { providerName: string; models: () => C
   const lastSentModel = new Map<string, string>();
   // Free models got the switch notice already (a notice has no "twice as large" rule: it is once per session and model).
   const notified = new Set<string>();
+  // Highest long-session token threshold already warned about per session.
+  const warnedLongThreshold = new Map<string, number>();
+
+  const highestLongThreshold = (inputTokens: number): number | undefined => {
+    let matched: number | undefined;
+    for (const threshold of LONG_SESSION_THRESHOLDS) {
+      if (inputTokens >= threshold) matched = threshold;
+    }
+    return matched;
+  };
+
   return {
     attach: (m) => {
       mode = m;
+    },
+    resetLongContext(sessionId) {
+      warnedLongThreshold.delete(sessionId);
     },
     async startFresh() {
       await mode?.handleClearCommand?.();
@@ -76,23 +94,41 @@ export function createBigTurnGuard(opts: { providerName: string; models: () => C
       if (!model?.id || model.provider !== opts.providerName) return "send"; // a model on the user's own key is not billed in credits
       const modelId = model.id;
       const afterSwitch = lastSentModel.get(sessionId) !== undefined && lastSentModel.get(sessionId) !== modelId;
+      const entry = opts.models().find((m) => m.id === modelId);
+      const maybeWarnLongSession = () => {
+        if (!entry || entry.access === "free_unlimited") return;
+        const threshold = highestLongThreshold(inputTokens);
+        if (threshold === undefined) return;
+        if (threshold <= (warnedLongThreshold.get(sessionId) ?? 0)) return;
+        warnedLongThreshold.set(sessionId, threshold);
+        const k = Math.round(inputTokens / 1_000).toLocaleString("en-US");
+        notify?.(
+          `Long session (about ${k}k tokens): each turn resends the full conversation history, which uses more credits per turn. Run /compact to summarize history or /new to start fresh.`,
+          "warning",
+        );
+      };
       const send = (): "send" => {
         lastSentModel.set(sessionId, modelId);
         return "send";
       };
       const key = `${sessionId}\0${modelId}`;
-      const entry = opts.models().find((m) => m.id === modelId);
       if (entry?.tier === "premium" && entry.input_credits_per_mtok !== undefined && entry.output_credits_per_mtok !== undefined) {
         const rates = { input: entry.input_credits_per_mtok, output: entry.output_credits_per_mtok };
         const estimate = estimateTurnCredits(inputTokens, rates);
         const before = asked.get(key);
-        if (before !== undefined && estimate < before * 2) return send();
+        if (before !== undefined && estimate < before * 2) {
+          maybeWarnLongSession();
+          return send();
+        }
         const balance = (await opts.getBalance()) ?? 0;
         const overShare = isBigTurn(inputTokens, rates, balance);
         // After a switch the whole conversation is resent at the premium price: ask once over SWITCH_MIN_TOKENS even when the
         // estimate stays under the share rule. The switch title wins when both fire — it explains the cause.
         const switchResend = afterSwitch && inputTokens >= SWITCH_MIN_TOKENS && balance > 0;
-        if (!overShare && !switchResend) return send();
+        if (!overShare && !switchResend) {
+          maybeWarnLongSession();
+          return send();
+        }
         const offerCompact = canCompact === true && inputTokens >= COMPACT_OFFER_MIN_TOKENS;
         const answer = await select(
           switchResend
@@ -103,6 +139,7 @@ export function createBigTurnGuard(opts: { providerName: string; models: () => C
         if (answer === COMPACT) return "compact"; // the compact path re-runs check on the next send, with the smaller context
         if (answer !== SEND) return answer === FRESH ? "fresh" : "cancel"; // a Cancel asks again on the next send
         asked.set(key, estimate);
+        maybeWarnLongSession();
         return send();
       }
       // A free model after a switch also resends the conversation — worth a one-line notice, not a question. free_unlimited and
@@ -110,7 +147,9 @@ export function createBigTurnGuard(opts: { providerName: string; models: () => C
       if (entry?.access === "free" && afterSwitch && inputTokens >= SWITCH_MIN_TOKENS && !notified.has(key)) {
         notified.add(key);
         const n = (Math.round(inputTokens / 1_000) * 1_000).toLocaleString("en-US");
-        notify?.(`You switched to ${entry.display_name ?? entry.name}. This first message sends the whole conversation again (about ${n} tokens), so it uses more of today's credits than usual. /new starts fresh.`);
+        notify?.(`You switched to ${entry.display_name ?? entry.name}. This first message sends the whole conversation again (about ${n} tokens), so it uses more of today's credits than usual. /new starts fresh.`, "info");
+      } else {
+        maybeWarnLongSession();
       }
       return send();
     },

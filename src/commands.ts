@@ -1168,6 +1168,9 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
       }
       if (opts.bigTurn) {
         const guard = opts.bigTurn;
+        pi.on("session_compact", (_event, ctx) => {
+          guard.resetLongContext?.(ctx.sessionManager.getSessionId());
+        });
         pi.on("input", async (event, ctx) => {
           const e = event as { source?: string; text?: string };
           const text = e.text ?? "";
@@ -1188,7 +1191,7 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
             // ctx.compact() aborts a running turn, and an empty history has nothing to compact.
             canCompact: freeModel !== undefined && ctx.isIdle() && context >= COMPACT_OFFER_MIN_TOKENS,
             select: (title, options) => ctx.ui.select(title, options),
-            notify: (m) => ctx.ui.notify(m, "info"),
+            notify: (m, level) => ctx.ui.notify(m, level ?? "info"),
           });
           if (choice === "send") return { action: "continue" as const };
           if (choice === "compact" && freeModel) {

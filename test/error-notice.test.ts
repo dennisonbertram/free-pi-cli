@@ -9,11 +9,16 @@ import {
   PROVIDER_FAILING_NOTICE,
   SIGNIN_EXPIRED_NOTICE,
   UPSTREAM_ERROR_FRAME_MESSAGE,
+  createActiveLimitTracker,
   createErrorNoticeExtension,
   createHourlyNoRetryExtension,
+  createNoRetryLimitExtension,
   formatLimitEnvelope,
   HOURLY_LIMIT_FALLBACK,
   IMAGE_SCREEN_UNAVAILABLE_FALLBACK,
+  CAP_LIMIT_FALLBACK,
+  CONCURRENT_SESSION_FALLBACK,
+  NON_RETRYABLE_LIMIT_CODES,
   PREMIUM_MODEL_NOTICE,
   NOTICE_DEDUPE_MS,
   parseErrorEnvelope,
@@ -337,15 +342,15 @@ describe("inline error rewrite (message_end)", () => {
     expect(out.errorMessage).not.toContain("{");
     expect(isRetryableAssistantError(out as never)).toBe(isRetryableAssistantError(msg as never));
   });
-  test("every envelope keeps pi's retry decision, or is left raw", () => {
+  test("every transient envelope keeps pi's retry decision, or is left raw", () => {
     const h = setup();
-    for (const [code, m, s] of [["daily_cap", "out of free usage today", 429], ["guest_allowance", "guest limit", 429], ["upstream_error", "upstream responded 401", 502], ["model_requires_credits", "needs credits", 403], ["context_too_long", "too long", 400]] as const) {
+    for (const [code, m, s] of [["queue_wait", "Freepi is busy right now", 429], ["guest_allowance", "guest limit", 429], ["upstream_error", "upstream responded 401", 502], ["model_requires_credits", "needs credits", 403], ["context_too_long", "too long", 400]] as const) {
       const msg = err(code, m, s);
       const out = rewrite(h, msg);
       if (out) expect(isRetryableAssistantError(out as never)).toBe(isRetryableAssistantError(msg as never));
     }
     // a retryable 429 whose friendly text lost the number gets the status appended
-    const out = rewrite(h, err("daily_cap", "out of free usage today"))!;
+    const out = rewrite(h, err("queue_wait", "Freepi is busy right now"))!;
     expect(isRetryableAssistantError(out as never)).toBe(true);
   });
   test("hourly_ceiling 429: the rewrite flips pi's retry decision so the wall prints once and stops (#1959)", () => {
@@ -386,13 +391,25 @@ describe("inline error rewrite (message_end)", () => {
     expect(out.errorMessage).toBe(HOURLY_LIMIT_FALLBACK);
     expect(isRetryableAssistantError(out as never)).toBe(false);
   });
-  test("other 429 envelopes stay retryable: concurrent and guest_allowance keep their retries", () => {
+  test("other 429 envelopes stay retryable: concurrent, guest_allowance, and queue_wait keep their retries", () => {
     const h = setup();
-    for (const code of ["concurrent", "guest_allowance", "daily_cap"]) {
+    for (const code of ["concurrent", "guest_allowance", "queue_wait"]) {
       const msg = err(code, "server text", 429, { limit: code, remaining_credits_today: 4200, allowance_credits: 15000 });
       const out = rewrite(h, msg)!;
       expect(isRetryableAssistantError(out as never), code).toBe(true);
     }
+  });
+  test("non-retryable limit codes (hourly_ceiling, daily_cap, rolling_cap, cap_hit, concurrent_session) flip retryable to false in main sessions", () => {
+    const h = setup();
+    for (const code of ["hourly_ceiling", "daily_cap", "rolling_cap", "cap_hit", "concurrent_session"]) {
+      expect(NON_RETRYABLE_LIMIT_CODES.has(code)).toBe(true);
+      const msg = err(code, "rate limit exceeded", 429, { limit: code, remaining_credits_today: 0, allowance_credits: 15000 });
+      expect(isRetryableAssistantError(msg as never), code).toBe(true);
+      const out = rewrite(h, msg)!;
+      expect(isRetryableAssistantError(out as never), code).toBe(false);
+    }
+    expect(rewrite(h, err("daily_cap", "server busy, try your request again", 429))!.errorMessage).toBe(CAP_LIMIT_FALLBACK);
+    expect(rewrite(h, err("concurrent_session", "rate limit, try your request again", 429))!.errorMessage).toBe(CONCURRENT_SESSION_FALLBACK);
   });
   test("non-envelope errors and non-errors are untouched", () => {
     const h = setup();
@@ -535,11 +552,23 @@ describe("free-pi-hourly-no-retry extension (subagent sessions, #2100)", () => {
     expect(isRetryableAssistantError(out as never)).toBe(false);
   });
 
-  test("a 429 with another code, a 503, a raw 5xx body and non-errors are untouched", () => {
+  test("non-retryable 429/409 limit codes (daily_cap, rolling_cap, cap_hit, concurrent_session) are also rewritten to non-retryable in subagents", () => {
+    const h = setup();
+    expect(createNoRetryLimitExtension().name).toBe("free-pi-hourly-no-retry");
+    for (const [code, status] of [["daily_cap", 429], ["rolling_cap", 429], ["cap_hit", 429], ["concurrent_session", 429], ["concurrent_session", 409]] as const) {
+      const msg = err(code, "rate limit exceeded", status, { limit: code, remaining_credits_today: 0, allowance_credits: 15000 });
+      const out = rewrite(h, msg)!;
+      expect(out, `${code}:${status}`).toBeDefined();
+      expect(isRetryableAssistantError(out as never), `${code}:${status}`).toBe(false);
+      expect(out.freePiRawError).toBe(msg.errorMessage);
+    }
+  });
+
+  test("transient 429 codes, a 503, a raw 5xx body and non-errors are untouched", () => {
     const h = setup();
     for (const m of [
-      err("daily_cap", "out of free usage today"),
       err("concurrent", "one request at a time", 429, { limit: "concurrent" }),
+      err("guest_allowance", "guest trial spent", 429, { limit: "guest_allowance" }),
       err("internal_error", "boom", 503),
       { role: "assistant", provider: "free-pi", stopReason: "error", errorMessage: "503 status code (no body)" },
       { role: "assistant", provider: "free-pi", stopReason: "error", errorMessage: "something odd happened" },
@@ -625,5 +654,107 @@ describe("image screening 503 does not retry 4 times (#2307)", () => {
     expect(out).toBeDefined();
     expect(isRetryableAssistantError(out as never)).toBe(false);
     expect(out!.freePiRawError).toBe(msg.errorMessage);
+  });
+});
+
+describe("main-session non-retryable 429 handling in real AgentSession", () => {
+  test.each(["hourly_ceiling", "daily_cap", "rolling_cap", "cap_hit", "concurrent_session"])(
+    "%s 429 stops after 1 request with 0 auto-retries",
+    async (code) => {
+      const { mkdtempSync, rmSync } = await import("node:fs");
+      const { tmpdir } = await import("node:os");
+      const { join } = await import("node:path");
+      const { createAgentSessionFromServices, createAgentSessionServices, SessionManager } = await import("@earendil-works/pi-coding-agent");
+      const { buildRuntimeOptions } = await import("../src/pi-launch");
+      let requests = 0;
+      const server = Bun.serve({
+        port: 0,
+        fetch(req) {
+          if (new URL(req.url).pathname !== "/v1/chat/completions") return new Response("nf", { status: 404 });
+          requests += 1;
+          return Response.json(
+            {
+              code,
+              message: `limit hit: ${code}`,
+              limit: code,
+              retry_after_seconds: 1800,
+              remaining_credits_today: 0,
+              allowance_credits: 15000,
+              type: "free_pi_error",
+            },
+            { status: 429 },
+          );
+        },
+      });
+      const agentDir = mkdtempSync(join(tmpdir(), "fp-err-agent-"));
+      const cwd = mkdtempSync(join(tmpdir(), "fp-err-cwd-"));
+      try {
+        const opts = {
+          baseUrl: server.url.toString().replace(/\/$/, ""),
+          jwt: "test-jwt",
+          agentDir,
+          models: [{ id: "deepseek-v4-flash", name: "Flash" }],
+        };
+        const { settingsManager, resourceLoaderOptions, tools } = buildRuntimeOptions(opts, `sess-${code}`);
+        const services = await createAgentSessionServices({ cwd, agentDir, settingsManager, resourceLoaderOptions });
+        const { session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory(cwd), tools: [...tools] });
+        try {
+          await session.bindExtensions({});
+          await session.prompt("hello");
+        } finally {
+          session.dispose();
+        }
+        expect(requests).toBe(1);
+      } finally {
+        server.stop(true);
+        rmSync(agentDir, { recursive: true, force: true });
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    },
+    15_000,
+  );
+});
+
+describe("ActiveLimitTracker blocks offers from resending into an active limit", () => {
+  test("an active account limit suppresses offerFreeModel until cleared by a successful turn", async () => {
+    let t = 0;
+    const tracker = createActiveLimitTracker();
+    const handlers: Record<string, (e: unknown, c: unknown) => unknown> = {};
+    let selects = 0;
+    const ext = createErrorNoticeExtension({
+      now: () => t,
+      limitTracker: tracker,
+      terminal: true,
+      freeModels: () => [{ provider: PROVIDER_NAME, id: "particle" }],
+    });
+    (ext as { factory: (pi: ExtensionAPI) => void }).factory({
+      on: (n: string, h: (e: unknown, c: unknown) => unknown) => { handlers[n] = h; },
+      setModel: async () => true,
+    } as unknown as ExtensionAPI);
+    const ctx = {
+      mode: "tui",
+      hasUI: true,
+      model: { provider: PROVIDER_NAME, id: "deepseek-v4-pro" },
+      modelRegistry: { find: (provider: string, id: string) => ({ provider, id }) },
+      sessionManager: { getBranch: () => [{ type: "message", id: "u1", message: { role: "user" } }] },
+      ui: { notify: () => {}, select: async () => { selects++; return undefined; } },
+    };
+    await handlers["turn_end"]!(
+      { type: "turn_end", messageEntryId: "e1", message: { stopReason: "error", errorMessage: `429: ${JSON.stringify({ code: "hourly_ceiling", message: "hourly", retry_after_seconds: 120 })}` } },
+      ctx,
+    );
+    await handlers["turn_end"]!(
+      { type: "turn_end", messageEntryId: "e2", message: { stopReason: "error", errorMessage: `429: ${JSON.stringify({ code: "daily_cap", message: "daily" })}` } },
+      ctx,
+    );
+    expect(selects).toBe(0);
+
+    // A successful turn clears the active limit, so a later daily_cap can offer the free model again.
+    await handlers["turn_end"]!({ type: "turn_end", messageEntryId: "ok", message: { stopReason: "stop" } }, ctx);
+    await handlers["turn_end"]!(
+      { type: "turn_end", messageEntryId: "e3", message: { stopReason: "error", errorMessage: `429: ${JSON.stringify({ code: "daily_cap", message: "daily" })}` } },
+      ctx,
+    );
+    expect(selects).toBe(1);
   });
 });

@@ -13,7 +13,7 @@
 // cap, the user gets one clear next step instead.
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { withoutModelPersistence } from "./default-model";
-import { parseErrorEnvelope } from "./error-notice";
+import { parseErrorEnvelope, type ActiveLimitTracker } from "./error-notice";
 
 /** pi's wording for a "length" stop (getSummarizationFailure in pi-coding-agent's compaction). */
 export const TOKEN_CAP_ERROR = /token cap/i;
@@ -39,9 +39,13 @@ export const NEXT_STEP =
 export interface CompactFallbackOptions {
   /** Free models from the catalog, best first. Used to compact when the current model is blocked by a limit. */
   freeModels?: () => Array<{ provider: string; id: string }>;
+  /** Shared active-limit tracker so compaction fallback does not resend into an active account/free-model limit. */
+  limitTracker?: ActiveLimitTracker;
+  now?: () => number;
 }
 
 export function createCompactFallbackExtension(opts: CompactFallbackOptions = {}): InlineExtension {
+  const now = opts.now ?? Date.now;
   return {
     name: "free-pi-compact-fallback",
     factory(pi: ExtensionAPI) {
@@ -58,11 +62,16 @@ export function createCompactFallbackExtension(opts: CompactFallbackOptions = {}
         const rawEnvelope = msg.match(/(\d{3}: \{[\s\S]*\})\s*$/)?.[1] ?? msg;
         const env = parseErrorEnvelope(rawEnvelope);
         if (env && COMPACT_LIMIT_CODES.has(env.code) && opts.freeModels) {
+          const t = now();
+          if (opts.limitTracker && (opts.limitTracker.isAccountLimitActive(t) || opts.limitTracker.isFreeModelLimitActive(t))) return;
           const current = ctx.model;
           const free = opts.freeModels();
           // Already on a free model (for example the big-turn "compact with free model first" path): its own caller restores the
           // model, so a nested fallback here would restore the wrong one.
-          if (!current || free.some((f) => current.provider === f.provider && current.id === f.id)) return;
+          if (!current || free.some((f) => current.provider === f.provider && current.id === f.id)) {
+            opts.limitTracker?.record(env, true, t);
+            return;
+          }
           const freeRef = free[0];
           const freeModel = freeRef ? ctx.modelRegistry.find(freeRef.provider, freeRef.id) : undefined;
           if (!freeModel) return;
@@ -104,6 +113,8 @@ export function createCompactFallbackExtension(opts: CompactFallbackOptions = {}
                     });
                   },
                   onError: (error) => {
+                    const errEnv = parseErrorEnvelope(error.message.match(/(\d{3}: \{[\s\S]*\})\s*$/)?.[1] ?? error.message);
+                    if (errEnv) opts.limitTracker?.record(errEnv, true, now());
                     void restore().finally(() => {
                       retrying = false;
                       if (/cancel/i.test(error.message)) return;

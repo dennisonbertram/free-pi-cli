@@ -235,7 +235,7 @@ describe("subagent tool: server refusal", () => {
   }, 20_000);
 });
 
-describe("subagent tool: hourly-ceiling 429 is not auto-retried (#2100)", () => {
+describe("subagent tool: non-retryable 429s are not auto-retried (#2100)", () => {
   test("a subagent whose requests all get a 429 hourly_ceiling sends exactly one, and the lead sees the friendly text", async () => {
     const stub = startStub((r, h) => {
       if (!r.sub) return r.n === 0 ? h.call("subagent", { agent: "worker", task: "do it" }) : h.say("parent done");
@@ -255,10 +255,103 @@ describe("subagent tool: hourly-ceiling 429 is not auto-retried (#2100)", () => 
     cleanup.push(() => stub.server.stop(true));
     const session = await parentSession(stub.baseUrl, PARTICLE, "sess-429");
     await session.prompt("delegate");
-    // The wall cannot clear inside pi's backoff: without the hourly-no-retry extension pi retries it 3 times (4 requests).
+    // The wall cannot clear inside pi's backoff: without the no-retry extension pi retries it 3 times (4 requests).
     expect(subOf(stub.seen).length).toBe(1);
     expect(parentOf(stub.seen)[1]!.raw).toContain("hourly limit");
     // The refused call is marked isError — the row shows ✗, not ✓.
+    expect(subagentToolResult(session)?.isError).toBe(true);
+  }, 30_000);
+
+  test.each([
+    ["daily_cap", "You've used today's free credits"],
+    ["rolling_cap", "usage limit for now"],
+    ["cap_hit", "cap hit"],
+    ["concurrent_session", "another session is active"],
+  ])(
+    "subagent stops after 1 request (0 retries) on 429 %s",
+    async (code, expectedSubstring) => {
+      const stub = startStub((r, h) => {
+        if (!r.sub) return r.n === 0 ? h.call("subagent", { agent: "worker", task: "do it" }) : h.say("parent done");
+        return new Response(
+          JSON.stringify({
+            code,
+            message: expectedSubstring,
+            limit: code,
+            retry_after_seconds: 1800,
+            remaining_credits_today: 0,
+            allowance_credits: 15000,
+            type: "free_pi_error",
+          }),
+          { status: 429, headers: { "content-type": "application/json" } },
+        );
+      });
+      cleanup.push(() => stub.server.stop(true));
+      const session = await parentSession(stub.baseUrl, PARTICLE, `sess-429-${code}`);
+      await session.prompt("delegate");
+      expect(subOf(stub.seen).length).toBe(1);
+      expect(parentOf(stub.seen)[1]!.raw).toContain(expectedSubstring);
+      expect(subagentToolResult(session)?.isError).toBe(true);
+    },
+    30_000,
+  );
+
+  test("createSubagentsExtension attaches the no-retry guard even when caller extensionsFor omits it", async () => {
+    const { createSubagentsExtension } = await import("../src/subagents");
+    const { buildProviderConfig } = await import("../src/provider");
+    const stub = startStub((r, h) => {
+      if (!r.sub) return r.n === 0 ? h.call("subagent", { agent: "worker", task: "do it" }) : h.say("parent done");
+      return new Response(
+        JSON.stringify({
+          code: "daily_cap",
+          message: "You've used today's free credits.",
+          limit: "daily_cap",
+          remaining_credits_today: 0,
+          allowance_credits: 15000,
+          type: "free_pi_error",
+        }),
+        { status: 429, headers: { "content-type": "application/json" } },
+      );
+    });
+    cleanup.push(() => stub.server.stop(true));
+    const agentDir = tmp("fp-sub-noretry-agent-");
+    const cwd = tmp("fp-sub-noretry-cwd-");
+    const subExt = createSubagentsExtension({
+      sessionId: "sess-direct",
+      agentDir,
+      fusionIds: { planner: "particle", executor: "particle" },
+      hasCredit: () => true,
+      // Caller intentionally supplies ONLY the provider extension (omits no-retry).
+      extensionsFor: (subSessionId) => [
+        {
+          name: "custom-sub-provider",
+          factory: (pi) => pi.registerProvider(PROVIDER_NAME, buildProviderConfig(stub.baseUrl, "jwt", subSessionId, PARTICLE, PROVIDER_NAME, { "x-freepi-subagent": "1" })),
+        },
+      ],
+    });
+    const { settingsManager } = buildRuntimeOptions({ baseUrl: stub.baseUrl, jwt: "jwt", agentDir, models: PARTICLE }, "sess-direct");
+    const services = await createAgentSessionServices({
+      cwd,
+      agentDir,
+      settingsManager,
+      resourceLoaderOptions: {
+        extensionFactories: [
+          {
+            name: "parent-provider",
+            factory: (pi) => pi.registerProvider(PROVIDER_NAME, buildProviderConfig(stub.baseUrl, "jwt", "sess-direct", PARTICLE, PROVIDER_NAME)),
+          },
+          subExt,
+        ],
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+      },
+    });
+    const { session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory(cwd), tools: ["read", "subagent", "send_message"] });
+    await session.bindExtensions({});
+    cleanup.push(() => session.dispose());
+    await session.prompt("delegate");
+    expect(subOf(stub.seen).length).toBe(1);
     expect(subagentToolResult(session)?.isError).toBe(true);
   }, 30_000);
 });

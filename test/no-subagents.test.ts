@@ -96,6 +96,7 @@ describe("closed extension list", () => {
         "free-pi-year-recap",
         "free-pi-herdr",
         "free-pi-hive",
+        "free-pi-loop-guard",
         "free-pi-remote",
         "free-pi-screenshot-tool",
         "free-pi-image-tool",

@@ -38,7 +38,8 @@ import { AGENT_DRIVE_TOOL_NAMES, createAgentDriveToolExtension } from "./agent-d
 import { createDocsSectionExtension, createDocsToolExtension, DOCS_TOOL_NAME } from "./docs-tool";
 import { createTodoToolExtension, TODO_TOOL_NAME } from "./todo-tool";
 import { createToolAliasesExtension } from "./tool-aliases";
-import { createErrorNoticeExtension, createHourlyNoRetryExtension } from "./error-notice";
+import { createActiveLimitTracker, createErrorNoticeExtension, createNoRetryLimitExtension } from "./error-notice";
+import { createLoopGuardExtension } from "./loop-guard";
 import { reportExperiment } from "./experiment-telemetry";
 import { readAutoUpdate } from "./cli-config";
 import { resolveNpmCliPath } from "./npm-cli";
@@ -687,7 +688,9 @@ export function buildRuntimeOptions(
       state.refreshLatest = () => fetchExactLatestVersion(opts.baseUrl, auth.getJwt());
     }
   }
+  const limitTracker = createActiveLimitTracker();
   const errorNoticeExtension: InlineExtension = createErrorNoticeExtension({
+    limitTracker,
     freeModels: () => freeCatalogModels(opts),
     terminal: tty.stdin && tty.stdout,
     paidModels: () =>
@@ -851,9 +854,10 @@ export function buildRuntimeOptions(
         agentDir: opts.agentDir,
       }),
       createToolAliasesExtension({ sandbox: shellSandbox, shell }),
-      // No error-notice in a child (no UI, no offers); only the hourly-ceiling rewrite, so a wall pi cannot
-      // out-wait is not sent 4 times (#2100).
-      createHourlyNoRetryExtension(),
+      // No error-notice in a child (no UI, no offers); only the non-retryable limit rewrite, so walls pi cannot
+      // out-wait (hourly_ceiling, daily_cap, rolling_cap, cap_hit, concurrent_session) are not sent 4 times (#2100).
+      createNoRetryLimitExtension(),
+      createLoopGuardExtension({ subagent: true, terminal: false }),
     ],
   });
 
@@ -903,7 +907,8 @@ export function buildRuntimeOptions(
     createCheckpointsExtension({ sessionId }),
     // Reacts to a compaction that failed at the token cap (retries once with a brevity instruction)
     // or on a model limit/credit refusal (temporarily compacts on a free model, then restores).
-    createCompactFallbackExtension({ freeModels: () => freeCatalogModels(opts) }),
+    createCompactFallbackExtension({ freeModels: () => freeCatalogModels(opts), limitTracker }),
+    createLoopGuardExtension({ terminal: tty.stdin && tty.stdout }),
     headerExtension,
     createYearRecapExtension({
       baseUrl: opts.baseUrl,

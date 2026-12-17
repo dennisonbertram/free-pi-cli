@@ -7,7 +7,8 @@
 // and refuses with 403 subagents_unavailable otherwise; its message is shown as the tool result).
 // Subagents get no ads, header, commands, hive or buy/usage tools, cannot start subagents themselves, and
 // agent definitions are bundled here: project-local .pi/agents are never loaded (untrusted repos).
-import { friendlyError, isFreePiProvider, rawErrorMessage } from "./error-notice";
+import { createNoRetryLimitExtension, friendlyError, isFreePiProvider, NO_RETRY_LIMIT_EXTENSION_NAME, rawErrorMessage } from "./error-notice";
+import { createLoopGuardExtension, LOOP_GUARD_EXTENSION_NAME } from "./loop-guard";
 import {
   createAgentSessionFromServices,
   createAgentSessionServices,
@@ -350,13 +351,21 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
           others.length > 0 ? `Other subagents running alongside you: ${others.join(", ")}.` : "",
           `Use ${SEND_MESSAGE_TOOL} ({to, message}) to send a short note to a sibling by name or to "lead", only when it helps (a finding another agent needs, a conflict). A sibling gets it after its current turn. Your final reply goes to the lead automatically.`,
         ].filter(Boolean).join("\n\n");
+        const providedExtensions = opts.extensionsFor(subSessionId);
+        const hasExt = (name: string) =>
+          providedExtensions.some((e) => typeof e === "object" && e !== null && "name" in e && e.name === name);
+        const subExtensions: InlineExtension[] = [
+          ...providedExtensions,
+          ...(hasExt(NO_RETRY_LIMIT_EXTENSION_NAME) ? [] : [createNoRetryLimitExtension()]),
+          ...(hasExt(LOOP_GUARD_EXTENSION_NAME) ? [] : [createLoopGuardExtension({ subagent: true, terminal: false })]),
+        ];
         const services = await createAgentSessionServices({
           cwd: env.cwd,
           agentDir: opts.agentDir,
           ...(opts.createModelRuntime ? { modelRuntime: (await opts.createModelRuntime()) as never } : {}),
           settingsManager,
           resourceLoaderOptions: {
-            extensionFactories: opts.extensionsFor(subSessionId),
+            extensionFactories: subExtensions,
             noExtensions: true,
             noSkills: true,
             noPromptTemplates: true,

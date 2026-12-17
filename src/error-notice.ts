@@ -43,6 +43,47 @@ export interface CreateErrorNoticeOptions {
    * (the treatment prompt already ran, or the TUI is shutting down to relaunch).
    */
   onUpgradeRequired?: (ctx: ExtensionContext, env: ParsedEnvelope) => Promise<"handled" | "fallback">;
+  /** Optional shared tracker so auto-fallback paths (like compact-fallback) avoid resending into an active limit. */
+  limitTracker?: ActiveLimitTracker;
+}
+
+export interface ActiveLimitTracker {
+  record(env: ParsedEnvelope, isOnFreeModel: boolean, nowMs: number): void;
+  clear(): void;
+  isAccountLimitActive(nowMs: number): boolean;
+  isFreeModelLimitActive(nowMs: number): boolean;
+}
+
+const DEFAULT_LIMIT_COOLDOWN_MS = 60_000;
+const MAX_LIMIT_COOLDOWN_MS = 300_000;
+
+/** Tracks recently observed account-wide or free-model limits so auto-fallback paths do not resend straight into them. */
+export function createActiveLimitTracker(): ActiveLimitTracker {
+  let accountUntil = -Infinity;
+  let freeModelUntil = -Infinity;
+  return {
+    record(env, isOnFreeModel, nowMs) {
+      const cooldown = Math.min(
+        Math.max((env.retry_after_seconds ?? 60) * 1000, DEFAULT_LIMIT_COOLDOWN_MS),
+        MAX_LIMIT_COOLDOWN_MS,
+      );
+      if (env.code === "hourly_ceiling" || env.code === "concurrent_session") {
+        accountUntil = Math.max(accountUntil, nowMs + cooldown);
+      } else if (isOnFreeModel && (env.code === "daily_cap" || env.code === "rolling_cap" || env.code === "cap_hit")) {
+        freeModelUntil = Math.max(freeModelUntil, nowMs + cooldown);
+      }
+    },
+    clear() {
+      accountUntil = -Infinity;
+      freeModelUntil = -Infinity;
+    },
+    isAccountLimitActive(nowMs) {
+      return nowMs < accountUntil;
+    },
+    isFreeModelLimitActive(nowMs) {
+      return nowMs < freeModelUntil;
+    },
+  };
 }
 
 /** Message of the error frame the server writes into an already-started stream; the SDK drops its code, so match the text. */
@@ -184,23 +225,41 @@ const LIMIT_CODES = new Set([
   "guest_allowance", "daily_cap", "queue_wait", "rolling_cap", "hourly_ceiling", "concurrent",
   "concurrent_session", "model_requires_credits", "global_cap", "upgrade_required", "guest_unavailable",
   "account_review", "ads_required", "region_unavailable", "premium_allowance", "model_at_capacity",
-  "context_too_long_for_fallback", "context_too_long", "reward_required",
+  "context_too_long_for_fallback", "context_too_long", "reward_required", "cap_hit",
 ]);
 
 /** Codes whose text is owned by the spend_rules table (edited without a CLI release): show the server's message as is. */
 const SERVER_MESSAGE_CODES = new Set(["concurrent", "reward_required", "premium_allowance", "model_at_capacity", "context_too_long_for_fallback", "context_too_long"]);
 
 /**
- * Walls that cannot clear inside pi's retry backoff (the hourly completion-start ceiling), so an
- * auto-retry only re-prints the refusal and ends in a gave-up line (#1959). Their message_end rewrite
- * must classify NON-retryable to pi — the opposite of every other envelope, which keeps the status
- * suffix to preserve pi's retry decision.
+ * Walls that cannot clear inside pi's retry backoff (hourly ceiling, daily/rolling cap hits,
+ * concurrent session), so an auto-retry only re-prints the refusal and ends in a gave-up line
+ * (#1959, #2100). Their message_end rewrite must classify NON-retryable to pi — the opposite of
+ * transient envelopes, which keep the status suffix to preserve pi's retry decision.
  */
-const NON_RETRYABLE_LIMIT_CODES = new Set(["hourly_ceiling"]);
-const NON_RETRYABLE_UNAVAILABLE_CODES = new Set(["image_screen_unavailable", "attribution_unavailable"]);
+export const NON_RETRYABLE_LIMIT_CODES = new Set([
+  "hourly_ceiling",
+  "daily_cap",
+  "rolling_cap",
+  "cap_hit",
+  "concurrent_session",
+]);
+export const NON_RETRYABLE_UNAVAILABLE_CODES = new Set([
+  "image_screen_unavailable",
+  "attribution_unavailable",
+]);
 
 /** Fixed non-retryable line for a NON_RETRYABLE_LIMIT_CODES wall whose server wording itself ever looks transient to pi's matcher. */
 export const HOURLY_LIMIT_FALLBACK = "This account hit its hourly limit; try again after it resets.";
+export const CAP_LIMIT_FALLBACK = "This account reached its usage limit; try again after it resets or use /buy-credits.";
+export const CONCURRENT_SESSION_FALLBACK = "Another Freepi session is already active; close it with /close-other-session or wait for it to finish.";
+
+function nonRetryableFallbackFor(code: string): string {
+  if (code === "concurrent_session") return CONCURRENT_SESSION_FALLBACK;
+  if (code === "daily_cap" || code === "rolling_cap" || code === "cap_hit") return CAP_LIMIT_FALLBACK;
+  if (NON_RETRYABLE_UNAVAILABLE_CODES.has(code)) return IMAGE_SCREEN_UNAVAILABLE_FALLBACK;
+  return HOURLY_LIMIT_FALLBACK;
+}
 
 /** Fixed non-retryable line for image screening / attribution 503 outages so pi prints it once instead of retrying 4 times (#2307). */
 export const IMAGE_SCREEN_UNAVAILABLE_FALLBACK = "Image safety checking is offline right now due to a server outage (your account is not restricted). Send your request without the image, or resend in a moment.";
@@ -291,41 +350,62 @@ export function byoErrorText(provider: unknown, raw: string): string | undefined
 }
 
 /**
- * The replacement text for a NON_RETRYABLE_LIMIT_CODES wall (#1959): the friendly line, or HOURLY_LIMIT_FALLBACK
- * when that still reads transient to pi's retry matcher. Undefined when the resulting text is not both
- * non-retryable and isContextOverflow-identical — the raw error is then left as pi recorded it.
- * Shared by the lead's message_end rewrite and the subagent free-pi-hourly-no-retry extension (#2100).
+ * The replacement text for a NON_RETRYABLE_LIMIT_CODES wall (#1959): the friendly line, or a fixed
+ * non-retryable fallback when that still reads transient to pi's retry matcher. Undefined when the
+ * resulting text is not both non-retryable and isContextOverflow-identical — the raw error is then
+ * left as pi recorded it.
+ * Shared by the lead's message_end rewrite and the subagent no-retry extension (#2100).
  * Context window 0 = the text check only.
  */
-function nonRetryableErrorText(msg: { errorMessage?: unknown }, friendly: string, fallback = HOURLY_LIMIT_FALLBACK): string | undefined {
-  const text = isRetryableAssistantError({ ...msg, errorMessage: friendly } as never) ? fallback : friendly;
+export function nonRetryableErrorText(msg: { errorMessage?: unknown }, friendly: string, code = "hourly_ceiling"): string | undefined {
+  const text = isRetryableAssistantError({ ...msg, errorMessage: friendly } as never) ? nonRetryableFallbackFor(code) : friendly;
   const next = { ...msg, errorMessage: text } as never;
   return !isRetryableAssistantError(next) && isContextOverflow(next, 0) === isContextOverflow(msg as never, 0) ? text : undefined;
 }
 
+function isNonRetryableTerminalEnvelope(env: ParsedEnvelope): boolean {
+  return NON_RETRYABLE_LIMIT_CODES.has(env.code) || (env.status === 503 && NON_RETRYABLE_UNAVAILABLE_CODES.has(env.code));
+}
+
 function terminalErrorText(msg: { errorMessage?: unknown }, env: ParsedEnvelope, timeZone?: string): string | undefined {
-  if (env.status === 429 && NON_RETRYABLE_LIMIT_CODES.has(env.code)) {
-    return nonRetryableErrorText(msg, friendlyText(env, timeZone), HOURLY_LIMIT_FALLBACK);
-  }
-  if (env.status === 503 && NON_RETRYABLE_UNAVAILABLE_CODES.has(env.code)) {
-    return nonRetryableErrorText(msg, friendlyText(env, timeZone), IMAGE_SCREEN_UNAVAILABLE_FALLBACK);
-  }
-  return undefined;
+  if (!isNonRetryableTerminalEnvelope(env)) return undefined;
+  return nonRetryableErrorText(msg, friendlyText(env, timeZone), env.code);
+}
+
+/**
+ * Shared message_end rewrite for terminal non-retryable walls (NON_RETRYABLE_LIMIT_CODES and 503
+ * NON_RETRYABLE_UNAVAILABLE_CODES) across main sessions and subagents.
+ * Returns the replacement message (carrying RAW_ERROR_FIELD) or undefined if untouched.
+ */
+export function rewriteNonRetryableLimitMessage<T extends { role?: string; provider?: unknown; stopReason?: string; errorMessage?: unknown }>(
+  msg: T,
+  timeZone?: string,
+): (T & { errorMessage: string; [RAW_ERROR_FIELD]: string }) | undefined {
+  if (msg.role !== "assistant" || msg.stopReason !== "error" || typeof msg.errorMessage !== "string") return undefined;
+  if (!isFreePiProvider(msg.provider)) return undefined;
+  const env = envelopeOf(msg.errorMessage);
+  if (env === undefined) return undefined;
+  const text = terminalErrorText(msg, env, timeZone);
+  if (text === undefined) return undefined;
+  return { ...msg, errorMessage: text, [RAW_ERROR_FIELD]: msg.errorMessage };
 }
 
 export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}): InlineExtension {
   const lastAt = new Map<string, number>();
   const now = opts.now ?? Date.now;
   const timeZone = opts.timeZone;
+  const limitTracker = opts.limitTracker ?? createActiveLimitTracker();
   // Offer state. `offered`: prompts already asked about (at most one offer per refused prompt, however often pi retries it).
   // `lastTurnEntryId`: the newest turn's assistant entry. `acceptedEntryId`: the refusal the user chose to resend.
   const offered = new Set<string>();
   let lastTurnEntryId: string | undefined;
   let acceptedEntryId: string | undefined;
 
-  /** Ask once; on yes switch to the free model. The prompt is then sent again either by pi's own retry (a 429, which uses the new model) or by one continuation from agent_before_settle. pi's normal retries still apply to the resent request. */
+  /** Ask once; on yes switch to the free model. The prompt is then sent again by one continuation from agent_before_settle (or pi's retry for transient codes). pi's normal retries still apply to the resent request. */
   async function offerFreeModel(pi: ExtensionAPI, env: ParsedEnvelope, entryId: string | undefined, ctx: ExtensionContext): Promise<void> {
     if (!opts.freeModels || opts.terminal !== true || !FREE_OFFER_CODES.has(env.code) || ctx.mode !== "tui" || !ctx.hasUI || isFusion(ctx.model)) return;
+    const t = now();
+    if (limitTracker.isAccountLimitActive(t) || limitTracker.isFreeModelLimitActive(t)) return;
     const free = opts.freeModels();
     const target = free[0];
     if (!target || free.some((m) => m.provider === ctx.model?.provider && m.id === ctx.model?.id)) return;
@@ -344,6 +424,7 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
   async function offerPaidModel(pi: ExtensionAPI, env: ParsedEnvelope, entryId: string | undefined, ctx: ExtensionContext): Promise<void> {
     const atCapacity = env.code === "model_at_capacity" || (env.code === "upstream_error" && env.limit === "free_overloaded");
     if (!atCapacity || !opts.freeModels || !opts.paidModels || !opts.premiumCredits || opts.terminal !== true || ctx.mode !== "tui" || !ctx.hasUI || isFusion(ctx.model)) return;
+    if (limitTracker.isAccountLimitActive(now())) return;
     if (!opts.freeModels().some((m) => m.provider === ctx.model?.provider && m.id === ctx.model?.id)) return;
     const prompt = lastUserEntryId(ctx);
     if (offered.has(prompt)) return;
@@ -383,20 +464,14 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
           return { message: { ...msg, errorMessage: text, [RAW_ERROR_FIELD]: msg.errorMessage } as unknown as typeof event.message };
         }
         if (!isFreePiProvider(msg.provider)) return;
+        const nonRetryable = rewriteNonRetryableLimitMessage(msg, timeZone);
+        if (nonRetryable) return { message: nonRetryable as unknown as typeof event.message };
         const env = envelopeOf(msg.errorMessage);
+        if (env !== undefined && isNonRetryableTerminalEnvelope(env)) return;
         const friendly = env ? friendlyText(env, timeZone) : friendlyRawText(msg.errorMessage);
         if (friendly === undefined) return;
         // pi retries (regex over errorMessage: 429, 5xx, rate limit...) and compacts on context overflow (also a regex
         // over errorMessage); the rewrite must not change either decision. Context window 0 = the text check only.
-        if (env !== undefined) {
-          const terminal = terminalErrorText(msg, env, timeZone);
-          if (terminal !== undefined) {
-            return { message: { ...msg, errorMessage: terminal, [RAW_ERROR_FIELD]: msg.errorMessage } as unknown as typeof event.message };
-          }
-          if ((env.status === 429 && NON_RETRYABLE_LIMIT_CODES.has(env.code)) || (env.status === 503 && NON_RETRYABLE_UNAVAILABLE_CODES.has(env.code))) {
-            return;
-          }
-        }
         const retryable = isRetryableAssistantError(msg as never);
         const overflow = isContextOverflow(msg as never, 0);
         let text = friendly;
@@ -408,19 +483,25 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
       pi.on("turn_end", async (event, ctx) => {
         lastTurnEntryId = event.messageEntryId;
         const msg = event.message as { stopReason?: string; errorMessage?: unknown; provider?: string } | undefined;
-        if (!msg || msg.stopReason !== "error") return;
+        if (!msg) return;
+        if (msg.stopReason !== "error") {
+          if (msg.stopReason === "stop" || msg.stopReason === "toolUse") limitTracker.clear();
+          return;
+        }
         // The user's own provider: its error is already shown inline (message_end); no second notice, no free-pi offer.
         if (isByoProvider(msg.provider)) return;
         const env = envelopeOf(rawErrorMessage(msg));
         if (!env) return;
+        const t = now();
+        const isOnFree = Boolean(opts.freeModels?.().some((m) => m.provider === ctx.model?.provider && m.id === ctx.model?.id));
+        limitTracker.record(env, isOnFree, t);
         if (env.code === "upgrade_required" && opts.onUpgradeRequired) {
           const result = await opts.onUpgradeRequired(ctx, env);
           if (result === "handled") {
-            lastAt.set(env.code, now());
+            lastAt.set(env.code, t);
             return;
           }
         }
-        const t = now();
         if (t - (lastAt.get(env.code) ?? -Infinity) >= NOTICE_DEDUPE_MS) {
           lastAt.set(env.code, t);
           // pi's info status replaces the previous info line, so the refill card rides in the same notify.
@@ -447,27 +528,29 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
   };
 }
 
+export const NO_RETRY_LIMIT_EXTENSION_NAME = "free-pi-hourly-no-retry";
+
 /**
  * A subagent session loads no error-notice extension — it has no UI to notify and no offer to make — so without
- * this its FreePi 429 envelopes hit pi's retry decision on the raw text: a wall that cannot clear inside pi's
- * backoff (NON_RETRYABLE_LIMIT_CODES, the hourly ceiling) was sent 4 times (1 + 3 retries, #2100). One message_end
- * handler does the lead's terminal rewrite only: the same friendly non-retryable text, the raw error kept on
- * RAW_ERROR_FIELD for rawErrorMessage readers (lastAssistant in subagents.ts). Everything else is untouched.
+ * this its FreePi limit 429/409 envelopes hit pi's retry decision on the raw text: a wall that cannot clear inside
+ * pi's backoff (NON_RETRYABLE_LIMIT_CODES: hourly_ceiling, daily_cap, rolling_cap, cap_hit, concurrent_session)
+ * was sent 4 times (1 + 3 retries, #2100). One message_end handler does the lead's terminal rewrite only: the same
+ * friendly non-retryable text, the raw error kept on RAW_ERROR_FIELD for rawErrorMessage readers (lastAssistant in
+ * subagents.ts). Everything else is untouched.
  */
 export function createHourlyNoRetryExtension(): InlineExtension {
   return {
-    name: "free-pi-hourly-no-retry",
+    name: NO_RETRY_LIMIT_EXTENSION_NAME,
     factory(pi: ExtensionAPI) {
       pi.on("message_end", (event) => {
         const msg = event.message as { role?: string; provider?: unknown; stopReason?: string; errorMessage?: unknown };
-        if (msg.role !== "assistant" || msg.stopReason !== "error" || typeof msg.errorMessage !== "string") return;
-        if (!isFreePiProvider(msg.provider)) return;
-        const env = envelopeOf(msg.errorMessage);
-        if (env === undefined) return;
-        const text = terminalErrorText(msg, env);
-        if (text === undefined) return;
-        return { message: { ...msg, errorMessage: text, [RAW_ERROR_FIELD]: msg.errorMessage } as unknown as typeof event.message };
+        const replaced = rewriteNonRetryableLimitMessage(msg);
+        if (!replaced) return;
+        return { message: replaced as unknown as typeof event.message };
       });
     },
   };
 }
+
+/** Alias for createHourlyNoRetryExtension covering all NON_RETRYABLE_LIMIT_CODES walls. */
+export const createNoRetryLimitExtension = createHourlyNoRetryExtension;

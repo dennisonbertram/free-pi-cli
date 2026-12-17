@@ -309,6 +309,16 @@ export type EarnRewardSurface = z.infer<typeof EarnRewardSurfaceSchema>;
 export const SlowTierSurfaceSchema = z.object({ until: z.string(), line: z.string() });
 export type SlowTierSurface = z.infer<typeof SlowTierSurfaceSchema>;
 
+export const SubscriptionSurfaceSchema = z.object({
+  plan_id: z.enum(["mini", "pro", "max"]),
+  plan_name: z.string(),
+  source: z.enum(["stripe_sub", "prepaid_pass", "admin_comp"]),
+  period_end: z.string(),
+  cancel_at_period_end: z.boolean(),
+  has_portal: z.boolean(),
+});
+export type SubscriptionSurface = z.infer<typeof SubscriptionSurfaceSchema>;
+
 export const MeResponseSchema = z.object({
   user_id: z.string(),
   handle: z.string(),
@@ -375,6 +385,8 @@ export const MeResponseSchema = z.object({
   active_perks: z.array(z.object({ kind: z.string(), models: z.array(z.string()), ends_at: z.string() })).optional(),
   /** Slow tier (SLOW_TIER=on), present only while the account is in it: the end date and the one-line explanation, which is also `notice`. */
   slow_tier: SlowTierSurfaceSchema.optional(),
+  /** Active subscription plan (Mini/Pro/Max), present only when an active non-revoked period covers now. */
+  subscription: SubscriptionSurfaceSchema.optional(),
 });
 export type MeResponse = z.infer<typeof MeResponseSchema>;
 
@@ -439,6 +451,8 @@ export const MeStatsResponseSchema = z.object({
   return_bonus: ReturnBonusSurfaceSchema.optional(),
   /** Signed-in only, absent when STREAKS_ENABLED=off. Same object as GET /me. */
   streak: StreakSurfaceSchema.optional(),
+  /** Active subscription plan (Mini/Pro/Max), present only when an active non-revoked period covers now. Same object as GET /me. */
+  subscription: SubscriptionSurfaceSchema.optional(),
 });
 export type MeStatsResponse = z.infer<typeof MeStatsResponseSchema>;
 

@@ -164,6 +164,46 @@ describe("createUsageToolExtension", () => {
       expect(s).not.toMatch(/\$/);
     }
     expect(formatStats(STATS)).toContain("credit: 0 credits remaining");
+    expect(formatStats(STATS)).not.toContain("plan:");
+    expect(
+      formatStats({
+        ...STATS,
+        subscription: {
+          plan_id: "pro",
+          plan_name: "Pro",
+          source: "stripe_sub",
+          period_end: "2027-01-16T00:00:00.000Z",
+          cancel_at_period_end: false,
+          has_portal: true,
+        },
+      }),
+    ).toContain("plan: Pro (ad-free, renews Jan 16)");
+    expect(
+      formatStats({
+        ...STATS,
+        subscription: {
+          plan_id: "pro",
+          plan_name: "Pro",
+          source: "stripe_sub",
+          period_end: "2027-01-16T00:00:00.000Z",
+          cancel_at_period_end: true,
+          has_portal: true,
+        },
+      }),
+    ).toContain("plan: Pro (ad-free, ends Jan 16)");
+    expect(
+      formatStats({
+        ...STATS,
+        subscription: {
+          plan_id: "mini",
+          plan_name: "Mini",
+          source: "prepaid_pass",
+          period_end: "2027-01-16T00:00:00.000Z",
+          cancel_at_period_end: false,
+          has_portal: false,
+        },
+      }),
+    ).toContain("plan: Mini (ad-free, ends Jan 16)");
   });
 
   test("percentUsed rounds to a whole percent, clamps to 0..100, and treats a zero cap as fully used", () => {

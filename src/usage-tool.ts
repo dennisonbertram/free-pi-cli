@@ -38,6 +38,15 @@ export function percentUsed(spentUsd: number, capUsd: number): number {
   return Math.min(100, Math.max(0, Math.round((spentUsd / capUsd) * 100)));
 }
 
+function formatSubscriptionLine(sub: NonNullable<MeStatsResponse["subscription"]>): string {
+  const endDate = new Date(sub.period_end);
+  const dateLabel = Number.isNaN(endDate.getTime())
+    ? sub.period_end
+    : endDate.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+  const verb = sub.source === "stripe_sub" && !sub.cancel_at_period_end ? "renews" : "ends";
+  return `plan: ${sub.plan_name} (ad-free, ${verb} ${dateLabel})`;
+}
+
 export function formatStats(stats: MeStatsResponse): string {
   // Founder decision (2026-09-01, same reasoning as the meter's 2026-08-17
   // decision): free usage is never shown as a dollar amount — not the cap, not
@@ -82,6 +91,7 @@ export function formatStats(stats: MeStatsResponse): string {
   // percentage would let a user back into per-request cost. Tokens stay.
   return [
     `tier: ${stats.tier}`,
+    ...(t.subscription ? [formatSubscriptionLine(t.subscription)] : []),
     ...(tieredLines ? [tieredLines[0]!] : [todayLine]),
     ...(lane === "fallback" ? [SLOW_LANE_NOTICE] : []),
     ...(tieredLines

@@ -38,6 +38,17 @@ export function percentUsed(spentUsd: number, capUsd: number): number {
   return Math.min(100, Math.max(0, Math.round((spentUsd / capUsd) * 100)));
 }
 
+function formatAccountLine(stats: MeStatsResponse): string | undefined {
+  if ((stats as { guest?: boolean }).guest) return undefined;
+  const rawHandle = typeof stats.handle === "string" ? stats.handle.trim() : "";
+  const handle = rawHandle ? (rawHandle.startsWith("@") ? rawHandle : `@${rawHandle}`) : "";
+  const rawEmail = typeof (stats as Partial<MeStatsResponse>).email === "string" ? (stats as Partial<MeStatsResponse>).email!.trim() : "";
+  if (handle && rawEmail) return `account: ${handle} (${rawEmail})`;
+  if (handle) return `account: ${handle}`;
+  if (rawEmail) return `account: ${rawEmail}`;
+  return undefined;
+}
+
 function formatSubscriptionLine(sub: NonNullable<MeStatsResponse["subscription"]>): string {
   const endDate = new Date(sub.period_end);
   const dateLabel = Number.isNaN(endDate.getTime())
@@ -89,9 +100,11 @@ export function formatStats(stats: MeStatsResponse): string {
         `Premium credits do not reset.${t.premium_get_line ? ` ${t.premium_get_line}` : ""}`,
       ]
     : undefined;
+  const accountLine = formatAccountLine(stats);
   // Request counts are omitted on purpose (#credits): a count next to the
   // percentage would let a user back into per-request cost. Tokens stay.
   return [
+    ...(accountLine ? [accountLine] : []),
     `tier: ${stats.tier}`,
     ...(t.subscription ? [formatSubscriptionLine(t.subscription)] : []),
     ...(tieredLines ? [tieredLines[0]!] : [todayLine]),

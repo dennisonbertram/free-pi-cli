@@ -16,14 +16,14 @@ type Tool = {
 const dirs: string[] = [];
 afterEach(() => { resetCapabilitiesCache(); while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true }); });
 
-function setup(fetchImpl: typeof fetch) {
+function setup(fetchImpl: typeof fetch, extra: Record<string, unknown> = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "imgtool-"));
   dirs.push(cwd);
   const tools: Record<string, Tool> = {};
   const pi = new Proxy({}, {
     get: (_t, prop: string) => (prop === "registerTool" ? (t: Tool) => { tools[t.name] = t; } : () => undefined),
   }) as unknown as ExtensionAPI;
-  (createImageToolExtension({ baseUrl: "https://api.test", getToken: () => "jwt", fetchImpl, cwd }) as { factory: (p: ExtensionAPI) => void }).factory(pi);
+  (createImageToolExtension({ baseUrl: "https://api.test", getToken: () => "jwt", fetchImpl, cwd, ...extra }) as { factory: (p: ExtensionAPI) => void }).factory(pi);
   return { tool: tools[IMAGE_TOOL_NAME]!, cwd, tools };
 }
 
@@ -48,16 +48,49 @@ describe("generate_image", () => {
     expect((seen!.init.headers as Record<string, string>).Authorization).toBe("Bearer jwt");
     expect(JSON.parse(seen!.init.body as string)).toEqual({ prompt: "A red Fox!", aspect_ratio: "16:9" });
     const [f] = files(cwd);
+    const abs = join(cwd, "images", f!);
     expect(f).toMatch(/^ignored-for-body-[0-9a-f]{6}\.jpg$/);
-    expect(readFileSync(join(cwd, "images", f!)).equals(bytes)).toBe(true);
+    expect(readFileSync(abs).equals(bytes)).toBe(true);
     const text = r.content[0]!.text;
+    expect(text).toContain(abs);
     expect(text).toContain(`images/${f}`);
     expect(text).toContain("cannot see");
     expect(text).toContain(`${bytes.length} bytes`);
     expect(text).not.toContain(bytes.toString("base64"));
     expect(text).not.toContain("0.003");
-    expect(r.details).toEqual({ ok: true, path: `images/${f}`, cost_usd: "0.003", model: "m/x" });
+    expect(r.details).toEqual({ ok: true, path: `images/${f}`, absPath: abs, cost_usd: "0.003", model: "m/x" });
     expect(JSON.stringify(r)).not.toMatch(/ad_|sponsor|advertis/i);
+  });
+
+  test("SVG quality guidance is included in IMAGE_GUIDELINES", () => {
+    const { tool } = setup((async () => ok()) as unknown as typeof fetch);
+    const g = tool.promptGuidelines!.join(" ");
+    expect(g).toContain("viewBox");
+    expect(g).toContain("layered shapes");
+  });
+
+  test("open=true opens locally when supported and skips gracefully in SSH/headless sessions", async () => {
+    const opened: string[] = [];
+    const local = setup((async () => ok()) as unknown as typeof fetch, {
+      env: { DISPLAY: ":0" },
+      platform: "darwin",
+      openFile: (p: string) => { opened.push(p); return true; },
+    });
+    const rLocal = await local.tool.execute("id", { prompt: "fox", open: true }, undefined, undefined, { hasUI: true });
+    expect(opened).toEqual([rLocal.details.absPath]);
+    expect(rLocal.details.opened).toBe(true);
+    expect(rLocal.content[0]!.text).toContain("Opened in the default viewer.");
+
+    const sshOpened: string[] = [];
+    const ssh = setup((async () => ok()) as unknown as typeof fetch, {
+      env: { SSH_CONNECTION: "1.2.3.4 22 5.6.7.8 22" },
+      platform: "darwin",
+      openFile: (p: string) => { sshOpened.push(p); return true; },
+    });
+    const rSsh = await ssh.tool.execute("id", { prompt: "fox", open: true }, undefined, undefined, { hasUI: true });
+    expect(sshOpened).toEqual([]);
+    expect(rSsh.details.opened).toBe(false);
+    expect(rSsh.content[0]!.text).toContain("Skipped opening");
   });
 
   test.each([["image/png", "png"], ["image/jpeg", "jpg"], ["image/webp", "webp"]])("extension follows %s", async (mt, ext) => {

@@ -324,6 +324,8 @@ export type SubscriptionSurface = z.infer<typeof SubscriptionSurfaceSchema>;
 export const MeResponseSchema = z.object({
   user_id: z.string(),
   handle: z.string(),
+  /** Signed-in account's verified email when present on a user's own session token. Absent on old servers, guests, or delegated tokens. */
+  email: z.string().nullable().optional(),
   remaining_usd_today: z.number(),
   cap_usd_today: z.number(),
   tier: AccountTierSchema,
@@ -395,6 +397,8 @@ export type MeResponse = z.infer<typeof MeResponseSchema>;
 export const MeStatsResponseSchema = z.object({
   user_id: z.string(),
   handle: z.string(),
+  /** Signed-in account's verified email when present on a user's own session token. Absent on old servers, guests, or delegated tokens. */
+  email: z.string().nullable().optional(),
   /** GitHub account id when the user signed in with GitHub, else null. FreePi Mobile's workspaces control plane keys on it. */
   github_provider_id: z.string().nullable().optional(),
   tier: AccountTierSchema,

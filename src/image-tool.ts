@@ -7,12 +7,14 @@
 import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { getCapabilities, Text, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { friendlyStatus, friendlyThrown } from "./friendly-error";
 import { createImageCard } from "./image-card";
+import { createClickableFileResult, maybeOpenGeneratedFile } from "./local-open";
+import { SVG_QUALITY_GUIDELINE } from "./svg-tool";
 
 export const IMAGE_TOOL_NAME = "generate_image";
 
@@ -22,6 +24,9 @@ export interface CreateImageToolOptions {
   fetchImpl?: typeof fetch;
   /** Project directory images/ is created in. Defaults to process.cwd(). */
   cwd?: string;
+  openFile?: (absPath: string) => boolean;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
 }
 
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -31,8 +36,9 @@ const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "
 export const IMAGE_GUIDELINES = [
   "Use generate_image only when the user asks for an image, mockup, icon, illustration or other visual asset. Do not call it for diagrams you can write as code, SVG or ASCII.",
   "Make one call per asset. Put the style, any exact text to render, and the composition in the prompt, and pick aspect_ratio to suit the use (16:9 for banners, 1:1 for icons).",
-  "You cannot see the generated image. The tool saves it to a file and returns the relative path; refer to that path in code, docs or your answer, and tell the user you could not check how it looks.",
+  "You cannot see the generated image. The tool saves it to a file and returns the full file path; refer to that path in code, docs or your answer, and tell the user you could not check how it looks.",
   "Each image uses part of the user's daily allowance, so do not regenerate unless the user asks.",
+  SVG_QUALITY_GUIDELINE,
 ];
 
 const ERROR_TEXT: Record<string, string> = {
@@ -88,12 +94,13 @@ const MAX_CELLS_H = 40;
  */
 export function renderImageResult(
   res: { content: Array<{ type: string; text?: string }>; details?: unknown },
-  ctx: { cwd: string; showImages: boolean; state: any },
+  ctx: { cwd: string; showImages: boolean; state: any; hasUI?: boolean },
   theme: { fg: (c: any, s: string) => string },
+  openOpts?: { onOpen?: (absPath: string) => boolean; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform },
 ) {
-  const d = res.details as { ok?: boolean; path?: string } | undefined;
-  const text = d?.ok && d.path ? `Saved image to ${d.path}` : (res.content.find((c) => c.type === "text")?.text ?? "");
-  const textBlock = new Text(theme.fg("toolOutput", text), 0, 0);
+  const d = res.details as { ok?: boolean; path?: string; absPath?: string } | undefined;
+  const displayPath = d?.absPath || d?.path;
+  const text = d?.ok && displayPath ? `Saved image to ${displayPath}` : (res.content.find((c) => c.type === "text")?.text ?? "");
   let card: Component | undefined;
   if (d?.ok && d.path && SAFE_PATH.test(d.path) && ctx.showImages && getCapabilities().images) {
     try {
@@ -117,11 +124,24 @@ export function renderImageResult(
       card = st.card;
     } catch { /* file gone or unreadable: text line only */ }
   }
+  const header: Component = !card && d?.ok && d.absPath
+    ? createClickableFileResult({
+        text,
+        absPath: d.absPath,
+        hint: "Click to open",
+        theme,
+        onOpen: openOpts?.onOpen,
+        env: openOpts?.env,
+        platform: openOpts?.platform,
+        hasUI: ctx.hasUI,
+      })
+    : new Text(theme.fg("toolOutput", text), 0, 0);
   return {
     card,
-    render: (w: number) => (card ? [...textBlock.render(w), "", ...card.render(w)] : textBlock.render(w)),
-    handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined => card?.handleMouse?.(event),
-    invalidate: () => { textBlock.invalidate(); card?.invalidate(); },
+    render: (w: number) => (card ? [...header.render(w), "", ...card.render(w)] : header.render(w)),
+    handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined =>
+      card?.handleMouse?.(event) ?? header.handleMouse?.(event),
+    invalidate: () => { header.invalidate(); card?.invalidate(); },
   };
 }
 
@@ -143,9 +163,11 @@ export function createImageToolExtension(opts: CreateImageToolOptions): InlineEx
           prompt: Type.String({ minLength: 1, maxLength: 1000, description: "What to draw: subject, style, any exact text to render, and composition" }),
           aspect_ratio: Type.Optional(Type.Union([Type.Literal("1:1"), Type.Literal("16:9"), Type.Literal("9:16"), Type.Literal("4:3"), Type.Literal("3:2")], { description: "Default 1:1" })),
           name: Type.Optional(Type.String({ maxLength: 60, description: "Short file name hint, e.g. hero-banner; used only for the saved file's name" })),
+          open: Type.Optional(Type.Boolean({ description: "Open the saved image in the default viewer when supported (skipped in headless or SSH sessions)." })),
         }),
-        renderResult: (res, _opts, theme, ctx) => renderImageResult(res, ctx, theme),
-        async execute(_id, params, signal) {
+        renderResult: (res, _opts, theme, ctx) =>
+          renderImageResult(res, ctx, theme, { onOpen: opts.openFile, env: opts.env, platform: opts.platform }),
+        async execute(_id, params, signal, _onUpdate, ctx) {
           const r = await post(opts, { prompt: params.prompt, ...(params.aspect_ratio ? { aspect_ratio: params.aspect_ratio } : {}) }, signal);
           if (!r.ok) return fail(r.text);
           const d = r.data as { image_b64: string; media_type: string; cost_usd: string; model: string };
@@ -154,18 +176,28 @@ export function createImageToolExtension(opts: CreateImageToolOptions): InlineEx
           const buf = Buffer.from(d.image_b64 ?? "", "base64");
           if (buf.length === 0) return fail("The server returned an empty image. Nothing was saved.");
           if (buf.length > MAX_BYTES) return fail("The generated image was too large to save (over 8 MB). Nothing was saved.");
+          const cwd = resolve((ctx as { cwd?: string } | undefined)?.cwd ?? opts.cwd ?? process.cwd());
           const rel = `images/${slug(params.name ?? params.prompt)}-${randomBytes(3).toString("hex")}.${ext}`;
+          const absPath = join(cwd, rel);
           try {
-            await mkdir(join(opts.cwd ?? process.cwd(), "images"), { recursive: true });
-            const fh = await open(join(opts.cwd ?? process.cwd(), rel), "wx");
+            await mkdir(join(cwd, "images"), { recursive: true });
+            const fh = await open(absPath, "wx");
             try { await fh.writeFile(buf); } finally { await fh.close(); }
           } catch (e) {
             const why = ({ EACCES: "permission denied", EPERM: "permission denied", ENOSPC: "the disk is full", ENOENT: "the folder does not exist" } as Record<string, string>)[(e as NodeJS.ErrnoException).code ?? ""] ?? "it could not be written";
             return fail(`Couldn't save the image to images: ${why}.`);
           }
+          const { opened, note } = maybeOpenGeneratedFile(absPath, params.open, {
+            env: opts.env,
+            platform: opts.platform,
+            hasUI: (ctx as { hasUI?: boolean } | undefined)?.hasUI,
+            openFile: opts.openFile,
+            offerTarget: "they can click the card",
+          });
+          const openNote = note ? ` ${note}` : "";
           return done(
-            `Saved image to ${rel} (${ext}, ${buf.length} bytes). You cannot see the image; reference this path in your answer or code, and tell the user you could not check how it looks.`,
-            { ok: true, path: rel, cost_usd: d.cost_usd, model: d.model },
+            `Saved image to ${absPath} (${ext}, ${buf.length} bytes). You cannot see the image; reference this path in your answer or code, and tell the user you could not check how it looks.${openNote}`,
+            { ok: true, path: rel, absPath, ...(opened !== undefined ? { opened } : {}), cost_usd: d.cost_usd, model: d.model },
           );
         },
       });

@@ -7,10 +7,11 @@
 
 import { randomBytes } from "node:crypto";
 import { mkdir, open } from "node:fs/promises";
-import { basename, extname, join } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { friendlyStatus, friendlyThrown } from "./friendly-error";
+import { createClickableFileResult, maybeOpenGeneratedFile } from "./local-open";
 import { callMediaJob } from "./media-job";
 import { load as loadLocalImage, type VisionFs } from "./vision-tool";
 
@@ -23,13 +24,20 @@ export interface CreateSvgToolOptions {
   /** Project directory images are read from and svgs/ is created in. Defaults to process.cwd(). */
   cwd?: string;
   fs?: VisionFs;
+  openFile?: (absPath: string) => boolean;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
 }
+
+export const SVG_QUALITY_GUIDELINE =
+  "When generating SVGs directly: plan the composition and layered shapes first, use sensible proportions and a cohesive palette, and verify the viewBox, margins, and text bounds so labels never clip or overlap.";
 
 export const SVG_GUIDELINES = [
   "Use image_to_svg to vectorize an existing PNG, JPEG, or WebP image inside the project folder into a clean, editable SVG.",
   "Pick style='precise' (default) for logos, icons, UI mockups, charts, and diagrams; pick style='creative' for photos or artistic illustrations.",
-  "The tool saves the SVG to svgs/<name>-<hex>.svg and returns the path; read or reference that file directly instead of regenerating.",
+  "The tool saves the SVG to svgs/<name>-<hex>.svg and returns the full path; read or reference that file directly instead of regenerating.",
   "The first call after a quiet period can take 2-4 minutes while the GPU worker starts; the tool waits for it, so do not retry a call that is still running.",
+  SVG_QUALITY_GUIDELINE,
 ];
 
 const ERROR_TEXT: Record<string, string> = {
@@ -83,9 +91,29 @@ export function createSvgToolExtension(opts: CreateSvgToolOptions): InlineExtens
               description: "Max SVG tokens to generate (default 8192; raise for very detailed artwork).",
             }),
           ),
+          open: Type.Optional(
+            Type.Boolean({
+              description: "Open the saved SVG in the default viewer/browser when supported (skipped in headless or SSH sessions).",
+            }),
+          ),
         }),
-        async execute(_id, params, signal) {
-          const cwd = opts.cwd ?? process.cwd();
+        renderResult: (res, _o, theme, ctx) => {
+          const d = res.details as { ok?: boolean; path?: string; absPath?: string } | undefined;
+          const filePath = d?.absPath || d?.path;
+          const text = d?.ok && filePath ? `Saved SVG to ${filePath}` : (res.content.find((c) => c.type === "text")?.text ?? "");
+          return createClickableFileResult({
+            text,
+            absPath: d?.ok ? d.absPath : undefined,
+            hint: "Click to open",
+            theme,
+            onOpen: opts.openFile,
+            env: opts.env,
+            platform: opts.platform,
+            hasUI: (ctx as { hasUI?: boolean } | undefined)?.hasUI,
+          });
+        },
+        async execute(_id, params, signal, _onUpdate, ctx) {
+          const cwd = resolve((ctx as { cwd?: string } | undefined)?.cwd ?? opts.cwd ?? process.cwd());
           const loaded = loadLocalImage(cwd, params.path, opts.fs);
           if (!loaded.ok) return fail(loaded.text);
 
@@ -133,17 +161,28 @@ export function createSvgToolExtension(opts: CreateSvgToolOptions): InlineExtens
           await mkdir(dir, { recursive: true });
           const filename = `${slug(params.path)}-${randomBytes(3).toString("hex")}.svg`;
           const relPath = `svgs/${filename}`;
-          const fh = await open(join(dir, filename), "wx", 0o644);
+          const absPath = join(dir, filename);
+          const fh = await open(absPath, "wx", 0o644);
           try {
             await fh.writeFile(data.svg, "utf8");
           } finally {
             await fh.close();
           }
 
+          const { opened, note } = maybeOpenGeneratedFile(absPath, params.open, {
+            env: opts.env,
+            platform: opts.platform,
+            hasUI: (ctx as { hasUI?: boolean } | undefined)?.hasUI,
+            openFile: opts.openFile,
+          });
+          const openNote = note ? ` ${note}` : "";
+
           const dims = data.viewBox ? ` (viewBox="${data.viewBox}")` : "";
-          return done(`Saved SVG to ${relPath}${dims} (${data.svg.length} bytes).`, {
+          return done(`Saved SVG to ${absPath}${dims} (${data.svg.length} bytes).${openNote}`, {
             ok: true,
             path: relPath,
+            absPath,
+            ...(opened !== undefined ? { opened } : {}),
             viewBox: data.viewBox ?? null,
             bytes: data.svg.length,
             elapsed_ms: data.elapsed_ms,

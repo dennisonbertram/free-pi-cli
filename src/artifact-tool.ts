@@ -6,15 +6,19 @@
 import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { redactSecrets } from "./import-sessions";
+import { createClickableFileResult, maybeOpenGeneratedFile } from "./local-open";
+import { SVG_QUALITY_GUIDELINE } from "./svg-tool";
 
 export const ARTIFACT_TOOL_NAME = "create_artifact";
 
 export interface CreateArtifactToolOptions {
   /** The project folder artifacts/ lives in. Defaults to the process working directory. */
   cwd?: () => string;
+  openFile?: (absPath: string) => boolean;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
 }
 
 const MAX_FILES = 20;
@@ -33,6 +37,7 @@ export const ARTIFACT_GUIDELINES = [
   "Keep artifacts/ tidy: pick a short topic subfolder (reports, dashboards, design, research, ...), reuse one that already fits, give the file a descriptive name, and update an existing artifact instead of making a near-duplicate.",
   "Make each page self-contained (inline CSS and JS). Never put secrets or credentials in it.",
   "After saving, give the user the page path and the artifacts/index.html path.",
+  SVG_QUALITY_GUIDELINE,
 ];
 
 const clean = (t: string) => t.replace(/[\x00-\x1f\x7f-\x9f]/g, "");
@@ -208,11 +213,21 @@ export function createArtifactToolExtension(opts: CreateArtifactToolOptions = {}
             }),
             { maxItems: MAX_FILES - 1, description: "Extra text files the page references by relative path" },
           )),
+          open: Type.Optional(Type.Boolean({ description: "Open the saved HTML page in the default browser when supported (skipped in headless or SSH sessions)." })),
         }),
-        renderResult: (res, _o, theme) => {
+        renderResult: (res, _o, theme, ctx) => {
           const d = res.details as { ok?: boolean; path?: string } | undefined;
-          const text = clean(d?.ok && d.path ? `Saved ${d.path}` : (res.content.find((c) => c.type === "text")?.text ?? ""));
-          return new Text(theme.fg("toolOutput", text), 0, 0);
+          const text = d?.ok && d.path ? `Saved ${d.path}` : (res.content.find((c) => c.type === "text")?.text ?? "");
+          return createClickableFileResult({
+            text,
+            absPath: d?.ok ? d.path : undefined,
+            hint: "Click to open in browser",
+            theme,
+            onOpen: opts.openFile,
+            env: opts.env,
+            platform: opts.platform,
+            hasUI: (ctx as { hasUI?: boolean } | undefined)?.hasUI,
+          });
         },
         async execute(_id, params, _signal, _onUpdate, ctx) {
           const title = params.title.trim();
@@ -271,14 +286,22 @@ export function createArtifactToolExtension(opts: CreateArtifactToolOptions = {}
             return fail("Could not write the artifact files. The folder may be partially written.");
           }
           const pagePath = join(root, sized[0]!.rel);
+          const { opened, note } = maybeOpenGeneratedFile(pagePath, params.open, {
+            env: opts.env,
+            platform: opts.platform,
+            hasUI: (ctx as { hasUI?: boolean } | undefined)?.hasUI,
+            openFile: opts.openFile,
+            openedText: "Opened in your browser.",
+          });
+          const openNote = note ? `\n${note}` : "";
           try {
             writeAtomic(indexPath, buildIndex(root));
           } catch {
-            return done(`Saved "${title}".\nPage: ${pagePath}\n(The artifacts index could not be rebuilt.)\nGive the user both paths.`, { ok: true, path: pagePath, indexPath, indexOk: false });
+            return done(`Saved "${title}".\nPage: ${pagePath}\n(The artifacts index could not be rebuilt.)\nGive the user both paths.${openNote}`, { ok: true, path: pagePath, indexPath, indexOk: false, ...(opened !== undefined ? { opened } : {}) });
           }
           return done(
-            `Saved "${title}".\nPage: ${pagePath}\nIndex: ${indexPath}\nGive the user both paths — they can open the index in a browser to browse every artifact.`,
-            { ok: true, path: pagePath, indexPath },
+            `Saved "${title}".\nPage: ${pagePath}\nIndex: ${indexPath}\nGive the user both paths — they can open the index in a browser to browse every artifact.${openNote}`,
+            { ok: true, path: pagePath, indexPath, ...(opened !== undefined ? { opened } : {}) },
           );
         },
       });

@@ -264,12 +264,43 @@ describe("create_artifact (local)", () => {
   test("renderResult shows a clean Saved line on ok and strips control characters on error", () => {
     let tool: any;
     const pi = new Proxy({}, { get: (_t, p: string) => (p === "registerTool" ? (x: unknown) => { tool = x; } : () => undefined) }) as unknown as ExtensionAPI;
-    (createArtifactToolExtension({ cwd: () => dir }) as { factory: (p: ExtensionAPI) => void }).factory(pi);
+    (createArtifactToolExtension({ cwd: () => dir, env: { CI: "1" } }) as { factory: (p: ExtensionAPI) => void }).factory(pi);
     const theme = { fg: (_c: string, s: string) => s };
     const show = (res: unknown) => tool.renderResult(res, {}, theme, {}).render(200).join("\n");
     expect(show({ content: [{ type: "text", text: "x" }], details: { ok: true, path: "/tmp/a/b.html" } })).toContain("Saved /tmp/a/b.html");
     const err = show({ content: [{ type: "text", text: "bad \x1b]8;;http://e\x07 thing" }], details: { ok: false } });
     expect(err).toContain("bad");
     expect(err).not.toMatch(/[\x00-\x08\x0b-\x1f]/);
+  });
+
+  test("open=true opens in local sessions, skips in headless/SSH, and renderResult handles click", async () => {
+    const opened: string[] = [];
+    const localTool = setup({
+      env: { DISPLAY: ":0" },
+      platform: "darwin",
+      openFile: (p: string) => { opened.push(p); return true; },
+    });
+    const rLocal = await localTool.execute("id", { title: "Dash", html: "<h1>Hi</h1>", folder: "dashboards", open: true }, undefined, undefined, { hasUI: true });
+    expect(rLocal.details.ok).toBe(true);
+    expect(rLocal.details.opened).toBe(true);
+    expect(opened).toEqual([rLocal.details.path]);
+    expect(rLocal.content[0]!.text).toContain("Opened in your browser.");
+
+    const sshOpened: string[] = [];
+    const sshTool = setup({
+      env: { SSH_TTY: "/dev/pts/0" },
+      platform: "darwin",
+      openFile: (p: string) => { sshOpened.push(p); return true; },
+    });
+    const rSsh = await sshTool.execute("id", { title: "Dash", html: "<h1>Hi</h1>", folder: "dashboards", open: true }, undefined, undefined, { hasUI: true });
+    expect(rSsh.details.opened).toBe(false);
+    expect(sshOpened).toEqual([]);
+    expect(rSsh.content[0]!.text).toContain("Skipped opening");
+
+    const theme = { fg: (_c: string, s: string) => s };
+    const comp = (localTool as any).renderResult({ content: [{ type: "text", text: "x" }], details: { ok: true, path: rLocal.details.path } }, {}, theme, { hasUI: true });
+    expect(comp.render(200).join("\n")).toContain("Click to open in browser");
+    comp.handleMouse?.({ type: "click", button: "left", shift: false, ctrl: false, alt: false, x: 1, y: 0 });
+    expect(opened).toEqual([rLocal.details.path, rLocal.details.path]);
   });
 });

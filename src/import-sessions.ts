@@ -83,7 +83,12 @@ export function acceptedFolders(cwd: string, platform: NodeJS.Platform = process
     set.add(normalizeFolder(realpathSync(cwd), platform));
   } catch {}
   const root = findGitRoot(cwd);
-  if (root) set.add(normalizeFolder(root, platform));
+  if (root) {
+    set.add(normalizeFolder(root, platform));
+    try {
+      set.add(normalizeFolder(realpathSync(root), platform));
+    } catch {}
+  }
   return set;
 }
 
@@ -220,24 +225,31 @@ async function codexRefs(home: string, folders: Set<string> | undefined, want: n
 
 const newestFirst = (a: SessionRef, b: SessionRef) => b.modified.getTime() - a.modified.getTime();
 
-async function collect(home: string, source: ImportSource | undefined, folders: Set<string> | undefined, limit: number, platform: NodeJS.Platform = process.platform): Promise<SessionRef[]> {
+async function collect(
+  home: string,
+  source: ImportSource | undefined,
+  folders: Set<string> | undefined,
+  limit: number,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<SessionRef[]> {
   const parts = await Promise.all([
     source === undefined || source === "claude" ? claudeRefs(home, folders, platform) : [],
     source === undefined || source === "codex" ? codexRefs(home, folders, limit, platform) : [],
-    source === undefined || source === "opencode" ? opencodeRefs(home, folders, limit) : [],
+    source === undefined || source === "opencode" ? opencodeRefs(home, folders, limit, new Date(), env, platform) : [],
   ]);
   return parts.flat().sort(newestFirst).slice(0, limit);
 }
 
 /** Sessions that ran in this folder (or its git root), newest first. */
-export function listFolderSessions(o: { cwd: string; home: string; source?: ImportSource; limit?: number; platform?: NodeJS.Platform }): Promise<SessionRef[]> {
+export function listFolderSessions(o: { cwd: string; home: string; source?: ImportSource; limit?: number; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv }): Promise<SessionRef[]> {
   const platform = o.platform ?? process.platform;
-  return collect(o.home, o.source, acceptedFolders(o.cwd, platform), o.limit ?? 10, platform);
+  return collect(o.home, o.source, acceptedFolders(o.cwd, platform), o.limit ?? 10, platform, o.env);
 }
 
 /** The newest sessions from any folder. */
-export function listRecentAnywhere(o: { home: string; source?: ImportSource; limit?: number }): Promise<SessionRef[]> {
-  return collect(o.home, o.source, undefined, o.limit ?? 5);
+export function listRecentAnywhere(o: { home: string; source?: ImportSource; limit?: number; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv }): Promise<SessionRef[]> {
+  return collect(o.home, o.source, undefined, o.limit ?? 5, o.platform ?? process.platform, o.env);
 }
 
 // ---- extraction -----------------------------------------------------------------------------

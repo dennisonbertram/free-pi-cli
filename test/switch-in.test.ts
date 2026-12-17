@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -312,6 +313,85 @@ describe("OpenCode reader", () => {
     });
     expect(sqliteParsed.messageCount).toBe(0);
     expect(sqliteParsed.events).toEqual([]);
+  });
+
+  test("discovers sessions under macOS Application Support, Windows LOCALAPPDATA/APPDATA, and custom OPENCODE_* env vars", async () => {
+    const h = home();
+    writeOpencodeJsonSession(h, cwd, "mac_ses", [{ role: "user", text: "from mac" }], daysAgo(1), join(h, "Library", "Application Support", "opencode"));
+    expect((await listFolderSessions({ cwd, home: h, source: "opencode", platform: "darwin", env: {} })).map((r) => r.id)).toEqual(["mac_ses"]);
+
+    const winLocal = join(h, "win-local");
+    const winRoaming = join(h, "win-roaming");
+    writeOpencodeSqliteSession(h, "C:/Users/Dev/app", "win_local", [{ role: "user", text: "from localappdata" }], daysAgo(1), join(winLocal, "opencode"));
+    writeOpencodeJsonSession(h, "C:/Users/Dev/app", "win_roam", [{ role: "user", text: "from appdata" }], daysAgo(2), join(winRoaming, "opencode"));
+    const winRefs = await listFolderSessions({
+      cwd: "c:\\users\\dev\\app\\",
+      home: h,
+      source: "opencode",
+      platform: "win32",
+      env: { LOCALAPPDATA: winLocal, APPDATA: winRoaming },
+    });
+    expect(winRefs.map((r) => r.id)).toEqual(["win_local", "win_roam"]);
+
+    const hCustom = home();
+    const customDir = join(hCustom, "custom-opencode");
+    const customDb = join(hCustom, "alt-db", "custom.db");
+    writeOpencodeJsonSession(hCustom, cwd, "custom_dir_ses", [{ role: "user", text: "from custom dir" }], daysAgo(1), customDir);
+    const altBase = join(hCustom, "alt-db");
+    writeOpencodeSqliteSession(hCustom, cwd, "custom_db_ses", [{ role: "user", text: "from custom db" }], daysAgo(0), altBase);
+    require("node:fs").renameSync(join(altBase, "opencode.db"), customDb);
+    const envRefs = await listFolderSessions({
+      cwd,
+      home: hCustom,
+      source: "opencode",
+      env: { OPENCODE_DATA_DIR: customDir, OPENCODE_DB: customDb },
+    });
+    expect(envRefs.map((r) => r.id)).toEqual(["custom_db_ses", "custom_dir_ses"]);
+  });
+
+  test("handles schema variations, corrupt DB alongside valid JSON, BOM JSON, and missing part table", async () => {
+    const h = home();
+    const root = join(h, ".local", "share", "opencode");
+    // 1. Corrupt opencode.db + valid BOM-prefixed top-level JSON session in same root
+    mkdirSync(join(root, "storage", "session"), { recursive: true });
+    mkdirSync(join(root, "storage", "message", "ses_bom"), { recursive: true });
+    writeFileSync(join(root, "opencode.db"), "corrupt sqlite header");
+    writeFileSync(
+      join(root, "storage", "session", "ses_bom.json"),
+      `\uFEFF${JSON.stringify({ id: "ses_bom", directory: cwd, time: { updated: daysAgo(1).getTime() } })}`,
+    );
+    writeFileSync(
+      join(root, "storage", "message", "ses_bom", "m1.json"),
+      `\uFEFF${JSON.stringify({ id: "m1", role: "user", content: "hello after corrupt db" })}`,
+    );
+    const refs1 = await listFolderSessions({ cwd, home: h, source: "opencode", env: {} });
+    expect(refs1.map((r) => r.id)).toEqual(["ses_bom"]);
+    const p1 = await parseSession(refs1[0]!);
+    expect(p1.messageCount).toBe(1);
+    expect(p1.firstUserMessage).toBe("hello after corrupt db");
+
+    // 2. Older SQLite schema (no parent_id, no time_updated, cwd via project.worktree, no part table)
+    const h2 = home();
+    const root2 = join(h2, ".local", "share", "opencode");
+    mkdirSync(root2, { recursive: true });
+    const db = new Database(join(root2, "opencode.db"));
+    db.exec(`
+      CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT);
+      CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, time_created INTEGER);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.query("INSERT INTO project (id, worktree) VALUES ('p1', ?)").run(cwd);
+    db.query("INSERT INTO session (id, project_id, time_created) VALUES ('ses_legacy_sql', 'p1', ?)").run(daysAgo(1).getTime());
+    db.query("INSERT INTO message (id, session_id, time_created, data) VALUES ('m1', 'ses_legacy_sql', ?, ?)").run(
+      daysAgo(1).getTime(),
+      JSON.stringify({ role: "user", content: "legacy sql prompt" }),
+    );
+    db.close();
+    const refs2 = await listFolderSessions({ cwd, home: h2, source: "opencode", env: {} });
+    expect(refs2.map((r) => r.id)).toEqual(["ses_legacy_sql"]);
+    const p2 = await parseSession(refs2[0]!);
+    expect(p2.messageCount).toBe(1);
+    expect(p2.firstUserMessage).toBe("legacy sql prompt");
   });
 });
 

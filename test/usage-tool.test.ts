@@ -146,6 +146,7 @@ describe("createUsageToolExtension", () => {
 
   test("free usage is shown as credits left + refill — never a dollar figure", () => {
     expect(formatStats({ ...STATS, credit_credits: 50000 }).split("\n")).toEqual([
+      "account: @octocat",
       "tier: young",
       "12,400 / 15,000 credits left today · refills 8:00 PM ET",
       "credit: 50,000 credits remaining",
@@ -154,6 +155,8 @@ describe("createUsageToolExtension", () => {
       "buy more credits: /buy-credits",
       "see details at freepi.ai/dashboard",
     ]);
+    expect(formatStats({ ...STATS, email: "octocat@example.com" }).split("\n")[0]).toBe("account: @octocat (octocat@example.com)");
+    expect(formatStats({ ...STATS, guest: true, handle: "guest" })).not.toContain("account:");
     expect(formatStats({ ...STATS, lane: "fallback" })).toContain("You're out of free credits for today. You can keep working on our spare capacity while it lasts, or use /buy-credits to keep going at full speed.");
     const { credit_credits: _omit, allowance_credits: _a, remaining_credits_today: _r, refill_at: _f, lane: _l, bonus_credits: _b, ...oldServer } = STATS;
     const without = formatStats(oldServer as MeStatsResponse);

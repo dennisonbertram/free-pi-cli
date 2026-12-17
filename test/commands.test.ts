@@ -430,6 +430,7 @@ describe("/usage (showUsage)", () => {
     expect(notes).toHaveLength(1);
     expect(notes[0]!.type).toBe("info");
     expect(notes[0]!.msg.split("\n")).toEqual([
+      "account: @octocat",
       "tier: young",
       "12,400 / 15,000 credits left today · refills 8:00 PM ET",
       "credit: 50,000 credits remaining",

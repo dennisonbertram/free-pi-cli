@@ -240,6 +240,6 @@ describe("input hint while working, and user prompt spacing", () => {
     class Fake { render(_w: number) { return ["", " hi", ""]; } }
     installCompactUserMessages(Fake);
     installCompactUserMessages(Fake); // once only
-    expect(new Fake().render(10)).toEqual([" hi"]);
+    expect(new Fake().render(10).map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""))).toEqual(["› hi"]);
   });
 });

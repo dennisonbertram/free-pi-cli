@@ -22,7 +22,7 @@ describe("thinking fold", () => {
     recordTurnTool(t, "edit");
     recordTurnTool(t, "bash");
     t.failed = 1;
-    expect(summaryText(t, 65_000)).toBe("Thought ×2 · Read 1 file, edited 2 files, ran 1 command · 1 failed · 1m 5s · ctrl+t to expand");
+    expect(summaryText(t, 65_000)).toBe("Thought ×2 · Read 1 file, edited 2 files, ran 1 command · 1 failed · 1m 5s · ctrl+t to expand · /undo to revert");
     expect(summaryText(t, 65_000, { colorFailures: true })).toContain("\x1b[31m1 failed\x1b[39m");
 
     const t2 = newTurn(0);

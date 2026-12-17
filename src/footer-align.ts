@@ -5,6 +5,7 @@
 // we wrap that instance's render() and rebuild the lines after pi draws them. Wrapping keeps pi's own
 // re-render and subscription behavior untouched. The empty-input placeholder uses the same wrapping on the editor.
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { formatUserPromptLines } from "./cli-chrome";
 
 const MIN_GAP = 2;
 const MIN_CWD = 8; // below this the cwd is unreadable; put the status on its own line instead
@@ -156,7 +157,7 @@ export function installCompactUserMessages(cls: { prototype: object }): void {
   const render = proto.render;
   if ((render as { __freepiTrim?: boolean }).__freepiTrim) return;
   const wrapped = function (this: unknown, w: number): string[] {
-    return trimBlankEdges(render.call(this, w));
+    return formatUserPromptLines(trimBlankEdges(render.call(this, w)));
   };
   (wrapped as { __freepiTrim?: boolean }).__freepiTrim = true;
   proto.render = wrapped;

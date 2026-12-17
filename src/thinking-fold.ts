@@ -92,6 +92,7 @@ export function summaryText(t: Turn, now = Date.now(), opts: { colorFailures?: b
     failTag,
     elapsed((t.end ?? now) - t.start),
     "ctrl+t to expand",
+    t.edits > 0 || t.writes > 0 ? "/undo to revert" : "",
   ]
     .filter(Boolean)
     .join(" · ");

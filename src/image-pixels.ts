@@ -224,3 +224,112 @@ export function renderHalfBlock(
   }
   return lines;
 }
+
+/**
+ * Returns a copy of `img` with smooth anti-aliased rounded corners (alpha masked).
+ * Only touches pixels in the 4 corner squares (`radiusPx × radiusPx`), so it runs in <1ms.
+ */
+export function applyRoundedCorners(img: RgbaImage, radiusPx: number): RgbaImage {
+  const r = Math.max(0, Math.min(Math.floor(radiusPx), Math.floor(Math.min(img.width, img.height) / 2)));
+  const out = new Uint8Array(img.rgba);
+  if (r <= 0) return { width: img.width, height: img.height, rgba: out };
+
+  const w = img.width;
+  const h = img.height;
+  const r2 = r * r;
+  // 4x4 subpixel supersampling in each corner square for crisp anti-aliased edges
+  const samples = [0.125, 0.375, 0.625, 0.875] as const;
+
+  const maskCorner = (px: number, py: number, cx: number, cy: number) => {
+    let inside = 0;
+    for (const sy of samples) {
+      const dy = py + sy - cy;
+      for (const sx of samples) {
+        const dx = px + sx - cx;
+        if (dx * dx + dy * dy <= r2) inside++;
+      }
+    }
+    const cov = inside / 16;
+    const idx = (py * w + px) * 4 + 3;
+    out[idx] = Math.round(out[idx]! * cov);
+  };
+
+  for (let y = 0; y < r; y++) {
+    for (let x = 0; x < r; x++) {
+      maskCorner(x, y, r, r); // top-left
+      maskCorner(w - 1 - x, y, w - r, r); // top-right
+      maskCorner(x, h - 1 - y, r, h - r); // bottom-left
+      maskCorner(w - 1 - x, h - 1 - y, w - r, h - r); // bottom-right
+    }
+  }
+  return { width: w, height: h, rgba: out };
+}
+
+/**
+ * Draws a subtle 1px anti-aliased rounded rectangle border onto a copy of `img`
+ * and alpha-masks outside the rounded corners. Used for dark capsules & 3D viewports.
+ */
+export function drawRoundedBorder(
+  img: RgbaImage,
+  radiusPx: number,
+  borderRgba: readonly [number, number, number, number] = [48, 48, 66, 255],
+): RgbaImage {
+  const w = img.width;
+  const h = img.height;
+  const r = Math.max(1, Math.min(Math.floor(radiusPx), Math.floor(Math.min(w, h) / 2)));
+  const out = new Uint8Array(img.rgba);
+  const [br, bg, bb, ba] = borderRgba;
+  const bAlpha = ba / 255;
+
+  const blend = (px: number, py: number, cov: number) => {
+    const idx = (py * w + px) * 4;
+    const a = cov * bAlpha;
+    out[idx] = Math.round(br * a + out[idx]! * (1 - a));
+    out[idx + 1] = Math.round(bg * a + out[idx + 1]! * (1 - a));
+    out[idx + 2] = Math.round(bb * a + out[idx + 2]! * (1 - a));
+    out[idx + 3] = Math.min(255, Math.round(out[idx + 3]! + (255 - out[idx + 3]!) * a));
+  };
+
+  // Straight edges
+  for (let x = r; x < w - r; x++) {
+    blend(x, 0, 1);
+    blend(x, h - 1, 1);
+  }
+  for (let y = r; y < h - r; y++) {
+    blend(0, y, 1);
+    blend(w - 1, y, 1);
+  }
+
+  // Anti-aliased corner arcs (ring between r-1 and r)
+  const rOuter2 = r * r;
+  const rInner2 = (r - 1.15) * (r - 1.15);
+  const samples = [0.125, 0.375, 0.625, 0.875] as const;
+  const arcCorner = (px: number, py: number, cx: number, cy: number) => {
+    let inside = 0;
+    let onRing = 0;
+    for (const sy of samples) {
+      const dy = py + sy - cy;
+      for (const sx of samples) {
+        const dx = px + sx - cx;
+        const d2 = dx * dx + dy * dy;
+        if (d2 <= rOuter2) {
+          inside++;
+          if (d2 >= rInner2) onRing++;
+        }
+      }
+    }
+    if (onRing > 0) blend(px, py, onRing / 16);
+    const idx = (py * w + px) * 4 + 3;
+    out[idx] = Math.round(out[idx]! * (inside / 16));
+  };
+
+  for (let y = 0; y < r; y++) {
+    for (let x = 0; x < r; x++) {
+      arcCorner(x, y, r, r);
+      arcCorner(w - 1 - x, y, w - r, r);
+      arcCorner(x, h - 1 - y, r, h - r);
+      arcCorner(w - 1 - x, h - 1 - y, w - r, h - r);
+    }
+  }
+  return { width: w, height: h, rgba: out };
+}

@@ -175,23 +175,18 @@ async function request(
 }
 
 /**
- * The startup probe pair: GET /tools/video/enabled for the signed-in user, then
- * GET /tools/video/models for the catalog the schema is built from. Any failure,
- * non-200 or non-true answer, or an empty/malformed catalog means the tool stays
+ * Single startup probe: GET /tools/video/models for the signed-in user. The server
+ * enforces the same account-eligibility, guest, sanctions, and FAL_KEY gates on
+ * /models as on /enabled, so calling /models directly saves a sequential RTT at
+ * launch. Any failure, non-200, or empty/malformed catalog keeps the tool
  * unregistered — it cannot price or validate a render without the catalog.
  */
 export async function fetchVideoCatalog(opts: Pick<CreateVideoToolOptions, "baseUrl" | "getToken" | "fetchImpl">): Promise<ToolVideoModel[]> {
   try {
-    const en = await (opts.fetchImpl ?? fetch)(`${opts.baseUrl}/tools/video/enabled`, {
-      headers: { Authorization: `Bearer ${await opts.getToken()}` },
-      signal: AbortSignal.timeout(ENABLED_TIMEOUT_MS),
-    });
-    if (!en.ok) return [];
-    const e = (await en.json().catch(() => ({}))) as { enabled?: boolean };
-    if (e.enabled !== true) return [];
     const res = await (opts.fetchImpl ?? fetch)(`${opts.baseUrl}/tools/video/models`, {
       headers: { Authorization: `Bearer ${await opts.getToken()}` },
       signal: AbortSignal.timeout(ENABLED_TIMEOUT_MS),
+      redirect: "error",
     });
     if (!res.ok) return [];
     const json = (await res.json().catch(() => ({}))) as { models?: { accepts?: { text?: boolean } }[] };

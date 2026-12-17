@@ -1200,22 +1200,14 @@ describe("fetchVideoCatalog", () => {
   const opts = (fetchImpl: typeof fetch) => ({ baseUrl: "https://api.test", getToken: () => "jwt", fetchImpl });
   const modelsRes = () => json(200, { models: MODELS });
 
-  test("enabled true + a valid catalog returns the models; enabled false short-circuits to empty", async () => {
+  test("fetches /tools/video/models in a single request and returns the validated catalog", async () => {
     const calls: string[] = [];
     const on = (async (url: string) => {
       calls.push(url);
-      return url.endsWith("/enabled") ? json(200, { enabled: true }) : modelsRes();
+      return modelsRes();
     }) as unknown as typeof fetch;
     expect(await fetchVideoCatalog(opts(on))).toEqual(MODELS);
-    expect(calls).toEqual(["https://api.test/tools/video/enabled", "https://api.test/tools/video/models"]);
-    const offCalls: string[] = [];
-    const off = (async (url: string) => {
-      offCalls.push(url);
-      return url.endsWith("/enabled") ? json(200, { enabled: false }) : modelsRes();
-    }) as unknown as typeof fetch;
-    expect(await fetchVideoCatalog(opts(off))).toEqual([]);
-    // enabled:false never asks for the catalog.
-    expect(offCalls).toEqual(["https://api.test/tools/video/enabled"]);
+    expect(calls).toEqual(["https://api.test/tools/video/models"]);
   });
 
   test("a catalog from an older server without accepts.text still registers the tool", async () => {
@@ -1223,18 +1215,20 @@ describe("fetchVideoCatalog", () => {
     // only an explicit false shows the "needs inputs" warning.
     const oldCatalog = JSON.parse(JSON.stringify({ models: MODELS })) as { models: Array<{ accepts: { text?: boolean } }> };
     for (const m of oldCatalog.models) delete m.accepts.text;
-    const f = (async (url: string) => (url.endsWith("/enabled") ? json(200, { enabled: true }) : json(200, oldCatalog))) as unknown as typeof fetch;
+    const f = (async () => json(200, oldCatalog)) as unknown as typeof fetch;
     const models = await fetchVideoCatalog(opts(f));
     expect(models).toHaveLength(MODELS.length);
     expect(models.every((m) => m.accepts.text === true)).toBe(true);
   });
 
-  test("any failure — enabled non-200, /models non-200, malformed catalog, throw — means the tool stays unregistered", async () => {
+  test("any failure — 401/403/503/500, malformed catalog, empty body, throw — means the tool stays unregistered", async () => {
     const cases: Array<typeof fetch> = [
+      (async () => json(401, { error: "guest_login_required" })) as unknown as typeof fetch,
       (async () => json(403, { error: "video_disabled" })) as unknown as typeof fetch,
-      (async (url: string) => (url.endsWith("/enabled") ? json(200, { enabled: true }) : json(500, {}))) as unknown as typeof fetch,
-      (async (url: string) => (url.endsWith("/enabled") ? json(200, { enabled: true }) : json(200, { models: [{ bogus: 1 }] }))) as unknown as typeof fetch,
-      (async (url: string) => (url.endsWith("/enabled") ? json(200, { enabled: true }) : json(200, {}))) as unknown as typeof fetch,
+      (async () => json(503, { error: "not_configured" })) as unknown as typeof fetch,
+      (async () => json(500, {})) as unknown as typeof fetch,
+      (async () => json(200, { models: [{ bogus: 1 }] })) as unknown as typeof fetch,
+      (async () => json(200, {})) as unknown as typeof fetch,
       (async () => { throw new Error("offline"); }) as unknown as typeof fetch,
     ];
     for (const f of cases) {

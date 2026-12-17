@@ -18,6 +18,11 @@ export function getLastSeenVersionPath(agentDir: string = getFreePiAgentDir()): 
   return join(agentDir, "last-seen-version");
 }
 
+/** The newest available CLI version whose pre-update "what's new" offer was already shown. */
+export function getLastSeenUpdateOfferPath(agentDir: string = getFreePiAgentDir()): string {
+  return join(agentDir, "last-seen-update-offer");
+}
+
 /** The index of the last startup tip shown, so it is not repeated back to back. */
 export function getLastTipPath(agentDir: string = getFreePiAgentDir()): string {
   return join(agentDir, "last-tip");

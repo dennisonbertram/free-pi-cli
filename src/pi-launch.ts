@@ -62,6 +62,8 @@ import { createFreePiCommandsExtension, createGuestLoginExtension, installImport
 import { getToolModePath } from "./paths";
 import { installModelPicker, orderPicker, setPickerEntries } from "./model-picker";
 import { createHeaderExtension, FREE_LABEL, freeModelBase } from "./header";
+import type { ChangelogEntry } from "./changelog";
+import type { BackgroundUpdateStatus } from "./self-update";
 import { createYearRecapExtension } from "./year-recap";
 import { resolveFreePiScope } from "./provider-lock";
 import { createBigTurnGuard, fetchPremiumBalance, type BigTurnGuard } from "./big-turn";
@@ -108,6 +110,20 @@ export interface LaunchOptions {
    * self-update fell back to notifying. Renders the header's update banner —
    * free-pi's replacement for pi's own (suppressed) `pi update` banner. */
   updateLatest?: string;
+  /** Recent changelog highlights from /client-version (for /whats-new when behind latest). */
+  serverWhatsNew?: ChangelogEntry[];
+  /** Framed What's New card shown after upgrading until the first prompt. */
+  whatsNewCard?: string;
+  /** In-TUI pre-update What's New offer when a newer CLI version is available. */
+  updateOffer?: {
+    latest: string;
+    card: string;
+    onShown?: () => void;
+    onAccept: () => void;
+    onDecline: () => Promise<{ version: string; status: BackgroundUpdateStatus }> | undefined;
+  };
+  /** Non-blocking background self-update promise; notifies quietly when ready. */
+  backgroundUpdate?: Promise<{ version: string; status: BackgroundUpdateStatus }>;
   /** Base64url Gravity context for the ads extension's /ads/next header; undefined when the pixel is off or not ready. */
   getGravityContext?: () => string | undefined;
   /** Set only after the current consent version was accepted: lets /ads/next carry the latest user+assistant text. */
@@ -656,6 +672,8 @@ export function buildRuntimeOptions(
     bigTurn: opts.bigTurn,
     freeModels: () => freeCatalogModels(opts),
     savedCredits: opts.savedCredits,
+    updateLatest: opts.updateLatest,
+    serverWhatsNew: opts.serverWhatsNew,
   });
   const guestLoginExtension: InlineExtension | undefined = opts.guest
     ? createGuestLoginExtension({
@@ -675,6 +693,10 @@ export function buildRuntimeOptions(
     modelName: resolveModelName(opts),
     updateLatest: opts.updateLatest,
     startupNotes: opts.startupNotes,
+    whatsNewCard: opts.whatsNewCard,
+    updateOffer: opts.updateOffer,
+    deferredInitialMessage: opts.updateOffer ? opts.initialMessage : undefined,
+    backgroundUpdate: opts.backgroundUpdate,
     toolModePath: getToolModePath(opts.agentDir),
     modelNameFor: (id, provider) => headerModelName(opts, { id, provider }),
   });
@@ -964,7 +986,10 @@ export function pickerScopeFor(modelRuntime: Parameters<typeof resolveFreePiScop
 
 /** pi sends `initialMessage` as the first user prompt (a normal turn) once the TUI is up. */
 export function interactiveModeOptions(opts: LaunchOptions): { initialImages: []; initialMessages: []; initialMessage?: string } {
-  return { initialImages: [], initialMessages: [], ...(opts.initialMessage ? { initialMessage: opts.initialMessage } : {}) };
+  // When an in-TUI update offer is pending, header.ts holds initialMessage until the user chooses "Keep working"
+  // so an imported prompt never runs on the old version before they decide.
+  const initialMessage = opts.updateOffer ? undefined : opts.initialMessage;
+  return { initialImages: [], initialMessages: [], ...(initialMessage ? { initialMessage } : {}) };
 }
 
 export interface InstallPiPatchesOptions {

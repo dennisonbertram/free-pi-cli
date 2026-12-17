@@ -589,6 +589,11 @@ export const ClientVersionResponseSchema = z.object({
   latest_dsh_plugin_version: z.string().optional(),
   // Only when DESKTOP_DOWNLOAD_URL is configured.
   desktop_download_url: z.string().optional(),
+  // Recent CLI changelog highlights (versions <= latest), so users on an older
+  // CLI still see what's new in the newest release before deciding to update.
+  whats_new: z
+    .array(z.object({ version: z.string(), highlights: z.array(z.string()) }))
+    .optional(),
 });
 export type ClientVersionResponse = z.infer<typeof ClientVersionResponseSchema>;
 

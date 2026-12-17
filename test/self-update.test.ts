@@ -4,10 +4,12 @@ import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, sep } from "node:path";
 import { createRealSpawn } from "../src/real-spawn";
+import { EventEmitter } from "node:events";
 import {
   maybeSelfUpdate,
   recordSelfUpdateFailure,
   selfUpdateFailurePath,
+  startBackgroundSelfUpdate,
   type SelfUpdateDeps,
   type SpawnResult,
 } from "../src/self-update";
@@ -403,5 +405,116 @@ describe("maybeSelfUpdate — never resolves npm through PATH (Astra shim findin
     const outcome = await maybeSelfUpdate("block", "0.3.0", baseDeps({ spawn, exists: () => false }));
     expect(outcome).toBe("blocked");
     expect(calls).toEqual([]);
+  });
+});
+
+describe("startBackgroundSelfUpdate — non-blocking background staging", () => {
+  function fakeAsyncSpawn(handler: (args: string[]) => { code: number | null; stdout?: string; error?: Error }) {
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const spawnAsync = (cmd: string, args: string[]) => {
+      calls.push({ cmd, args });
+      const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; kill: () => boolean };
+      child.stdout = new EventEmitter();
+      child.kill = () => true;
+      queueMicrotask(() => {
+        const res = handler(args);
+        if (res.stdout) child.stdout.emit("data", Buffer.from(res.stdout));
+        if (res.error) child.emit("error", res.error);
+        else child.emit("close", res.code);
+      });
+      return child;
+    };
+    return { spawnAsync, calls };
+  }
+
+  test("stages a newer global install asynchronously without logging or blocking", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "fp-bg-su-"));
+    const { spawnAsync, calls } = fakeAsyncSpawn((args) =>
+      args[1] === "root" ? { code: 0, stdout: `${NPM_ROOT_OK}\n` } : { code: 0 },
+    );
+    const status = await startBackgroundSelfUpdate("0.3.0", {
+      env: {},
+      autoUpdateEnabled: () => true,
+      cliRealpath: CLI_REALPATH_GLOBAL,
+      execPath: FAKE_EXEC,
+      platform: process.platform,
+      exists: () => true,
+      cliVersion: "0.2.0",
+      stateDir,
+      spawnAsync: spawnAsync as never,
+    });
+    expect(status).toBe("updated");
+    expect(calls.map((c) => c.args[1])).toEqual(["root", "install"]);
+  });
+
+  test("skips on npx or when backed off after a failure", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "fp-bg-skip-"));
+    const { spawnAsync, calls } = fakeAsyncSpawn(() => ({ code: 1 }));
+    expect(
+      await startBackgroundSelfUpdate("0.3.0", {
+        env: { npm_lifecycle_event: "npx" },
+        autoUpdateEnabled: () => true,
+        cliRealpath: CLI_REALPATH_GLOBAL,
+        execPath: FAKE_EXEC,
+        platform: process.platform,
+        exists: () => true,
+        cliVersion: "0.2.0",
+        stateDir,
+        spawnAsync: spawnAsync as never,
+      }),
+    ).toBe("skipped");
+    expect(calls).toEqual([]);
+
+    // First failure records backoff; second attempt skips with zero spawns.
+    expect(
+      await startBackgroundSelfUpdate("0.3.0", {
+        env: {},
+        autoUpdateEnabled: () => true,
+        cliRealpath: CLI_REALPATH_GLOBAL,
+        execPath: FAKE_EXEC,
+        platform: process.platform,
+        exists: () => true,
+        cliVersion: "0.2.0",
+        stateDir,
+        spawnAsync: spawnAsync as never,
+      }),
+    ).toBe("failed");
+    expect(calls.length).toBe(1);
+
+    expect(
+      await startBackgroundSelfUpdate("0.3.0", {
+        env: {},
+        autoUpdateEnabled: () => true,
+        cliRealpath: CLI_REALPATH_GLOBAL,
+        execPath: FAKE_EXEC,
+        platform: process.platform,
+        exists: () => true,
+        cliVersion: "0.2.0",
+        stateDir,
+        spawnAsync: spawnAsync as never,
+      }),
+    ).toBe("skipped");
+    expect(calls.length).toBe(1);
+  });
+
+  test("skips installing an older version when a newer release is already installed on disk", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "fp-bg-disk-"));
+    const { spawnAsync, calls } = fakeAsyncSpawn((args) =>
+      args[1] === "root" ? { code: 0, stdout: `${NPM_ROOT_OK}\n` } : { code: 0 },
+    );
+    const status = await startBackgroundSelfUpdate("0.3.0", {
+      env: {},
+      autoUpdateEnabled: () => true,
+      cliRealpath: CLI_REALPATH_GLOBAL,
+      execPath: FAKE_EXEC,
+      platform: process.platform,
+      exists: () => true,
+      readFile: () => JSON.stringify({ version: "0.3.1" }),
+      cliVersion: "0.2.0",
+      stateDir,
+      spawnAsync: spawnAsync as never,
+    });
+    expect(status).toBe("skipped");
+    expect(calls.some((c) => c.args[1] === "install")).toBe(false);
   });
 });

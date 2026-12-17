@@ -51,7 +51,7 @@ describe("headerLines: one line", () => {
 
   test("the update banner follows the header line", () => {
     const text = headerLines(fakeTheme(), FREE, 100, "0.6.15", "0.7.0").join("\n");
-    expect(text).toContain("New version 0.7.0 is available. Run /update");
+    expect(text).toContain("New version 0.7.0 is available. Run /whats-new or /update");
     expect(text).not.toContain("pi update");
   });
 
@@ -211,6 +211,117 @@ describe("createHeaderExtension", () => {
     writeFileSync(join(repo, ".git/HEAD"), "ref: refs/heads/feat/new-branch\n");
     handlers.get("turn_end")!({}, ctx);
     expect(plain(comp.render(120).join("\n"))).toContain("(feat/new-branch)");
+  });
+
+  test("updateOffer defaults Enter to Keep working, runs once across /new, calls onShown, and gates deferredInitialMessage", async () => {
+    let shownCount = 0;
+    let acceptCount = 0;
+    let declineCount = 0;
+    const sentMessages: string[] = [];
+    const selectedChoices: string[][] = [];
+
+    const ext = asObjectExtension(
+      createHeaderExtension({
+        modelName: FREE,
+        updateLatest: "0.9.0",
+        deferredInitialMessage: "imported session prompt",
+        updateOffer: {
+          latest: "0.9.0",
+          card: "What's new in 0.9.0",
+          onShown: () => {
+            shownCount += 1;
+          },
+          onAccept: () => {
+            acceptCount += 1;
+          },
+          onDecline: () => {
+            declineCount += 1;
+            return Promise.resolve({ version: "0.9.0", status: "skipped" as const });
+          },
+        },
+      }),
+    );
+
+    const runSession = (pickIndex: number) => {
+      const { pi, handlers } = setup();
+      (pi as unknown as { sendUserMessage: (m: string) => void }).sendUserMessage = (m: string) => sentMessages.push(m);
+      ext.factory(pi);
+      const ctx = {
+        cwd: tmpdir(),
+        model: { id: "particle" },
+        shutdown() {},
+        ui: {
+          setHiddenThinkingLabel() {},
+          setHeader() {},
+          setWidget() {},
+          notify() {},
+          select: async (_title: string, options: string[]) => {
+            selectedChoices.push(options);
+            return options[pickIndex];
+          },
+        },
+      };
+      handlers.get("session_start")!({}, ctx);
+    };
+
+    // First launch: pressing Enter selects index 0 ("Keep working..."), never Update now.
+    runSession(0);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(shownCount).toBe(1);
+    expect(selectedChoices).toHaveLength(1);
+    expect(selectedChoices[0]![0]).toContain("Keep working");
+    expect(selectedChoices[0]![1]).toContain("Update to 0.9.0");
+    expect(acceptCount).toBe(0);
+    expect(declineCount).toBe(1);
+    expect(sentMessages).toEqual(["imported session prompt"]);
+
+    // Second factory invocation (simulating /new) must NOT show the offer again.
+    runSession(0);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(shownCount).toBe(1);
+    expect(selectedChoices).toHaveLength(1);
+  });
+
+  test("updateOffer accept path shuts down without sending deferredInitialMessage", async () => {
+    let acceptCount = 0;
+    let shutdownCount = 0;
+    const sentMessages: string[] = [];
+    const { pi, handlers } = setup();
+    (pi as unknown as { sendUserMessage: (m: string) => void }).sendUserMessage = (m: string) => sentMessages.push(m);
+    asObjectExtension(
+      createHeaderExtension({
+        modelName: FREE,
+        updateLatest: "0.9.0",
+        deferredInitialMessage: "imported session prompt",
+        updateOffer: {
+          latest: "0.9.0",
+          card: "What's new in 0.9.0",
+          onAccept: () => {
+            acceptCount += 1;
+          },
+          onDecline: () => undefined,
+        },
+      }),
+    ).factory(pi);
+    const ctx = {
+      cwd: tmpdir(),
+      model: { id: "particle" },
+      shutdown() {
+        shutdownCount += 1;
+      },
+      ui: {
+        setHiddenThinkingLabel() {},
+        setHeader() {},
+        setWidget() {},
+        notify() {},
+        select: async (_title: string, options: string[]) => options[1],
+      },
+    };
+    handlers.get("session_start")!({}, ctx);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(acceptCount).toBe(1);
+    expect(shutdownCount).toBe(1);
+    expect(sentMessages).toEqual([]);
   });
 });
 

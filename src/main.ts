@@ -22,7 +22,7 @@ import { promptConsentInteractive } from "./prompt";
 import { createRealSpawn } from "./real-spawn";
 import { applyRelaunchCwd, relaunchViaNpx } from "./relaunch";
 import { run } from "./run";
-import { maybeSelfUpdate } from "./self-update";
+import { maybeSelfUpdate, startBackgroundSelfUpdate } from "./self-update";
 import { checkClientVersion } from "./update-check";
 import { detectInstallMethod } from "./update-message";
 
@@ -150,6 +150,13 @@ async function main(): Promise<void> {
         spawn: createRealSpawn(),
         cliRealpath: resolveCliRealpath(),
         log: (message) => console.log(message),
+        stateDir: agentDir,
+      }),
+    startBackgroundSelfUpdate: (latest) =>
+      startBackgroundSelfUpdate(latest, {
+        env: process.env,
+        autoUpdateEnabled: () => readAutoUpdate(getConfigPath()),
+        cliRealpath: resolveCliRealpath(),
         stateDir: agentDir,
       }),
     installMethod: () => detectInstallMethod(process.env, resolveCliRealpath()),

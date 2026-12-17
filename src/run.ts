@@ -55,12 +55,18 @@ import {
   type UpdateResumeFallbackReason,
   type UpdateResumeState,
 } from "./update-resume-on-426";
-import type { SelfUpdateOutcome } from "./self-update";
+import type { BackgroundUpdateStatus, SelfUpdateOutcome } from "./self-update";
 import type { ClientVersionCheck } from "./update-check";
 import { withModelListFallback } from "./model-list-cache";
 import { blockUpdateMessage, type InstallMethod } from "./update-message";
 import { CLI_VERSION } from "./version";
-import { maybeWhatsNew } from "./whats-new";
+import {
+  formatWhatsNewCard,
+  markUpdateWhatsNewSeen,
+  maybeWhatsNew,
+  shouldOfferUpdateWhatsNew,
+  whatsNewForUpdate,
+} from "./whats-new";
 import {
   fetchRefillStats,
   refillStatsFromMe,
@@ -98,6 +104,10 @@ export interface RunDeps {
   reportResumeExposure?: (event: "offer_shown" | "offer_accepted") => void;
   /** Returning-guest startup prompt. Test seam; default reads one key (Enter = sign in, Esc = stay a guest). */
   promptGuestSignin?: () => Promise<"signin" | "guest" | "aborted">;
+  /** Pre-update "What's new" prompt when a newer CLI version is available. Test seam; default reads one key. */
+  promptUpdateWhatsNew?: (opts: { latest: string; card: string }) => Promise<"update" | "continue" | "aborted">;
+  /** Non-blocking background self-update for soft ("notice") updates. When wired, avoids blocking CLI startup. */
+  startBackgroundSelfUpdate?: (latest: string) => Promise<BackgroundUpdateStatus>;
   /** retain.first_task: called once when the first-run hint is shown. Test seam; default pings /telemetry/experiment. */
   reportFirstTaskExposure?: () => void;
   /** first_session_starter: one-key read and event report. Test seams; defaults read raw stdin and ping /telemetry/experiment. */
@@ -224,6 +234,26 @@ export function parseGuestSigninKey(raw: string): "signin" | "guest" | "aborted"
   if (raw === "\x1b") return "guest";
   if (raw === "\x03") return "aborted";
   return undefined;
+}
+
+/** U/Y = update & start on the new version now, Enter/Esc/N = start right away on current version, Ctrl-C = abort. */
+export function parseUpdateOfferKey(raw: string): "update" | "continue" | "aborted" | undefined {
+  if (raw === "u" || raw === "U" || raw === "y" || raw === "Y") return "update";
+  if (raw === "\r" || raw === "\n" || raw === "\x1b" || raw === "n" || raw === "N") return "continue";
+  if (raw === "\x03") return "aborted";
+  return undefined;
+}
+
+async function promptUpdateWhatsNewInteractive(opts: {
+  latest: string;
+  card: string;
+}): Promise<"update" | "continue" | "aborted"> {
+  let prompt = `\n${opts.card}\n\n  [U] Update to ${opts.latest} and start now   [Enter] Continue on ${CLI_VERSION} (updates in background)\n`;
+  for (;;) {
+    const choice = parseUpdateOfferKey(await readOneKeypress(prompt));
+    prompt = "";
+    if (choice) return choice;
+  }
 }
 
 async function promptGuestSigninInteractive(): Promise<"signin" | "guest" | "aborted"> {
@@ -396,7 +426,42 @@ async function defaultFindLatestSession(cwd: string, agentDir: string): Promise<
 async function handleVersionAction(
   deps: RunDeps,
   versionCheck: ClientVersionCheck,
-): Promise<{ code?: number; updateLatest?: string }> {
+  opts: { canPrompt?: boolean } = {},
+): Promise<{
+  code?: number;
+  updateLatest?: string;
+  updateOfferSpec?: { latest: string; card: string };
+  /** Deferred until startup finishes and the final account is known (avoids competing installs). */
+  backgroundUpdateLatest?: string;
+}> {
+  if (versionCheck.action === "notice" && versionCheck.latest) {
+    const latest = versionCheck.latest;
+    const offerEntries = whatsNewForUpdate(CLI_VERSION, latest, versionCheck.whatsNew);
+    const shouldOffer =
+      Boolean(opts.canPrompt) &&
+      (Boolean(deps.promptUpdateWhatsNew) || Boolean(deps.startBackgroundSelfUpdate)) &&
+      shouldOfferUpdateWhatsNew(latest, deps.agentDir);
+
+    if (shouldOffer) {
+      const card = formatWhatsNewCard({
+        title: `What's new in Freepi ${latest}`,
+        subtitle: `You're on ${CLI_VERSION} — update now or keep working.`,
+        entries:
+          offerEntries.length > 0
+            ? offerEntries
+            : [{ version: latest, highlights: [`Freepi ${latest} is available now.`] }],
+      });
+      // Shown inside the TUI once it loads — never printed before launch.
+      // Marked seen inside header.ts when actually presented so an aborted startup never consumes it.
+      return { updateLatest: latest, updateOfferSpec: { latest, card } };
+    }
+
+    // Non-blocking path: defer staging until startup finishes and the final account is known.
+    if (deps.startBackgroundSelfUpdate) {
+      return { updateLatest: latest, backgroundUpdateLatest: latest };
+    }
+  }
+
   const outcome = await deps.maybeSelfUpdate(versionCheck.action as "notice" | "block", versionCheck.latest);
   if (outcome === "updated-exit") {
     // The update is installed; run the user's command through the same
@@ -546,6 +611,8 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   let versionCheck = await checkVersion(jwt);
   /** Set when a newer version exists and self-update fell back to notifying. */
   let updateLatest: string | undefined;
+  let updateOfferSpec: { latest: string; card: string } | undefined;
+  let backgroundUpdateLatest: string | undefined;
   let versionHandled = false;
   if (versionCheck.action === "block") {
     const handled = await handleVersionAction(deps, versionCheck);
@@ -777,15 +844,12 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   // Same after any token replacement, so a list saved for the old account is never shown to the new one.
   if (!hadJwt || signedInAfterExpiry || jwt !== stored?.token) versionCheck = await checkVersion(jwt);
   if (!versionHandled && versionCheck.action !== "ok") {
-    const handled = await handleVersionAction(deps, versionCheck);
+    const handled = await handleVersionAction(deps, versionCheck, { canPrompt });
     if (handled.code !== undefined) return handled.code;
     updateLatest = handled.updateLatest;
+    updateOfferSpec = handled.updateOfferSpec;
+    backgroundUpdateLatest = handled.backgroundUpdateLatest;
   }
-
-  // 0.2.6: after an update, show what changed once (terminal-only, never enters
-  // model context). Best-effort; a bad state file returns undefined, not a throw.
-  const whatsNew = maybeWhatsNew(CLI_VERSION, deps.agentDir);
-  if (whatsNew) note(whatsNew);
 
   // Server-driven one-line notice (e.g. a data-handling disclosure during a
   // free-model trial). Printed to the terminal only — it never touches the
@@ -845,9 +909,15 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
         versionCheck = await checkVersion(jwt).catch(() => versionCheck);
         // The refreshed result can differ from the one the update gate already acted on (e.g. a required update).
         if (versionCheck.action !== "ok") {
-          const handled = await handleVersionAction(deps, versionCheck);
+          const handled = await handleVersionAction(deps, versionCheck, { canPrompt });
           if (handled.code !== undefined) return handled.code;
           updateLatest = handled.updateLatest;
+          updateOfferSpec = handled.updateOfferSpec ?? updateOfferSpec;
+          backgroundUpdateLatest = handled.updateOfferSpec ? undefined : handled.backgroundUpdateLatest;
+        } else {
+          updateLatest = undefined;
+          updateOfferSpec = undefined;
+          backgroundUpdateLatest = undefined;
         }
       }
     } catch {
@@ -1059,6 +1129,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   let exitHijackAttached = false;
   let detachSignals: (() => void) | undefined;
   let popExitHijack = () => {};
+  let userRequestedUpdateVersion: string | undefined;
   const markStop = () => {
     signalStop = true;
     if (updateResume.requested && !handoffCommitted && !abortReported) {
@@ -1081,7 +1152,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
     popExitHijack = pushProcessExitHijack((n) => {
       if (
         isUpdateResumeHandoffExit({
-          requested: Boolean(updateResume.requested),
+          requested: Boolean(updateResume.requested || userRequestedUpdateVersion),
           exitCode: n,
           signalStop,
         }) &&
@@ -1112,6 +1183,20 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
     attachExitHijack();
   }
 
+  // After an update, show a framed what's-new card once inside the TUI (never
+  // doubled with an in-TUI pre-update offer on the same launch, and only once
+  // startup has passed all abortable prompts).
+  const whatsNewCard = updateOfferSpec ? undefined : maybeWhatsNew(CLI_VERSION, deps.agentDir);
+
+  // Dispatch at most one background update once the final account and versionCheck are settled.
+  const backgroundUpdate =
+    !updateOfferSpec && backgroundUpdateLatest && deps.startBackgroundSelfUpdate
+      ? deps
+          .startBackgroundSelfUpdate(backgroundUpdateLatest)
+          .then((status) => ({ version: backgroundUpdateLatest!, status }))
+          .catch(() => ({ version: backgroundUpdateLatest!, status: "failed" as const }))
+      : undefined;
+
   let finalSessionId: string | void | undefined;
   let launchError: unknown | undefined;
   try {
@@ -1128,6 +1213,28 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       fusion: versionCheck.fusion,
       costArm: versionCheck.costArm,
       updateLatest,
+      serverWhatsNew: versionCheck.whatsNew,
+      whatsNewCard,
+      updateOffer: updateOfferSpec
+        ? {
+            latest: updateOfferSpec.latest,
+            card: updateOfferSpec.card,
+            onShown: () => markUpdateWhatsNewSeen(updateOfferSpec!.latest, deps.agentDir),
+            onAccept: () => {
+              userRequestedUpdateVersion = updateOfferSpec!.latest;
+              attachSignalGuard();
+              attachExitHijack();
+            },
+            onDecline: () =>
+              deps.startBackgroundSelfUpdate
+                ? deps
+                    .startBackgroundSelfUpdate(updateOfferSpec!.latest)
+                    .then((status) => ({ version: updateOfferSpec!.latest, status }))
+                    .catch(() => ({ version: updateOfferSpec!.latest, status: "failed" as const }))
+                : undefined,
+          }
+        : undefined,
+      backgroundUpdate,
       getGravityContext,
       adContext,
       guest: Boolean(me?.guest),
@@ -1156,6 +1263,39 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
     detachSignals?.();
   }
 
+  if (userRequestedUpdateVersion && !signalStop) {
+    const target = userRequestedUpdateVersion;
+    const outcome = await deps.maybeSelfUpdate("block", target);
+    if (outcome === "updated-exit" || outcome === "blocked") {
+      let skipMessage: string | undefined;
+      const relaunched = await deps.relaunchLatest?.(target, (m) => (skipMessage = m));
+      if (relaunched !== undefined) return relaunched;
+      deps.log(
+        skipMessage ??
+          blockUpdateMessage({
+            running: CLI_VERSION,
+            required: versionCheck.min,
+            latest: target,
+            method: deps.installMethod?.() ?? "unknown",
+            autoUpdatedTo: (deps.env ?? process.env).FREEPI_AUTO_UPDATED,
+          }),
+      );
+      return outcome === "updated-exit" ? 0 : 1;
+    }
+    if (outcome === "backed-off") {
+      deps.log(
+        blockUpdateMessage({
+          running: CLI_VERSION,
+          required: versionCheck.min,
+          latest: target,
+          method: deps.installMethod?.() ?? "unknown",
+          autoUpdatedTo: (deps.env ?? process.env).FREEPI_AUTO_UPDATED,
+        }),
+      );
+      return 1;
+    }
+    return 0;
+  }
   if (updateResume.requested) {
     if (signalStop && !handoffCommitted) {
       if (!abortReported) {

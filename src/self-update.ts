@@ -6,6 +6,7 @@
 // block CLI startup, and must never run a real npm command outside of the
 // injected `spawn` (R7: fully unit-testable with zero real npm calls).
 import { homedir } from "node:os";
+import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix, win32 } from "node:path";
 import { compareVersions } from "@freepi/shared";
@@ -176,5 +177,166 @@ export async function maybeSelfUpdate(
     return "updated-exit";
   } catch {
     return fallback();
+  }
+}
+
+export type BackgroundUpdateStatus = "updated" | "skipped" | "failed";
+
+export interface BackgroundSelfUpdateDeps {
+  env: Record<string, string | undefined>;
+  autoUpdateEnabled: () => boolean;
+  cliRealpath: string;
+  execPath?: string;
+  platform?: NodeJS.Platform;
+  exists?: (path: string) => boolean;
+  /** Injected in tests; defaults to fs.readFileSync (for checking the version already on disk). */
+  readFile?: (path: string) => string;
+  cliVersion?: string;
+  stateDir?: string;
+  /** Injected in tests; defaults to child_process.spawn. */
+  spawnAsync?: (
+    cmd: string,
+    args: string[],
+    opts: { cwd: string; env: NodeJS.ProcessEnv; stdio: ["ignore", "pipe", "ignore"]; shell: false },
+  ) => Pick<ChildProcess, "stdout" | "on" | "kill">;
+}
+
+/**
+ * Process-local serialization queue for global `npm install -g free-pi-cli@…` writes.
+ * Prevents a background update, a post-sign-in candidate update, and a manual `/update`
+ * from racing and overwriting a newer version on disk with an older one.
+ */
+let globalInstallChain: Promise<void> = Promise.resolve();
+
+export function withGlobalInstallLock<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = globalInstallChain;
+  let release!: () => void;
+  globalInstallChain = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return prev.then(fn).finally(() => release());
+}
+
+/** Reads the version currently installed under `<globalRoot>/free-pi-cli/package.json`, if readable. */
+export function readInstalledGlobalVersion(
+  globalRoot: string,
+  platform: NodeJS.Platform = process.platform,
+  readFile: (path: string) => string = (p) => readFileSync(p, "utf8"),
+): string | undefined {
+  try {
+    const pathImpl = platform === "win32" ? win32 : posix;
+    const pkgPath = pathImpl.join(globalRoot, "free-pi-cli", "package.json");
+    const parsed = JSON.parse(readFile(pkgPath)) as { version?: unknown };
+    return typeof parsed.version === "string" && EXACT_SEMVER.test(parsed.version) ? parsed.version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function runAsyncCommand(
+  spawnAsync: NonNullable<BackgroundSelfUpdateDeps["spawnAsync"]>,
+  cmd: string,
+  args: string[],
+  opts: { cwd: string; env: NodeJS.ProcessEnv; timeout: number },
+): Promise<{ status: number | null; stdout: string; error?: Error }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let stdout = "";
+    let child: Pick<ChildProcess, "stdout" | "on" | "kill">;
+    try {
+      child = spawnAsync(cmd, args, { cwd: opts.cwd, env: opts.env, stdio: ["ignore", "pipe", "ignore"], shell: false });
+    } catch (err) {
+      resolve({ status: null, stdout: "", error: err instanceof Error ? err : new Error(String(err)) });
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill?.();
+      } catch {}
+      resolve({ status: null, stdout, error: new Error("timeout") });
+    }, opts.timeout);
+    timer.unref?.();
+
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      if (stdout.length < 64_000) stdout += String(chunk);
+    });
+    child.on("error", (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ status: null, stdout, error: err });
+    });
+    child.on("close", (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ status: code, stdout });
+    });
+  });
+}
+
+/**
+ * Non-blocking background self-update for soft ("notice") updates.
+ * Never blocks CLI startup and never resets or interrupts an active session:
+ * stages `free-pi-cli@<latest>` globally on disk so it applies on next launch.
+ */
+export async function startBackgroundSelfUpdate(
+  latest: string | undefined,
+  deps: BackgroundSelfUpdateDeps,
+): Promise<BackgroundUpdateStatus> {
+  try {
+    if ("FREEPI_NO_AUTO_UPDATE" in deps.env || !deps.autoUpdateEnabled()) return "skipped";
+    if (deps.env.npm_config_user_agent || deps.env.npm_lifecycle_event === "npx") return "skipped";
+    if (!latest || !EXACT_SEMVER.test(latest)) return "skipped";
+    if (compareVersions(latest, deps.cliVersion ?? CLI_VERSION) !== 1) return "skipped";
+
+    const stateDir = deps.stateDir ?? getFreePiAgentDir();
+    if (selfUpdateBackedOff(stateDir, latest, Date.now())) return "skipped";
+
+    const execPath = deps.execPath ?? process.execPath;
+    const platform = deps.platform ?? process.platform;
+    const npmCli = resolveNpmCliPath("npm-cli.js", { execPath, platform, exists: deps.exists });
+    if (!npmCli) return "skipped";
+
+    const cwd = homedir();
+    const env = npmChildEnv(deps.env, execPath, process.cwd(), cwd, platform);
+    const spawnAsync = deps.spawnAsync ?? ((cmd, args, opts) => nodeSpawn(cmd, args, opts));
+
+    const root = await runAsyncCommand(spawnAsync, execPath, [npmCli, "root", "-g"], {
+      cwd,
+      env,
+      timeout: NPM_ROOT_TIMEOUT_MS,
+    });
+    if (root.error || root.status !== 0) {
+      recordSelfUpdateFailure(stateDir, latest);
+      return "failed";
+    }
+    const globalRoot = root.stdout.trim();
+    const { sep } = platform === "win32" ? win32 : posix;
+    const isGlobalInstall = deps.cliRealpath === globalRoot || deps.cliRealpath.startsWith(globalRoot + sep);
+    if (!isGlobalInstall) return "skipped";
+
+    return await withGlobalInstallLock(async () => {
+      // Recheck disk inside the exclusive lock so an older queued install can never
+      // overwrite a newer version that another install already wrote.
+      const onDisk = readInstalledGlobalVersion(globalRoot, platform, deps.readFile);
+      if (onDisk && compareVersions(latest, onDisk) !== 1) return "skipped";
+
+      const install = await runAsyncCommand(spawnAsync, execPath, [npmCli, "install", "-g", `free-pi-cli@${latest}`], {
+        cwd,
+        env,
+        timeout: NPM_INSTALL_TIMEOUT_MS,
+      });
+      if (install.error || install.status !== 0) {
+        recordSelfUpdateFailure(stateDir, latest);
+        return "failed";
+      }
+      clearSelfUpdateFailure(stateDir);
+      return "updated";
+    });
+  } catch {
+    return "failed";
   }
 }

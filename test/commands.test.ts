@@ -127,9 +127,11 @@ describe("/whats-new (showWhatsNew)", () => {
     const expected = CHANGELOG_HIGHLIGHTS.slice(0, 3);
     expect(expected.length).toBeGreaterThan(0);
     for (const entry of expected) {
-      expect(notes[0]?.msg).toContain(`Freepi ${entry.version}:`);
+      expect(notes[0]?.msg).toContain(`v${entry.version}`);
+      // Card wraps long bullets across lines, so collapse whitespace before matching.
+      const normalized = (notes[0]?.msg ?? "").replace(/[│╭╮╰╯─]/g, " ").replace(/\s+/g, " ");
       for (const highlight of entry.highlights) {
-        expect(notes[0]?.msg).toContain(highlight);
+        expect(normalized).toContain(highlight);
       }
     }
   });
@@ -137,13 +139,39 @@ describe("/whats-new (showWhatsNew)", () => {
   test("stops at three entries even when more exist", () => {
     const { ctx, notes } = notifyCtx();
     showWhatsNew(ctx);
-    const shown = (notes[0]?.msg ?? "").split("\n").filter((l) => l.startsWith("Freepi "));
+    const shown = (notes[0]?.msg ?? "").split("\n").filter((l) => /│\s+v\d+\.\d+\.\d+\s+│/.test(l));
     expect(shown).toHaveLength(Math.min(3, CHANGELOG_HIGHLIGHTS.length));
+  });
+
+  test("shows upcoming release highlights first when a newer version is available", () => {
+    const { ctx, notes } = notifyCtx();
+    showWhatsNew(ctx, {
+      cliVersion: "0.6.35",
+      updateLatest: "0.6.36",
+      serverWhatsNew: [{ version: "0.6.36", highlights: ["New server-advertised feature."] }],
+      env: {},
+    });
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.msg).toContain("Available in Freepi 0.6.36");
+    expect(notes[0]?.msg).toContain("New server-advertised feature.");
+    expect(notes[0]?.msg).toContain("Installed: Freepi 0.6.35");
+  });
+
+  test("under npx, shows exact npx upgrade command instead of /update", () => {
+    const { ctx, notes } = notifyCtx();
+    showWhatsNew(ctx, {
+      cliVersion: "0.6.35",
+      updateLatest: "0.6.38",
+      serverWhatsNew: [{ version: "0.6.38", highlights: ["Candidate highlight."] }],
+      env: { npm_command: "exec" },
+    });
+    expect(notes[0]?.msg).toContain("npx -y free-pi-cli@0.6.38");
+    expect(notes[0]?.msg).not.toContain("run /update");
   });
 });
 
 describe("/update (runUpdate)", () => {
-  test("npx run → reports already-latest, does not install", async () => {
+  test("npx run → reports already-latest when no newer target, does not install", async () => {
     const { ctx, notes } = notifyCtx();
     let installed = false;
     await runUpdate(ctx, {
@@ -155,6 +183,32 @@ describe("/update (runUpdate)", () => {
     });
     expect(installed).toBe(false);
     expect(notes[0]?.msg).toContain("always fetches the latest");
+  });
+
+  test("npx run with newer advertised target → shows exact npx command", async () => {
+    const { ctx, notes } = notifyCtx();
+    await runUpdate(ctx, {
+      env: { npm_command: "exec" },
+      cliVersion: "0.6.35",
+      targetVersion: "0.6.38",
+    });
+    expect(notes[0]?.msg).toContain("npx -y free-pi-cli@0.6.38");
+  });
+
+  test("global install with targetVersion → installs exact advertised version", async () => {
+    const { ctx, notes } = notifyCtx();
+    const specs: string[] = [];
+    await runUpdate(ctx, {
+      env: {},
+      targetVersion: "0.6.38",
+      installLatest: async (spec) => {
+        specs.push(spec);
+        return { ok: true };
+      },
+    });
+    expect(specs).toEqual(["free-pi-cli@0.6.38"]);
+    expect(notes[0]?.msg).toContain("free-pi-cli@0.6.38");
+    expect(notes.at(-1)?.msg).toContain("Updated");
   });
 
   test("global install, success → 'Updated — restart'", async () => {

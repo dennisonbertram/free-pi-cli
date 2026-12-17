@@ -10,3 +10,4 @@ export * from "./money";
 export * from "./hive";
 export * from "./credit-tiers";
 export * from "./plans";
+export * from "./changelog";

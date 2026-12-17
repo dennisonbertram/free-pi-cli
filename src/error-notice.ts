@@ -197,9 +197,13 @@ const SERVER_MESSAGE_CODES = new Set(["concurrent", "reward_required", "premium_
  * suffix to preserve pi's retry decision.
  */
 const NON_RETRYABLE_LIMIT_CODES = new Set(["hourly_ceiling"]);
+const NON_RETRYABLE_UNAVAILABLE_CODES = new Set(["image_screen_unavailable", "attribution_unavailable"]);
 
 /** Fixed non-retryable line for a NON_RETRYABLE_LIMIT_CODES wall whose server wording itself ever looks transient to pi's matcher. */
 export const HOURLY_LIMIT_FALLBACK = "This account hit its hourly limit; try again after it resets.";
+
+/** Fixed non-retryable line for image screening / attribution 503 outages so pi prints it once instead of retrying 4 times (#2307). */
+export const IMAGE_SCREEN_UNAVAILABLE_FALLBACK = "Image safety checking is offline right now due to a server outage (your account is not restricted). Send your request without the image, or resend in a moment.";
 
 /**
  * Limits the free model is not subject to, so a switch-and-resend can succeed:
@@ -293,10 +297,20 @@ export function byoErrorText(provider: unknown, raw: string): string | undefined
  * Shared by the lead's message_end rewrite and the subagent free-pi-hourly-no-retry extension (#2100).
  * Context window 0 = the text check only.
  */
-function nonRetryableErrorText(msg: { errorMessage?: unknown }, friendly: string): string | undefined {
-  const text = isRetryableAssistantError({ ...msg, errorMessage: friendly } as never) ? HOURLY_LIMIT_FALLBACK : friendly;
+function nonRetryableErrorText(msg: { errorMessage?: unknown }, friendly: string, fallback = HOURLY_LIMIT_FALLBACK): string | undefined {
+  const text = isRetryableAssistantError({ ...msg, errorMessage: friendly } as never) ? fallback : friendly;
   const next = { ...msg, errorMessage: text } as never;
   return !isRetryableAssistantError(next) && isContextOverflow(next, 0) === isContextOverflow(msg as never, 0) ? text : undefined;
+}
+
+function terminalErrorText(msg: { errorMessage?: unknown }, env: ParsedEnvelope, timeZone?: string): string | undefined {
+  if (env.status === 429 && NON_RETRYABLE_LIMIT_CODES.has(env.code)) {
+    return nonRetryableErrorText(msg, friendlyText(env, timeZone), HOURLY_LIMIT_FALLBACK);
+  }
+  if (env.status === 503 && NON_RETRYABLE_UNAVAILABLE_CODES.has(env.code)) {
+    return nonRetryableErrorText(msg, friendlyText(env, timeZone), IMAGE_SCREEN_UNAVAILABLE_FALLBACK);
+  }
+  return undefined;
 }
 
 export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}): InlineExtension {
@@ -374,12 +388,14 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
         if (friendly === undefined) return;
         // pi retries (regex over errorMessage: 429, 5xx, rate limit...) and compacts on context overflow (also a regex
         // over errorMessage); the rewrite must not change either decision. Context window 0 = the text check only.
-        if (env !== undefined && env.status === 429 && NON_RETRYABLE_LIMIT_CODES.has(env.code)) {
-          // A NON_RETRYABLE_LIMIT_CODES wall cannot clear inside pi's backoff: the rewrite must flip retryable to
-          // false so pi prints the line once and stops (#1959). The shared pick is also what a subagent applies.
-          const text = nonRetryableErrorText(msg, friendly);
-          if (text === undefined) return;
-          return { message: { ...msg, errorMessage: text, [RAW_ERROR_FIELD]: msg.errorMessage } as unknown as typeof event.message };
+        if (env !== undefined) {
+          const terminal = terminalErrorText(msg, env, timeZone);
+          if (terminal !== undefined) {
+            return { message: { ...msg, errorMessage: terminal, [RAW_ERROR_FIELD]: msg.errorMessage } as unknown as typeof event.message };
+          }
+          if ((env.status === 429 && NON_RETRYABLE_LIMIT_CODES.has(env.code)) || (env.status === 503 && NON_RETRYABLE_UNAVAILABLE_CODES.has(env.code))) {
+            return;
+          }
         }
         const retryable = isRetryableAssistantError(msg as never);
         const overflow = isContextOverflow(msg as never, 0);
@@ -447,8 +463,8 @@ export function createHourlyNoRetryExtension(): InlineExtension {
         if (msg.role !== "assistant" || msg.stopReason !== "error" || typeof msg.errorMessage !== "string") return;
         if (!isFreePiProvider(msg.provider)) return;
         const env = envelopeOf(msg.errorMessage);
-        if (env === undefined || env.status !== 429 || !NON_RETRYABLE_LIMIT_CODES.has(env.code)) return;
-        const text = nonRetryableErrorText(msg, friendlyText(env));
+        if (env === undefined) return;
+        const text = terminalErrorText(msg, env);
         if (text === undefined) return;
         return { message: { ...msg, errorMessage: text, [RAW_ERROR_FIELD]: msg.errorMessage } as unknown as typeof event.message };
       });

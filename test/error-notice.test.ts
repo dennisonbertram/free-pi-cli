@@ -13,6 +13,7 @@ import {
   createHourlyNoRetryExtension,
   formatLimitEnvelope,
   HOURLY_LIMIT_FALLBACK,
+  IMAGE_SCREEN_UNAVAILABLE_FALLBACK,
   PREMIUM_MODEL_NOTICE,
   NOTICE_DEDUPE_MS,
   parseErrorEnvelope,
@@ -585,5 +586,44 @@ describe("an empty-body 499 (request cut off, #1942)", () => {
     const m = friendlyStatus(499, "model");
     expect(m).toContain("interrupted");
     expect(m.toLowerCase()).not.toMatch(/retry|try again|resend/);
+  });
+});
+
+describe("image screening 503 does not retry 4 times (#2307)", () => {
+  const err503 = (code: string, message: string) => ({
+    role: "assistant",
+    provider: "free-pi",
+    stopReason: "error",
+    errorMessage: `503: ${JSON.stringify({ message, code, type: "free_pi_error" })}`,
+  });
+
+  test("lead error-notice rewrites 503 image_screen_unavailable and attribution_unavailable to non-retryable without printing 4 times", () => {
+    const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+    const notes: Array<{ m: string; t?: string }> = [];
+    const ext = createErrorNoticeExtension({ now: () => 0 });
+    (ext as { factory: (pi: ExtensionAPI) => void }).factory({ on: (n: string, h: (e: unknown, c: unknown) => unknown) => { handlers[n] = h; } } as unknown as ExtensionAPI);
+    const ctx = { ui: { notify: (m: string, t?: string) => void notes.push({ m, t }) } };
+    for (const code of ["image_screen_unavailable", "attribution_unavailable"]) {
+      const msg = err503(code, "Image safety checking is temporarily unavailable due to a server outage (your account is not restricted).");
+      expect(isRetryableAssistantError(msg as never)).toBe(true);
+      const out = (handlers["message_end"]!({ type: "message_end", message: msg }, ctx) as { message: { errorMessage: string; freePiRawError?: string } } | undefined)?.message;
+      expect(out).toBeDefined();
+      expect(isRetryableAssistantError(out as never)).toBe(false);
+      expect(out!.errorMessage).not.toContain("503");
+      expect(out!.errorMessage).toContain("not restricted");
+      expect(out!.freePiRawError).toBe(msg.errorMessage);
+    }
+    expect(IMAGE_SCREEN_UNAVAILABLE_FALLBACK).toContain("not restricted");
+  });
+
+  test("subagent no-retry extension also flips 503 image_screen_unavailable to non-retryable", () => {
+    const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+    const ext = createHourlyNoRetryExtension();
+    (ext as { factory: (pi: ExtensionAPI) => void }).factory({ on: (n: string, h: (e: unknown, c: unknown) => unknown) => { handlers[n] = h; } } as unknown as ExtensionAPI);
+    const msg = err503("image_screen_unavailable", "Image safety checking is temporarily unavailable due to a server outage (your account is not restricted).");
+    const out = (handlers["message_end"]!({ type: "message_end", message: msg }, {}) as { message: { errorMessage: string; freePiRawError?: string } } | undefined)?.message;
+    expect(out).toBeDefined();
+    expect(isRetryableAssistantError(out as never)).toBe(false);
+    expect(out!.freePiRawError).toBe(msg.errorMessage);
   });
 });

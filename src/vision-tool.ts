@@ -50,13 +50,13 @@ const ERROR_TEXT: Record<string, string> = {
   upgrade_required: "This version of free-pi-cli is no longer supported. Do not retry; tell the user to update the CLI, and continue without this tool.",
   payload_too_large: "The request was too large for the server. Do not retry the same file; use a smaller image and continue without this tool.",
   region_unavailable: "Freepi is not available in this region. Do not retry; continue without this tool.",
-  image_input_disabled: "Image reading is turned off on the server right now. Do not retry; continue without this tool.",
-  image_input_not_allowed: "Image reading usually needs a linked GitHub account and a Freepi account at least 7 days old, or any credit purchase. Do not retry; explain this to the user and continue without this tool.",
+  image_input_disabled: "Image reading is temporarily turned off on the server right now. Do not retry; continue without this tool.",
+  image_input_not_allowed: "Image reading is not available for this account right now (it usually needs a linked GitHub account at least 7 days old, or any credit purchase). Do not retry; explain this to the user and continue without this tool.",
   image_input_unreadable: "An image in the request could not be read for checking. Do not retry the same call; continue without this tool.",
   image_rejected: "This image cannot be used. Do not retry; continue without it.",
-  image_unscreenable: "This image could not be checked, so it cannot be sent. Do not retry the same file; continue without this tool.",
-  image_screen_unavailable: "The image check is unavailable right now. You may retry once; otherwise continue without this tool.",
-  attribution_unavailable: "Image reads are unavailable right now. You may retry once; otherwise continue without this tool.",
+  image_unscreenable: "This image could not be checked (unsupported format, animation, oversized dimensions, or corrupted file). Convert or resize it to a static PNG, JPEG, or WebP and do not retry the same file.",
+  image_screen_unavailable: "The image safety check is offline right now due to a temporary server outage (not an account restriction). You may retry once; otherwise continue without this tool.",
+  attribution_unavailable: "Image reads are offline right now due to a temporary server outage (not an account restriction). You may retry once; otherwise continue without this tool.",
 };
 
 function mediaType(b: Buffer): string | undefined {

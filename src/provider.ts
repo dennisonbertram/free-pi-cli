@@ -30,7 +30,7 @@ const CONTEXT_WINDOWS: Record<string, number> = {
   "ling-3.1-flash": 420_000, "solar-mini-4": 420_000, "fusion": 420_000, "🧨 fusion": 420_000,
   "gemini-4-hydrogen": 420_000, "gemini-4-argon": 420_000, "gemini-4-argon-flex": 420_000,
   "ling-3.0-tiny": 262_144, "ling-3.0-flash": 262_144, "qwen3.5-35b-darkbloom": 262_144, "gpt-oss-20b": 131_072,
-  "qwen3.7-flash": 185_000, "gpt-6.2-astra": 195_000,
+  "qwen3.7-flash": 185_000, "gpt-6.2-astra": 195_000, "gpt-6.3-astra": 195_000,
   // Savant 1.4: 4M-token window; the server caps it at 4,000,000 estimated tokens (prompt-size-cap-savant-1-4), 85% of that here.
   "savant-1.4": 3_400_000,
   // Real windows unverified; pinned low until confirmed.

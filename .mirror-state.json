@@ -66,7 +66,7 @@
     "src/project-trust.ts": "420c356a0a38f2e0ea52f5c2b0e62215fe11562fcc71375e01320546f1f5ac8f",
     "src/prompt.ts": "eb7b360e2ac831e2a22a3f81e3e5b1c544b5282e3300cea279ebb75bd7b3d84a",
     "src/provider-lock.ts": "0ed3502e26c5ba2dc60e092cf13ad1ceb85b3657818b17f1718ac51350d11149",
-    "src/provider.ts": "ef95486f7a3fe38949eab85b55dafd41634e7fabfa78c3f841ab7877aa3642cf",
+    "src/provider.ts": "0fdfe4b3843efabe29f734e48ac70eea8a73d127ca11f46e336f5d04589d4b04",
     "src/real-spawn.ts": "5175f67a35533c9fcee2f62cfbd8fabb0d20cea8c2d7b7b9edbd655b2d0ff772",
     "src/redeem-tool.ts": "d51deacec9bb5c603bc7a7571e3a04ea28323d1fc34b28db8c208bfd0f9f008d",
     "src/refill-card.ts": "1c417495d148d50721d3fb28263fddc250cdeb2be1c2a31db91659da37cb782e",

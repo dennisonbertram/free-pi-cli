@@ -169,6 +169,8 @@ export interface SubagentsOptions {
   fusionIds: FusionIds;
   /** True when the cached /me shows purchased credit. */
   hasCredit: () => boolean;
+  /** Optional subscription to allowance-cache refreshes (re-syncs active subagent tools mid-session or after async /me). */
+  subscribe?: (onChange: () => void) => () => void;
   /** Extensions for one subagent session: provider (with x-freepi-subagent), tool guard, bash/read aliases. */
   extensionsFor: (subSessionId: string) => InlineExtension[];
   /**
@@ -288,7 +290,9 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
       };
 
       // ---- gating (fusion's syncPlanTool pattern) ----
+      let latestModel: { id: string; provider?: string } | undefined;
       const syncTools = (model: { id: string; provider?: string } | undefined) => {
+        latestModel = model;
         parentModelId = model?.id;
         parentProvider = model?.provider;
         const on = subagentsAvailable(model?.id, opts.hasCredit());
@@ -297,11 +301,16 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
         const names = [SUBAGENT_TOOL, SEND_MESSAGE_TOOL];
         pi.setActiveTools(on ? [...active, ...names.filter((n) => !active.includes(n))] : active.filter((n) => !names.includes(n)));
       };
+      const unsubscribe = opts.subscribe?.(() => syncTools(latestModel));
       pi.on("session_start", (_e, ctx) => syncTools(ctx.model));
       pi.on("model_select", (e) => syncTools(e.model));
       // Credit can be bought mid-session; the cached /me refreshes after each turn.
       pi.on("before_agent_start", (_e, ctx) => syncTools(ctx.model));
+      pi.on("turn_end", (_e, ctx) => {
+        if (ctx?.model) syncTools(ctx.model);
+      });
       pi.on("session_shutdown", () => {
+        unsubscribe?.();
         for (const s of subs.values()) s.session.dispose();
         subs.clear();
       });

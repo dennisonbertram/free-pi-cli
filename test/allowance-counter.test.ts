@@ -6,6 +6,7 @@ import {
   installModelAllowanceHandler,
   lowAllowanceWarning,
   notifyAllowance,
+  onAllowanceChange,
   resetAllowanceCache,
   updateAllowanceCache,
 } from "../src/allowance-counter";
@@ -125,5 +126,51 @@ describe("credit tiers /model status", () => {
     resetAllowanceCache();
     updateAllowanceCache({ remaining_credits_today: 1, allowance_credits: 2, refill_at: "2026-11-05T00:00:00Z", premium_credits: 8_000, visible_allowance: false });
     expect(allowanceLine()).toBeUndefined();
+  });
+});
+
+describe("zero-credit spare-capacity wording and credit cache helpers (#2217, #2380)", () => {
+  test("fallback lane clarifies running on spare capacity in allowanceLine and allowanceStatus without dollar amounts", () => {
+    resetAllowanceCache();
+    updateAllowanceCache({
+      remaining_credits_today: 0,
+      allowance_credits: 15_000,
+      refill_at: refill,
+      lane: "fallback",
+      visible_allowance: true,
+    });
+    expect(allowanceLine(undefined, "America/Los_Angeles")).toBe("0 credits left today · running on spare capacity · resets 5:00 PM PDT");
+    expect(allowanceStatus(undefined, "America/Los_Angeles")).toBe("0 credits left today · running on spare capacity · resets 5:00 PM PDT");
+    expect(allowanceLine(undefined, "America/Los_Angeles")).not.toContain("$");
+
+    updateAllowanceCache({
+      remaining_credits_today: 0,
+      allowance_credits: 15_000,
+      refill_at: refill,
+      lane: "fallback",
+      credit_tiers: true,
+      premium_credits: 0,
+      premium_get_line: "Buy: /buy-credits",
+      visible_allowance: true,
+    });
+    expect(allowanceLine(undefined, "America/Los_Angeles")).toBe(
+      "0 credits · running on spare capacity · 0 premium credits\nGet premium credits: Buy: /buy-credits",
+    );
+  });
+
+  test("credit_usd fallback and owner_unlimited populate cache and notify listeners", () => {
+    resetAllowanceCache();
+    let calls = 0;
+    const unsub = onAllowanceChange(() => calls++);
+    updateAllowanceCache({ remaining_credits_today: 100, allowance_credits: 100, credit_usd: 5 });
+    expect(getAllowanceCache()?.boughtCredits).toBe(50_000);
+    expect(calls).toBe(1);
+    updateAllowanceCache({ remaining_credits_today: 100, allowance_credits: 100, owner_unlimited: true });
+    expect(getAllowanceCache()?.ownerUnlimited).toBe(true);
+    expect(calls).toBe(2);
+    unsub();
+    updateAllowanceCache({ remaining_credits_today: 50, allowance_credits: 100 });
+    expect(calls).toBe(2);
+    resetAllowanceCache();
   });
 });

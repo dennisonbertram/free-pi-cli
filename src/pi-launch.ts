@@ -97,7 +97,7 @@ import { installRetryErrorCollapse, installRetryFailedLine } from "./retry-faile
 import { chatCacheKey, sameKey } from "./chat-cache";
 import { decideProjectTrustInteractive, projectTrustForCwd } from "./project-trust";
 import { formatLowAllowanceCard, suppressCardOnAllowanceMismatch, reportRefillCardShown, type RefillCardSession } from "./refill-card";
-import { getAllowanceCache, installModelAllowanceHandler, updateAllowanceCache } from "./allowance-counter";
+import { getAllowanceCache, installModelAllowanceHandler, onAllowanceChange, updateAllowanceCache } from "./allowance-counter";
 import { createSubagentsExtension, SEND_MESSAGE_TOOL, SUBAGENT_TOOL, SUBMIT_PLAN_TOOL } from "./subagents";
 import { normalizeOrigin } from "./credentials";
 import { createSessionAuth, type SessionAuth } from "./session-auth";
@@ -284,6 +284,15 @@ export function freeCatalogModels(opts: LaunchOptions): Array<{ provider: string
   return (opts.models ?? [])
     .filter((m) => m.access === "free_unlimited" || m.name.includes(FREE_LABEL))
     .map((m) => ({ provider: m.section === "defense" ? DEFENSE_PROVIDER_NAME : PROVIDER_NAME, id: m.id }));
+}
+
+/** Models usable for compaction fallback: free_unlimited first, then any regular free-allowance main model when none is unlimited. */
+export function compactFreeModels(opts: LaunchOptions): Array<{ provider: string; id: string }> {
+  const unlimited = freeCatalogModels(opts);
+  if (unlimited.length > 0) return unlimited;
+  return (opts.models ?? [])
+    .filter((m) => m.access === "free" && m.section !== "defense" && m.section !== "private")
+    .map((m) => ({ provider: PROVIDER_NAME, id: m.id }));
 }
 
 // The exact, closed set of tool names the shipped distro ever
@@ -540,13 +549,18 @@ export function buildRuntimeOptions(
   // The startup /me body, handed out once per consumer (a later /new or /model asks /me afresh) and only while it is
   // recent and still the signed-in account's.
   const STARTUP_ME_MAX_AGE_MS = 30_000;
+  const isFreshStartupMe = (s: LaunchOptions["startupMe"]): s is NonNullable<LaunchOptions["startupMe"]> =>
+    Boolean(s && Date.now() - s.at < STARTUP_ME_MAX_AGE_MS && s.jwt === auth.getJwt());
+  if (isFreshStartupMe(opts.startupMe)) {
+    updateAllowanceCache(opts.startupMe.me as Parameters<typeof updateAllowanceCache>[0]);
+  }
   const startupMeOnce = () => {
     let used = false;
     return (): MeResponse | undefined => {
       const s = opts.startupMe;
-      if (used || !s) return undefined;
+      if (used || !isFreshStartupMe(s)) return undefined;
       used = true;
-      return Date.now() - s.at < STARTUP_ME_MAX_AGE_MS && s.jwt === auth.getJwt() ? (s.me as MeResponse) : undefined;
+      return s.me as MeResponse;
     };
   };
 
@@ -841,7 +855,20 @@ export function buildRuntimeOptions(
     sessionId,
     agentDir: opts.agentDir,
     fusionIds: resolveFusionIds(models.map((m) => m.id), opts.fusion),
-    hasCredit: () => (getAllowanceCache()?.boughtCredits ?? 0) > 0,
+    hasCredit: () => {
+      const c = getAllowanceCache();
+      if ((c?.boughtCredits ?? 0) > 0 || c?.ownerUnlimited === true) return true;
+      const s = opts.startupMe;
+      if (isFreshStartupMe(s)) {
+        const me = s.me as { owner_unlimited?: unknown; premium_bought_credits?: unknown; bought_credits?: unknown; credit_usd?: unknown };
+        if (me.owner_unlimited === true) return true;
+        if (typeof me.premium_bought_credits === "number" && me.premium_bought_credits > 0) return true;
+        if (typeof me.bought_credits === "number" && me.bought_credits > 0) return true;
+        if (typeof me.credit_usd === "number" && me.credit_usd > 0) return true;
+      }
+      return false;
+    },
+    subscribe: onAllowanceChange,
     // The same key store, origin guard and free-pi binding as the lead, never pi's default auth.json runtime.
     createModelRuntime: () => createGuardedModelRuntime({ agentDir: opts.agentDir, backend: opts.keyBackend ?? noKeyBackend(), freePi: freePiEndpoint(opts) }),
     extensionsFor: (subSessionId) => [
@@ -908,7 +935,7 @@ export function buildRuntimeOptions(
     createCheckpointsExtension({ sessionId }),
     // Reacts to a compaction that failed at the token cap (retries once with a brevity instruction)
     // or on a model limit/credit refusal (temporarily compacts on a free model, then restores).
-    createCompactFallbackExtension({ freeModels: () => freeCatalogModels(opts), limitTracker }),
+    createCompactFallbackExtension({ freeModels: () => compactFreeModels(opts), limitTracker }),
     createLoopGuardExtension({ terminal: tty.stdin && tty.stdout }),
     headerExtension,
     createYearRecapExtension({

@@ -712,7 +712,7 @@ describe("meter: server-supplied notice (#225)", () => {
     expect(await run({})).toBe("14,613 credits");
   });
 
-  test("Phase 0: fallback lane shows '0 credits · spare capacity' in the footer plus the spare-capacity notice", async () => {
+  test("Phase 0: fallback lane shows '0 credits · running on spare capacity' in the footer plus the spare-capacity notice", async () => {
     const { ctx, widgetCalls, statusCalls } = fakeCtx();
     await renderMeter(
       deps(
@@ -726,7 +726,7 @@ describe("meter: server-supplied notice (#225)", () => {
       ),
       ctx,
     );
-    expect(statusCalls.at(-1)).toEqual({ key: METER_STATUS_KEY, text: "0 credits · spare capacity" });
+    expect(statusCalls.at(-1)).toEqual({ key: METER_STATUS_KEY, text: "0 credits · running on spare capacity" });
     expect(widgetCalls.at(-1)!.content).toEqual(["You're out of free credits for today. You can keep working on our spare capacity while it lasts, or use /buy-credits to keep going at full speed."]);
   });
 
@@ -817,7 +817,7 @@ describe("meter: low-credit and slow-lane nudges", () => {
   test("slow lane: footer plus warning widget with link", async () => {
     const { ctx, widgetCalls, statusCalls } = colorCtx();
     await renderMeter(deps(me(0, { lane: "fallback" })), ctx);
-    expect(statusCalls.at(-1)!.text).toBe("<muted>0 credits · spare capacity</muted>");
+    expect(statusCalls.at(-1)!.text).toBe("<muted>0 credits · running on spare capacity</muted>");
     expect(widgetCalls.at(-1)!.content).toEqual([`<warning>You're out of free credits for today. You can keep working on our spare capacity while it lasts, or use /buy-credits to keep going at full speed. · Buy more: ${link("freepi.ai/buy")}</warning>`]);
   });
 });

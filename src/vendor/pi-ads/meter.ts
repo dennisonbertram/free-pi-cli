@@ -77,6 +77,13 @@ export async function renderMeter(
   opts: { now?: number; columns?: number; /** An already-fetched /me body; skips the request. */ me?: MeResponse } = {},
 ): Promise<void> {
   const me = opts.me ?? (await fetchMe(deps));
+  if (opts.me && me) {
+    try {
+      deps.onMe?.(me);
+    } catch {
+      // cache update must never break the meter
+    }
+  }
   if (!me) {
     // A failed /me (timeout, 5xx) keeps the last footer and widget, but only for the
     // same account: after a login switch they would show the old balance and buy link.
@@ -122,7 +129,11 @@ export async function renderMeter(
   // Phase 0: credits, never dollars, for free usage. Server-owned fields
   // (optional so an older /me still falls through to the pre-Phase-0 hide).
   if (me.lane === "fallback") {
-    ctx.ui.setStatus(METER_STATUS_KEY, reward ?? theme.fg("muted", `0 credits · ${SLOW_LANE_METER_LINE}`));
+    const tiered = me.credit_tiers === true && typeof me.premium_credits === "number";
+    const fallbackStatus = tiered
+      ? `0 credits · ${SLOW_LANE_METER_LINE}   ${me.premium_credits!.toLocaleString("en-US")} premium credits`
+      : `0 credits · ${SLOW_LANE_METER_LINE}`;
+    ctx.ui.setStatus(METER_STATUS_KEY, reward ?? theme.fg("muted", fallbackStatus));
     ctx.ui.setWidget(METER_WIDGET_ID, [
       renderWarningLine(`${SLOW_LANE_NOTICE}${buyMore(me.buy_url)}`, theme),
     ]);

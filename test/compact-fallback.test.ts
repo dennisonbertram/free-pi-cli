@@ -22,11 +22,11 @@ afterAll(() => {
 
 const tmp = (p: string) => mkdtempSync(join(tmpdir(), p));
 const frame = (c: unknown) => `data: ${JSON.stringify(c)}\n\n`;
-function reply(finish: "stop" | "length", text: string): Response {
+function reply(finish: "stop" | "length", text: string, promptTokens = 100): Response {
   const base = { id: "r", object: "chat.completion.chunk", created: 1, model: "particle" };
   const body =
     frame({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }] }) +
-    frame({ ...base, usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 }, choices: [{ index: 0, delta: {}, finish_reason: finish }] }) +
+    frame({ ...base, usage: { prompt_tokens: promptTokens, completion_tokens: 50, total_tokens: promptTokens + 50 }, choices: [{ index: 0, delta: {}, finish_reason: finish }] }) +
     "data: [DONE]\n\n";
   return new Response(body, { headers: { "content-type": "text/event-stream" } });
 }
@@ -181,4 +181,70 @@ describe("compaction on a limit-blocked model falls back to a free model", () =>
     expect(session.model?.id).toBe("deepseek-v4.1-flash-1017-ultrafast");
     expect(notices.some((n) => /compacted using particle/i.test(n.message))).toBe(true);
   });
+
+  test("auto-compaction refused with 403 model_requires_credits falls back via agent_settled to a regular free model and restores the premium model (#2523)", async () => {
+    const requestedModels: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        if (new URL(req.url).pathname !== "/v1/chat/completions") return new Response("nf", { status: 404 });
+        const body = (await req.json()) as { model?: string; messages?: Array<{ role?: string; content?: unknown }> };
+        requestedModels.push(body.model ?? "");
+        const isSummarization = JSON.stringify(body.messages ?? []).includes("conversation to summarize");
+        if (body.model === "deepseek-v4-pro" && isSummarization) {
+          return Response.json(
+            {
+              code: "model_requires_credits",
+              message: "This model needs premium credits. Get premium credits with /buy-credits, or switch to Particle-1 with /model.",
+            },
+            { status: 403 },
+          );
+        }
+        return reply("stop", isSummarization ? "COMPACTED SUMMARY" : "MAIN TURN OK", isSummarization ? 100 : 410_000);
+      },
+    });
+    cleanup.push(() => void server.stop(true));
+    const opts: LaunchOptions = {
+      baseUrl: server.url.toString().replace(/\/$/, ""),
+      jwt: "test-jwt",
+      agentDir: tmp("fp-cf-auto-agentdir-"),
+      models: [
+        { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", access: "free", tier: "regular" },
+        { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", access: "premium_only", tier: "premium" },
+      ],
+    };
+    const cwd = tmp("fp-cf-auto-cwd-");
+    const { settingsManager, resourceLoaderOptions, tools } = buildRuntimeOptions(opts, "sess-auto-403");
+    const services = await createAgentSessionServices({ cwd, agentDir: opts.agentDir, settingsManager, resourceLoaderOptions });
+    const sessionManager = SessionManager.inMemory(cwd);
+    const pro = services.modelRuntime.getModel(PROVIDER_NAME, "deepseek-v4-pro")!;
+    const { session } = await createAgentSessionFromServices({ services, sessionManager, tools: [...tools], model: pro });
+    const notices: Array<{ message: string; level?: string }> = [];
+    await session.bindExtensions({
+      uiContext: { notify: (message: string, level?: string) => notices.push({ message, level }) } as never,
+    });
+    cleanup.push(() => session.dispose());
+    const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+    const big = "word ".repeat(1_600);
+    for (let i = 0; i < 40; i++) {
+      sessionManager.appendMessage({ role: "user", content: [{ type: "text", text: `req ${i} ${big}` }], timestamp: Date.now() });
+      sessionManager.appendMessage({
+        role: "assistant", content: [{ type: "text", text: `ans ${i} ${big}` }], api: pro.api, provider: pro.provider, model: pro.id, usage, stopReason: "stop", timestamp: Date.now(),
+      } as never);
+    }
+
+    await session.prompt("continue the task");
+    for (let i = 0; i < 200 && sessionManager.getEntries().filter((e) => e.type === "compaction").length === 0; i++) {
+      await Bun.sleep(25);
+    }
+    for (let i = 0; i < 40 && session.model?.id !== "deepseek-v4-pro"; i++) {
+      await Bun.sleep(25);
+    }
+
+    expect(requestedModels).toContain("deepseek-v4-pro");
+    expect(requestedModels).toContain("deepseek-v4.1-flash");
+    expect(sessionManager.getEntries().filter((e) => e.type === "compaction")).toHaveLength(1);
+    expect(session.model?.id).toBe("deepseek-v4-pro");
+    expect(notices.some((n) => /compacted using deepseek-v4\.1-flash/i.test(n.message))).toBe(true);
+  }, 20_000);
 });

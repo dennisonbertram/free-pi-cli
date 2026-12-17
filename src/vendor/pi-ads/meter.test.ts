@@ -221,6 +221,13 @@ describe("credit tiers footer", () => {
     const { widgets } = await run(me({ credit_tiers: true, premium_credits: 5_000, premium_expiring_credits: 5_000, premium_expires_at: "2026-11-04T20:00:00Z" }), Date.parse("2026-11-04T12:00:00Z"));
     expect(widgets.at(-1)).toMatch(/^5,000 premium credits expire today at 3:00 PM ET/);
   });
+  test("flag on with fallback lane: footer clarifies running on spare capacity alongside premium credits without dollar amounts", async () => {
+    const { statuses, widgets } = await run(me({ credit_tiers: true, lane: "fallback", remaining_credits_today: 0, premium_credits: 0, bonus_credits: 0 }));
+    expect(statuses.at(-1)).toBe("0 credits · running on spare capacity   0 premium credits");
+    expect(widgets.at(-1)).toContain("spare capacity");
+    expect(statuses.at(-1)).not.toContain("$");
+    expect(widgets.at(-1)).not.toContain("$");
+  });
 });
 
 describe("transient /me failure", () => {
@@ -272,16 +279,24 @@ describe("transient /me failure", () => {
 
 describe("startup /me snapshot (#1912)", () => {
   beforeEach(resetMeterState);
-  test("renders from the given /me body without a request", async () => {
+  test("renders from the given /me body without a request and forwards it to onMe", async () => {
     const statuses: Array<string | undefined> = [];
+    const seenMe: unknown[] = [];
     const ctx = {
       ui: { setStatus: (_k: string, v: string | undefined) => statuses.push(v), setWidget: () => {}, theme: { fg: (_c: string, t: string) => t, bold: (t: string) => t } },
     } as unknown as ExtensionContext;
     let requests = 0;
-    const deps = { baseUrl: "https://api.test", sessionId: "s", getToken: () => "t", fetchImpl: (async () => { requests++; return Response.json({}); }) as unknown as typeof fetch };
+    const deps = {
+      baseUrl: "https://api.test",
+      sessionId: "s",
+      getToken: () => "t",
+      onMe: (body: unknown) => seenMe.push(body),
+      fetchImpl: (async () => { requests++; return Response.json({}); }) as unknown as typeof fetch,
+    };
     const me = { remaining_usd_today: 1, credit_usd: 0, remaining_credits_today: 12_400, allowance_credits: 15_000, refill_at: "2026-11-05T00:00:00Z" } as never;
     await renderMeter(deps, ctx, { now: Date.parse("2026-11-04T00:00:00Z"), me });
     expect(requests).toBe(0);
+    expect(seenMe).toEqual([me]);
     expect(statuses.some((v) => v?.includes("12,400"))).toBe(true);
   });
 });

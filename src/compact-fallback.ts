@@ -11,7 +11,7 @@
 // model call: the retry is a manual compaction, and a failed manual compaction is never
 // retried, so there is no loop. If the retry also fails, or the user's own /compact hit the
 // cap, the user gets one clear next step instead.
-import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { withoutModelPersistence } from "./default-model";
 import { parseErrorEnvelope, type ActiveLimitTracker } from "./error-notice";
 
@@ -23,10 +23,16 @@ export const COMPACT_LIMIT_CODES = new Set([
   "model_at_capacity",
   "model_requires_credits",
   "premium_allowance",
+  "insufficient_credits",
   "daily_cap",
   "rolling_cap",
   "queue_wait",
 ]);
+
+function parseCompactionEnvelope(msg: string) {
+  const m = msg.match(/(\d{3})(?::)?\s*(\{[\s\S]*\})\s*$/);
+  return parseErrorEnvelope(m ? `${m[1]}: ${m[2]}` : msg);
+}
 
 /** Extra instruction on the retry: the same call that hit the cap gets a smaller target, not a bigger one. */
 export const BRIEF_INSTRUCTIONS =
@@ -44,6 +50,8 @@ export interface CompactFallbackOptions {
   now?: () => number;
 }
 
+type ModelRef = NonNullable<ExtensionContext["model"]>;
+
 export function createCompactFallbackExtension(opts: CompactFallbackOptions = {}): InlineExtension {
   const now = opts.now ?? Date.now;
   return {
@@ -51,6 +59,85 @@ export function createCompactFallbackExtension(opts: CompactFallbackOptions = {}
     factory(pi: ExtensionAPI) {
       // True while the retry this extension requested is running; its own outcome is reported by onError/onComplete.
       let retrying = false;
+      // Set when auto-compaction failed while the agent run was still winding down; flushed once agent_settled makes pi idle.
+      let pending: { current: ModelRef; freeModel: ModelRef } | undefined;
+
+      const attemptPending = (ctx: ExtensionContext) => {
+        if (!pending || retrying || !ctx.isIdle()) return;
+        if (opts.limitTracker && (opts.limitTracker.isAccountLimitActive(now()) || opts.limitTracker.isFreeModelLimitActive(now()))) {
+          pending = undefined;
+          return;
+        }
+        const { current, freeModel } = pending;
+        // Leave a model the user switched to manually alone.
+        if (ctx.model?.provider !== current.provider || ctx.model?.id !== current.id) {
+          pending = undefined;
+          return;
+        }
+        pending = undefined;
+        retrying = true;
+        const restore = async () => {
+          // Leave a model the user picked during the compaction alone.
+          if (ctx.model?.provider === freeModel.provider && ctx.model?.id === freeModel.id) {
+            try {
+              await withoutModelPersistence(() => pi.setModel(current));
+            } catch {
+              /* best-effort restore */
+            }
+          }
+        };
+        void withoutModelPersistence(() => pi.setModel(freeModel))
+          .then((switched) => {
+            if (!switched) {
+              retrying = false;
+              return;
+            }
+            if (!ctx.isIdle()) {
+              // A turn started while the model switched: compacting now would abort it.
+              void restore().finally(() => {
+                retrying = false;
+              });
+              return;
+            }
+            ctx.compact({
+              onComplete: () => {
+                void restore().finally(() => {
+                  retrying = false;
+                  ctx.ui.notify(`Session compacted using ${freeModel.id} (your current model was at its limit).`, "info");
+                });
+              },
+              onError: (error) => {
+                const errEnv = parseCompactionEnvelope(error.message);
+                if (errEnv) opts.limitTracker?.record(errEnv, true, now());
+                void restore().finally(() => {
+                  retrying = false;
+                  if (/cancel/i.test(error.message)) return;
+                  ctx.ui.notify(`The session could not be compacted. ${NEXT_STEP}`, "warning");
+                });
+              },
+            });
+          })
+          .catch(() => {
+            retrying = false;
+          });
+      };
+
+      pi.on("before_agent_start", (event) => {
+        if ((event as { messageType?: string }).messageType === "user") pending = undefined;
+      });
+      pi.on("session_compact", () => {
+        pending = undefined;
+      });
+      pi.on("session_start", () => {
+        pending = undefined;
+      });
+      pi.on("session_shutdown", () => {
+        pending = undefined;
+      });
+      pi.on("agent_settled", (_event, ctx) => {
+        if (pending && !retrying) setTimeout(() => attemptPending(ctx), 0);
+      });
+
       pi.on("session_compact_failed", (event, ctx) => {
         if (event.aborted || retrying) return;
         const msg = event.errorMessage ?? "";
@@ -58,9 +145,8 @@ export function createCompactFallbackExtension(opts: CompactFallbackOptions = {}
         // Path 1: the current model rejected compaction because of a limit/capacity/credit rule.
         // pi wraps compaction errors with prefixes like "Compaction failed: Summarization failed: <status>: <json>".
         // Schedule after session_compact_failed returns so the failed compaction finishes unwinding
-        // before we switch to a free model, run compaction, and restore the user's model.
-        const rawEnvelope = msg.match(/(\d{3}: \{[\s\S]*\})\s*$/)?.[1] ?? msg;
-        const env = parseErrorEnvelope(rawEnvelope);
+        // (and for auto-compaction, wait until agent_settled makes pi idle) before switching to a free model.
+        const env = parseCompactionEnvelope(msg);
         if (env && COMPACT_LIMIT_CODES.has(env.code) && opts.freeModels) {
           const t = now();
           if (opts.limitTracker && (opts.limitTracker.isAccountLimitActive(t) || opts.limitTracker.isFreeModelLimitActive(t))) return;
@@ -72,61 +158,10 @@ export function createCompactFallbackExtension(opts: CompactFallbackOptions = {}
             opts.limitTracker?.record(env, true, t);
             return;
           }
-          const freeRef = free[0];
-          const freeModel = freeRef ? ctx.modelRegistry.find(freeRef.provider, freeRef.id) : undefined;
+          const freeModel = free.map((f) => ctx.modelRegistry.find(f.provider, f.id)).find((m) => m !== undefined);
           if (!freeModel) return;
-          retrying = true;
-          const restore = async () => {
-            // Leave a model the user picked during the compaction alone.
-            if (ctx.model?.provider === freeModel.provider && ctx.model?.id === freeModel.id) {
-              try {
-                await withoutModelPersistence(() => pi.setModel(current));
-              } catch {
-                /* best-effort restore */
-              }
-            }
-          };
-          setTimeout(() => {
-            // ctx.compact() aborts a running turn: only compact when pi is idle (a failed pre-turn compaction lets the turn go on).
-            if (!ctx.isIdle()) {
-              retrying = false;
-              return;
-            }
-            void withoutModelPersistence(() => pi.setModel(freeModel))
-              .then((switched) => {
-                if (!switched) {
-                  retrying = false;
-                  return;
-                }
-                if (!ctx.isIdle()) {
-                  // A turn started while the model switched: compacting now would abort it.
-                  void restore().finally(() => {
-                    retrying = false;
-                  });
-                  return;
-                }
-                ctx.compact({
-                  onComplete: () => {
-                    void restore().finally(() => {
-                      retrying = false;
-                      ctx.ui.notify(`Session compacted using ${freeModel.id} (your current model was at its limit).`, "info");
-                    });
-                  },
-                  onError: (error) => {
-                    const errEnv = parseErrorEnvelope(error.message.match(/(\d{3}: \{[\s\S]*\})\s*$/)?.[1] ?? error.message);
-                    if (errEnv) opts.limitTracker?.record(errEnv, true, now());
-                    void restore().finally(() => {
-                      retrying = false;
-                      if (/cancel/i.test(error.message)) return;
-                      ctx.ui.notify(`The session could not be compacted. ${NEXT_STEP}`, "warning");
-                    });
-                  },
-                });
-              })
-              .catch(() => {
-                retrying = false;
-              });
-          }, 0);
+          pending = { current, freeModel };
+          setTimeout(() => attemptPending(ctx), 0);
           return;
         }
 

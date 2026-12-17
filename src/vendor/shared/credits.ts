@@ -131,7 +131,7 @@ export function formatCreditsLeftLine(remaining: number, allowance: number, refi
 export const SLOW_LANE_NOTICE =
   "You're out of free credits for today. You can keep working on our spare capacity while it lasts, or use /buy-credits to keep going at full speed.";
 /** Short footer label for the same state. */
-export const SLOW_LANE_METER_LINE = "spare capacity";
+export const SLOW_LANE_METER_LINE = "running on spare capacity";
 
 /** Seconds until `until`, floored at 0. Used for queue_wait Retry-After. */
 export function secondsUntil(until: Date, now: Date): number {

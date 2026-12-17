@@ -215,6 +215,57 @@ describe("subagent tool: gating", () => {
     const info = session.getAllTools().find((t) => t.name === "subagent") as { exposure?: string } | undefined;
     expect(info?.exposure).toBe("model-only");
   });
+
+  test("tiered account with purchased credits unlocks subagent and send_message immediately from startupMe (#2380)", async () => {
+    resetAllowanceCache();
+    const stub = startStub((r, h) => h.say("hi"));
+    cleanup.push(() => stub.server.stop(true));
+    const opts: LaunchOptions = {
+      baseUrl: stub.baseUrl,
+      jwt: "test-jwt",
+      agentDir: tmp("fp-sub-tiered-startup-"),
+      models: [{ id: "deepseek-v4-pro", name: "Pro", access: "premium_only" }],
+      startupMe: {
+        jwt: "test-jwt",
+        at: Date.now(),
+        me: {
+          remaining_credits_today: 15_000,
+          allowance_credits: 15_000,
+          credit_tiers: true,
+          premium_credits: 50_000,
+          premium_bought_credits: 50_000,
+          premium_gifted_credits: 0,
+        },
+      },
+    };
+    const cwd = tmp("fp-sub-tiered-cwd-");
+    const { settingsManager, resourceLoaderOptions, tools } = buildRuntimeOptions(opts, "sess-tiered-startup");
+    const services = await createAgentSessionServices({ cwd, agentDir: opts.agentDir, settingsManager, resourceLoaderOptions });
+    const { session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory(cwd), tools: [...tools] });
+    await session.bindExtensions({});
+    cleanup.push(() => session.dispose());
+    expect(session.getActiveToolNames()).toContain("subagent");
+    expect(session.getActiveToolNames()).toContain("send_message");
+  });
+
+  test("allowance refresh unlocks subagent tools immediately without waiting for before_agent_start (#2380)", async () => {
+    resetAllowanceCache();
+    const stub = startStub((r, h) => h.say("hi"));
+    cleanup.push(() => stub.server.stop(true));
+    const session = await parentSession(stub.baseUrl, [{ id: "deepseek-v4-pro", name: "Pro", access: "premium_only" }], "sess-tiered-refresh");
+    expect(session.getActiveToolNames()).not.toContain("subagent");
+    expect(session.getActiveToolNames()).not.toContain("send_message");
+
+    updateAllowanceCache({
+      remaining_credits_today: 15_000,
+      allowance_credits: 15_000,
+      credit_tiers: true,
+      premium_credits: 50_000,
+      premium_bought_credits: 50_000,
+    });
+    expect(session.getActiveToolNames()).toContain("subagent");
+    expect(session.getActiveToolNames()).toContain("send_message");
+  });
 });
 
 describe("subagent tool: server refusal", () => {

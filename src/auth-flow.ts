@@ -485,10 +485,16 @@ export interface MeSnapshot {
   consent_version?: string | null;
   guest?: boolean;
   guest_prompt_login?: boolean;
+  credit_usd?: number;
   remaining_credits_today?: number;
   allowance_credits?: number;
   refill_at?: string;
+  lane?: "standard" | "fallback" | "wait";
   bonus_credits?: number;
+  premium_credits?: number;
+  premium_bought_credits?: number;
+  credit_tiers?: boolean;
+  owner_unlimited?: boolean;
   visible_allowance?: boolean;
   guest_requests_remaining?: number;
   guest_near_wall?: boolean;

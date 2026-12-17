@@ -15,6 +15,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Spacer, visibleWidth } from "@earendil-works/pi-tui";
 import { BYO_PROVIDER_IDS, createAdsExtension, createTurnHeaderExtension, isByoProvider, isFreePiRequest } from "@freepi/pi-ads";
+import { readdirSync, type Dirent } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { adOptOutHeaders, buildProviderConfig, webSearchAdHeaders, completionsBaseUrl, DEFENSE_PROVIDER_NAME, HTTP_IDLE_TIMEOUT_MS, MODEL_ID, PRIVATE_PROVIDER_NAME, PROVIDER_NAME, SAFE_TOOLS, splitCatalogModels, type CatalogModel } from "./provider";
@@ -923,6 +924,28 @@ export function getSessionDir(cwd: string, agentDir: string): string {
   return join(resolve(agentDir), "sessions", safePath);
 }
 
+/**
+ * Sibling directories under the same sessions root. Session directories are
+ * named after an encoding of cwd; if that encoding changes between versions,
+ * this folder's older sessions are left behind in a sibling directory.
+ */
+function siblingSessionDirs(sessionDir: string): string[] {
+  const dir = resolve(sessionDir);
+  const root = dirname(dir);
+  // Never walk the filesystem root (e.g. when a caller passes "/sessions").
+  if (root === dirname(root)) return [];
+  let entries: Dirent[] = [];
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries
+    .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+    .map((entry) => join(root, entry.name))
+    .filter((candidate) => resolve(candidate) !== dir);
+}
+
 export interface RecentSessionInfo {
   id: string;
   modified: Date;
@@ -937,9 +960,19 @@ export async function findLatestSession(
   sessionDir: string,
   api: Pick<SessionManagerApi, "list"> = SessionManager,
 ): Promise<RecentSessionInfo | undefined> {
-  const infos = await api.list(cwd, sessionDir);
+  const infos = [...(await api.list(cwd, sessionDir))];
+  // Before the first session is written in this encoding directory, earlier
+  // sessions may still live in a sibling from the previous encoding. Check
+  // there too so --continue and the resume offer do not lose them after an
+  // update.
+  if (infos.length === 0) {
+    for (const dir of siblingSessionDirs(sessionDir)) {
+      const sibling = await api.list(cwd, dir).catch(() => []);
+      infos.push(...sibling);
+    }
+  }
   if (infos.length === 0) return undefined;
-  const latest = [...infos].sort((a, b) => +new Date(b.modified) - +new Date(a.modified))[0];
+  const latest = infos.sort((a, b) => +new Date(b.modified) - +new Date(a.modified))[0];
   if (!latest) return undefined;
   return {
     id: latest.id,
@@ -955,7 +988,7 @@ export interface SessionManagerApi {
   list: typeof SessionManager.list;
 }
 
-/** Resolves the requested logical session using one explicit session directory. */
+/** Resolves the requested logical session, falling back to sibling directories from older cwd encodings. */
 export async function createSessionManager(
   cwd: string,
   sessionDir: string,
@@ -963,12 +996,15 @@ export async function createSessionManager(
   api: SessionManagerApi = SessionManager,
 ): Promise<SessionManager> {
   if (sessionId) {
-    const infos = await api.list(cwd, sessionDir);
-    const info = infos.find((session) => session.id === sessionId);
-    if (!info) {
-      throw new Error(`No session found matching '${sessionId}' in this directory`);
+    const dirs = [sessionDir, ...siblingSessionDirs(sessionDir)];
+    for (let i = 0; i < dirs.length; i++) {
+      const dir = dirs[i]!;
+      // The current directory's errors propagate as before; siblings are best-effort.
+      const infos = i === 0 ? await api.list(cwd, dir) : await api.list(cwd, dir).catch(() => []);
+      const info = infos.find((session) => session.id === sessionId);
+      if (info) return api.open(info.path, sessionDir);
     }
-    return api.open(info.path, sessionDir);
+    throw new Error(`No session found matching '${sessionId}' in this directory`);
   }
   return api.create(cwd, sessionDir);
 }

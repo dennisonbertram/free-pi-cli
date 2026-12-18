@@ -59,6 +59,7 @@ import { EXACT_SEMVER, npmChildEnv, resolveNpmCliPath } from "./npm-cli";
 import { withGlobalInstallLock } from "./self-update";
 import type { ExperimentVariant } from "@freepi/shared";
 import type { VerifiedEnclaveProof } from "./timp-e2ee";
+import { registerGoalMode, type GoalModeOptions } from "./goal-mode";
 
 export interface CreateCommandsOptions {
   baseUrl: string;
@@ -114,6 +115,8 @@ export interface CreateCommandsOptions {
   gift?: boolean;
   /** /login uses the GitHub device code. Defaults to the startup --device-login flag (FREEPI_DEVICE_LOGIN is read by runLoginAuto). */
   forceDevice?: boolean;
+  /** Options for bounded Goal Mode (/goal). */
+  goal?: GoalModeOptions;
 }
 
 /** Command context for /feedback: the notify surface plus the session id and model that go with the report. */
@@ -977,6 +980,7 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
     factory(pi: ExtensionAPI) {
       // 0.3.0: keep /bug listed with a free-pi description (the handler itself is installed in pi-launch.ts).
       registerBugAutocomplete(pi);
+      registerGoalMode(pi, opts.goal);
       // /quit is a pi built-in; /exit runs the same graceful shutdown (session_shutdown, saved session).
       pi.registerCommand("exit", {
         description: "Quit Freepi (same as /quit).",

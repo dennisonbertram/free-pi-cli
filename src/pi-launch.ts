@@ -69,7 +69,8 @@ import { installBottomPin, installCompactUserMessages, installEditorPlaceholder,
 import { createGuestNotesExtension } from "./guest-handoff";
 import { createSourceQuestionExtension } from "./source-question";
 import { createFreePiCommandsExtension, createGuestLoginExtension, installImportHandler, installLoginHandler, installLogoutHandler } from "./commands";
-import { createCheckpointsExtension } from "./checkpoints";
+import { createCheckpointsExtension, type CheckpointsController } from "./checkpoints";
+import { createGoalModeBridge } from "./goal-mode";
 import { getToolModePath } from "./paths";
 import { installModelPicker, orderPicker, setPickerEntries } from "./model-picker";
 import { createHeaderExtension, FREE_LABEL, freeModelBase } from "./header";
@@ -778,6 +779,9 @@ export function buildRuntimeOptions(
     agentDir: opts.agentDir,
   });
 
+  let checkpointsController: CheckpointsController | undefined;
+  const goalBridge = createGoalModeBridge();
+
   // 0.2.6: free-pi's slash commands — /close-other-session, /whats-new, /update.
   // A dedicated extension rather than folding into usage-tool (which stays
   // read-only).
@@ -799,6 +803,12 @@ export function buildRuntimeOptions(
     updateLatest: opts.updateLatest,
     serverWhatsNew: opts.serverWhatsNew,
     getTimpProofs: opts.timpProxy ? () => opts.timpProxy!.getVerifiedProofs() : undefined,
+    goal: {
+      bridge: goalBridge,
+      captureCheckpoint: (cwd, sid) =>
+        checkpointsController ? checkpointsController.captureNow(cwd, sid) : Promise.resolve({ ok: false, reason: "unavailable" }),
+      getCheckpoints: () => checkpointsController?.list() ?? [],
+    },
   });
   const guestLoginExtension: InlineExtension | undefined = opts.guest
     ? createGuestLoginExtension({
@@ -957,11 +967,20 @@ export function buildRuntimeOptions(
     createCostExperimentExtension(opts.costArm),
     toolGuardExtension,
     commandsExtension,
-    createCheckpointsExtension({ sessionId }),
+    createCheckpointsExtension({
+      sessionId,
+      onController: (c) => {
+        checkpointsController = c;
+      },
+    }),
     // Reacts to a compaction that failed at the token cap (retries once with a brevity instruction)
     // or on a model limit/credit refusal (temporarily compacts on a free model, then restores).
     createCompactFallbackExtension({ freeModels: () => compactFreeModels(opts), limitTracker }),
-    createLoopGuardExtension({ terminal: tty.stdin && tty.stdout }),
+    createLoopGuardExtension({
+      terminal: tty.stdin && tty.stdout,
+      shouldResetOnInput: (event) => !goalBridge.consumeAutonomousInput(event),
+      onTrip: (trip) => goalBridge.onLoopGuardTrip(trip),
+    }),
     headerExtension,
     createYearRecapExtension({
       baseUrl: opts.baseUrl,

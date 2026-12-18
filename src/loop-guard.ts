@@ -45,6 +45,8 @@ export interface LoopGuardOptions {
   env?: Record<string, string | undefined>;
   /** Optional observer called whenever the circuit-breaker trips. */
   onTrip?: (trip: LoopTripInfo) => void;
+  /** Optional predicate deciding whether an input event counts as human input that resets loop counters. */
+  shouldResetOnInput?: (event: { source?: string; text?: string }) => boolean;
 }
 
 function isDisabledValue(raw: string | undefined): boolean {
@@ -96,6 +98,7 @@ export function createLoopGuardExtension(opts: LoopGuardOptions = {}): InlineExt
   let bypassed = false;
   let trippedThisRun = false;
   let prompting = false;
+  let suppressNextUserReset = false;
 
   const resetCounters = () => {
     turnsSinceHuman = 0;
@@ -155,16 +158,28 @@ export function createLoopGuardExtension(opts: LoopGuardOptions = {}): InlineExt
     factory(pi: ExtensionAPI) {
       pi.on("session_start", () => {
         bypassed = false;
+        suppressNextUserReset = false;
         resetCounters();
       });
 
-      pi.on("input", () => {
+      pi.on("input", (event) => {
+        if (opts.shouldResetOnInput && !opts.shouldResetOnInput(event as { source?: string; text?: string })) {
+          suppressNextUserReset = true;
+          return;
+        }
+        suppressNextUserReset = false;
         resetCounters();
       });
 
       pi.on("message_start", (event) => {
         const msg = event.message as { role?: string } | undefined;
-        if (msg?.role === "user") resetCounters();
+        if (msg?.role === "user") {
+          if (suppressNextUserReset) {
+            suppressNextUserReset = false;
+            return;
+          }
+          resetCounters();
+        }
       });
 
       pi.on("agent_start", () => {

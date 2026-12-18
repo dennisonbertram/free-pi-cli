@@ -47,6 +47,7 @@ export function helpLines(registered: ReadonlyArray<{ name: string; description?
         { name: "/clear", description: "clear the conversation and start a new session" },
         { name: "/resume", description: "resume a different session" },
         { name: "/compact", description: "summarize the conversation to free up room" },
+        { name: "/goal", description: "run a bounded autonomous goal: /goal <objective> [--steps N] [--minutes M]" },
         { name: "/import", description: "continue a Claude Code, Codex or OpenCode session" },
         { name: "/help", description: "show this list" },
         { name: "/quit", description: "quit Freepi" },

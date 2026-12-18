@@ -285,9 +285,16 @@ export async function restoreShadowCheckpoint(
   return { ok: true, restoredRef: ref, preUndoRef, removedFiles };
 }
 
+export interface CheckpointsController {
+  captureNow: (cwd: string, sessionId: string) => Promise<CheckpointResult>;
+  list: () => readonly CheckpointEntry[];
+}
+
 export interface CreateCheckpointsExtensionOptions {
   sessionId: string;
   cwd?: string;
+  /** Optional callback receiving the live checkpoints controller for coordinated captures (e.g. /goal). */
+  onController?: (controller: CheckpointsController) => void;
 }
 
 function fmtAge(ms: number): string {
@@ -312,11 +319,8 @@ export function createCheckpointsExtension(opts: CreateCheckpointsExtensionOptio
         return sm?.getSessionId?.() || opts.sessionId;
       };
 
-      pi.on("agent_start", (_e, ctx) => {
-        turnRunning = true;
-        const cwd = opts.cwd ?? (ctx as { cwd?: string }).cwd ?? process.cwd();
-        const sid = sessionIdFor(ctx);
-        pending = pending.then(async () => {
+      const captureNow = (cwd: string, sid: string): Promise<CheckpointResult> => {
+        const run = pending.then(async (): Promise<CheckpointResult> => {
           const prevTree = history[history.length - 1]?.treeSha;
           const seq = nextSeq;
           const res = await createShadowCheckpoint(cwd, sid, seq, prevTree);
@@ -324,8 +328,25 @@ export function createCheckpointsExtension(opts: CreateCheckpointsExtensionOptio
             nextSeq = seq + 1;
             history.push(res.entry);
           }
+          return res;
         });
-        return pending;
+        pending = run.then(
+          () => undefined,
+          () => undefined,
+        );
+        return run;
+      };
+
+      opts.onController?.({
+        captureNow,
+        list: () => [...history],
+      });
+
+      pi.on("agent_start", (_e, ctx) => {
+        turnRunning = true;
+        const cwd = opts.cwd ?? (ctx as { cwd?: string }).cwd ?? process.cwd();
+        const sid = sessionIdFor(ctx);
+        return captureNow(cwd, sid).then(() => undefined);
       });
 
       pi.on("agent_end", () => {

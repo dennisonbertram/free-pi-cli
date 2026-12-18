@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readAutoUpdate, readSecretShield, writeSecretShield } from "../src/cli-config";
 import { scanCryptoSpans } from "../src/secret-bip39";
-import { parseSecretShieldKey } from "../src/secret-shield-prompt";
+import {
+  formatSecretShieldPrompt,
+  parseSecretShieldKey,
+  promptSecretShieldInteractive,
+} from "../src/secret-shield-prompt";
 import {
   createPlaceholderRestorer,
   guardSecretShieldRuntime,
@@ -217,5 +221,29 @@ describe("cli-config secretShield & prompt key parser", () => {
     expect(parseSecretShieldKey("n")).toBe("disable");
     expect(parseSecretShieldKey("\x1b")).toBe("disable");
     expect(parseSecretShieldKey("\x03")).toBe("aborted");
+  });
+
+  test("formats rounded card at normal width, unboxed fallback at narrow width, and emits newline after choice", async () => {
+    const wide = formatSecretShieldPrompt({ columns: 80, trueColor: true, noColor: false });
+    expect(wide).toContain("╭─");
+    expect(wide).toContain("Secret Shield");
+    expect(wide).toContain("╰");
+
+    const plain = formatSecretShieldPrompt({ columns: 80, noColor: true });
+    expect(plain).not.toContain("\x1b[");
+    expect(plain).toContain("╭─");
+
+    const narrow = formatSecretShieldPrompt({ columns: 45, noColor: true });
+    expect(narrow).not.toContain("╭─");
+    expect(narrow).toContain("Secret Shield");
+
+    const written: string[] = [];
+    const choice = await promptSecretShieldInteractive(
+      (t) => written.push(t),
+      async () => "y",
+    );
+    expect(choice).toBe("enable");
+    expect(written.join("")).toContain("Secret Shield enabled");
+    expect(written.join("").endsWith("\n\n")).toBe(true);
   });
 });

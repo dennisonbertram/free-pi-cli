@@ -576,6 +576,8 @@ export const ClientVersionResponseSchema = z.object({
         note: z.string().nullable().optional(),
         // Sent as true only, on a model that is listed but refuses every request.
         unavailable: z.boolean().optional(),
+        // True when the model accepts direct image inputs in /v1/chat/completions (otherwise the CLI uses look_at_image).
+        vision: z.boolean().optional(),
         // Optional model checkpoint / snapshot label (e.g. "1214"). Absent when unknown or omitted.
         checkpoint: z.string().optional(),
         // Only OpenRouter-routed rows; lets the website look up public model stats.

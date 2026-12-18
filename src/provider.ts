@@ -102,6 +102,8 @@ export interface CatalogModel {
   access?: "free_unlimited" | "free" | "premium_only";
   usage_x?: string | null;
   unavailable?: boolean;
+  /** True when the server marks this model as accepting direct image inputs (otherwise text-only + look_at_image). */
+  vision?: boolean;
   /** Optional model checkpoint / snapshot label (e.g. "1214"). Absent when unknown or omitted. */
   checkpoint?: string;
   /** Premium rows: billed whole credits per million input / output tokens (big-turn warning). */
@@ -167,7 +169,7 @@ export function buildProviderConfig(
       // pi switches the system prompt to the `developer` role for reasoning models; keep `system`,
       // which the server's prompt-cache breakpoint and the upstream models expect.
       compat: { supportsDeveloperRole: false },
-      input: ["text"] as const,
+      input: m.vision ? (["text", "image"] as const) : (["text"] as const),
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: contextWindowFor(m.id),
       maxTokens: MAX_OUTPUT_TOKENS,

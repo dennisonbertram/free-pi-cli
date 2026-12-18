@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { formatPickerDetail, formatPickerRow, isTopGroup, orderPicker, usageSentence, type PickerEntry } from "../src/model-picker";
 
 const E = (id: string, display_name: string, access?: PickerEntry["access"], usage_x?: string | null, checkpoint?: string): PickerEntry => ({
@@ -62,5 +63,20 @@ describe("checkpoint label display (#2726)", () => {
     );
     const withoutUsage = E("custom", "Custom", "free", null, "2025-12-14");
     expect(formatPickerDetail(withoutUsage)).toBe("  Model Name: Custom (2025-12-14)");
+  });
+});
+
+describe("column-aligned /model picker rows", () => {
+  test("aligns access badges and multipliers into uniform columns across emoji and plain names", () => {
+    const a = formatPickerRow(E("a", "DeepSeek V4.1 Flash", "free_unlimited", null), { selected: true, current: false, nameColWidth: 26 });
+    const b = formatPickerRow(E("b", "Hy4 Flash", "free", "0.2"), { selected: false, current: true, nameColWidth: 26 });
+    const c = formatPickerRow(E("c", "✨ Qwen 4 35B A3B", "premium_only", "0.3"), { selected: false, current: false, nameColWidth: 26 });
+    expect(a).toContain("Free Unlimited · limited time");
+    expect(b).toContain("Free");
+    expect(b).toContain("~0.2x");
+    expect(c).toContain("Premium");
+    expect(c).toContain("~0.3x");
+    // Multipliers align at the exact same visual terminal column between free (🔥) and premium (✨) rows
+    expect(visibleWidth(b.slice(0, b.indexOf("~0.2x")))).toBe(visibleWidth(c.slice(0, c.indexOf("~0.3x"))));
   });
 });

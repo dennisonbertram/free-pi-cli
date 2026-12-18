@@ -1,8 +1,9 @@
-// The /model picker (pi's ModelSelectorComponent), reworked for free-pi: free-allowance models on top with a fire emoji, a
-// divider, then everything else; rows show the display name and an access label instead of the catalog id and provider tag.
+// The /model picker (pi's ModelSelectorComponent), reworked for free-pi: free-allowance models on top with a fire emoji,
+// a labeled divider, then premium models; rows are column-aligned (name | access badge | credit multiplier) for fast scanning.
 // The server decides which model is free (`access` on each /client-version model); nothing here names a model.
-// pi 1.2.0 (pinned) gives no hook for this, so the three methods below are wrapped on the prototype, like footer-align.ts does.
+// pi 1.2.0 (pinned) gives no hook for this, so the methods below are wrapped on the prototype, like footer-align.ts does.
 import { ModelSelectorComponent } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 export type Access = "free_unlimited" | "free" | "premium_only";
 export interface PickerEntry {
@@ -69,20 +70,53 @@ const LABEL: Record<Access, [string, string]> = {
 
 const identityStyle = (_c: string, t: string) => t;
 
-/** Formats one row of the /model picker, preserving identical output when `checkpoint` is absent. */
+const LABEL_COMPACT: Record<Access, [string, string]> = {
+  free_unlimited: ["Free Unlimited · limited time", "warning"],
+  free: ["Free", "success"],
+  premium_only: ["Premium", "dim"],
+};
+
+function padRight(text: string, targetCols: number): string {
+  const w = visibleWidth(text);
+  if (w >= targetCols) return text;
+  return `${text}${" ".repeat(targetCols - w)}`;
+}
+
+/** Formats one row of the /model picker. Passing `nameColWidth` enables column-aligned layout (name | badge | multiplier). */
 export function formatPickerRow(
   e: PickerEntry,
-  opts: { selected: boolean; current: boolean; style?: (c: string, t: string) => string },
+  opts: { selected: boolean; current: boolean; style?: (c: string, t: string) => string; nameColWidth?: number; badgeColWidth?: number },
 ): string {
   const style = opts.style ?? identityStyle;
   const name = `${isTopGroup(e) ? "🔥 " : ""}${e.display_name ?? e.id}`;
   const cp = e.checkpoint?.trim();
+  const cursor = opts.selected ? style("accent", "→ ") : "  ";
+  const check = opts.current ? style("accent", "✓ ") : "  ";
+
+  if (typeof opts.nameColWidth === "number" && opts.nameColWidth > 0) {
+    const rawName = cp ? `${name} (${cp})` : name;
+    const trimmed = truncateToWidth(rawName, opts.nameColWidth, "…").replace(/\x1b\[0m/g, "");
+    const paddedName = padRight(trimmed, opts.nameColWidth);
+    const styledName = opts.selected ? style("accent", paddedName) : paddedName;
+    if (!e.access) {
+      const defense = e.defense ? `  ${style("muted", "defense")}` : "";
+      return `${cursor}${check}${styledName}${defense}`;
+    }
+    const [label, color] = LABEL_COMPACT[e.access];
+    const hasMult = e.access !== "free_unlimited" && Boolean(e.usage_x);
+    const badgeW = opts.badgeColWidth ?? 9;
+    const paddedLabel = hasMult ? padRight(label, badgeW) : label;
+    const mult = hasMult ? `  ${style("muted", `${e.usage_x!.startsWith("<") ? "" : "~"}${num(e.usage_x!)}x`)}` : "";
+    const defense = e.defense ? `  ${style("muted", "defense")}` : "";
+    return `${cursor}${check}${styledName}  ${style(color, paddedLabel)}${mult}${defense}`;
+  }
+
   const checkpoint = cp ? ` ${style("muted", `(${cp})`)}` : "";
   const [label, color] = e.access ? LABEL[e.access] : ["", "dim"];
   const x = e.access !== "free_unlimited" && e.usage_x ? ` ${e.usage_x.startsWith("<") ? "" : "~"}${num(e.usage_x)}x` : "";
   const tag = e.access ? ` ${style(color, `[${label}]${x}`)}` : "";
   const defense = e.defense ? ` ${style("muted", "[defense]")}` : "";
-  return `${opts.selected ? style("accent", "→ ") : "  "}${opts.current ? style("accent", "✓ ") : "  "}${opts.selected ? style("accent", name) : name}${checkpoint}${tag}${defense}`;
+  return `${cursor}${check}${opts.selected ? style("accent", name) : name}${checkpoint}${tag}${defense}`;
 }
 
 /** Formats the `Model Name:` detail line; returns undefined when neither usage sentence nor checkpoint is present. */
@@ -99,11 +133,16 @@ export function formatPickerDetail(
 
 type Item = { provider: string; id: string; model: { name?: string } };
 type Sel = {
+  scope?: string;
   filteredModels: Item[];
   selectedIndex: number;
+  refreshStatusMessage?: string;
+  refreshStatusSuccess?: boolean;
   listContainer: { children: Array<{ text?: string; setText?(t: string): void }> };
   updateList(): void;
   filterModels(q: string): void;
+  getScopeText?(): string;
+  getScopeHintText?(): string;
   currentModel?: { provider: string; id: string };
 };
 
@@ -117,6 +156,16 @@ export function installModelPicker(): void {
   const origFilter = P.filterModels;
   const style = (c: string, t: string) => ((globalThis as Record<symbol, { fg(c: string, t: string): string } | undefined>)[THEME]?.fg(c, t)) ?? t;
 
+  // Compact single-line scope header instead of two stacked lines.
+  P.getScopeText = function (this: Sel) {
+    const allText = this.scope === "all" ? style("accent", "all") : style("muted", "all");
+    const scopedText = this.scope === "scoped" ? style("accent", "scoped") : style("muted", "scoped");
+    return `  ${style("muted", "Scope:")} ${allText} ${style("dim", "|")} ${scopedText}  ${style("dim", "· Tab to switch")}`;
+  };
+  P.getScopeHintText = function () {
+    return "";
+  };
+
   P.filterModels = function (this: Sel, q: string) {
     origFilter.call(this, q);
     // Same grouping among matches: stable partition keeps pi's match ranking inside each group.
@@ -126,6 +175,8 @@ export function installModelPicker(): void {
   };
 
   P.updateList = function (this: Sel) {
+    // Suppress noisy green "Model catalogs refreshed." once refresh succeeds; keep errors/active refresh visible.
+    if (this.refreshStatusSuccess) this.refreshStatusMessage = "";
     origUpdate.call(this);
     const items = this.filteredModels;
     const kids = this.listContainer.children;
@@ -133,6 +184,19 @@ export function installModelPicker(): void {
       const maxVisible = 10;
       const start = Math.max(0, Math.min(this.selectedIndex - Math.floor(maxVisible / 2), items.length - maxVisible));
       const end = Math.min(start + maxVisible, items.length);
+
+      // Compute uniform name column width across visible rows so badges and multipliers form crisp columns.
+      let nameColWidth = 20;
+      for (let i = start; i < end; i++) {
+        const item = items[i]!;
+        const e = registry.get(keyOf(item.provider, item.id));
+        if (!e) continue;
+        const cp = e.checkpoint?.trim();
+        const w = visibleWidth(`${isTopGroup(e) ? "🔥 " : ""}${e.display_name ?? e.id}${cp ? ` (${cp})` : ""}`);
+        if (w > nameColWidth) nameColWidth = w;
+      }
+      nameColWidth = Math.min(32, nameColWidth);
+
       for (let i = start; i < end; i++) {
         const item = items[i]!;
         const e = registry.get(keyOf(item.provider, item.id));
@@ -140,20 +204,33 @@ export function installModelPicker(): void {
         if (!e || !k?.setText) continue;
         const selected = i === this.selectedIndex;
         const current = this.currentModel?.provider === item.provider && this.currentModel.id === item.id;
-        k.setText(formatPickerRow(e, { selected, current, style }));
+        k.setText(formatPickerRow(e, { selected, current, style, nameColWidth }));
       }
-      // Divider where the top group ends. It is drawn, not a row of the list, so arrow keys never land on it.
+      // Labeled divider where the free group ends. Drawn as a non-selectable row so arrow keys skip it.
       const b = items.findIndex((i) => !isTopGroup(registry.get(keyOf(i.provider, i.id))));
       if (b > 0 && b >= start && b < end) {
-        const divider = new (kids[0]!.constructor as new (t: string, x: number, y: number) => object)(style("dim", "  ──────────"), 0, 0);
+        const ruleLen = Math.max(16, nameColWidth + 4);
+        const divider = new (kids[0]!.constructor as new (t: string, x: number, y: number) => object)(
+          style("dim", `  ── Premium models ${"─".repeat(ruleLen)}`),
+          0,
+          0,
+        );
         kids.splice(b - start, 0, divider as never);
       }
-      // Detail line: the plain-words usage sentence (and optional checkpoint) after the model name.
+      // Align scroll counter and drop redundant "Model Name:" prefix on the detail line.
+      const counter = kids.find((c) => typeof c.text === "string" && /^\s*\(\d+\/\d+\)\s*$/.test(c.text.replace(/\x1b\[[0-9;]*m/g, "")));
+      if (counter?.setText) {
+        counter.setText(style("dim", `  ${this.selectedIndex + 1} / ${items.length}`));
+      }
       const sel = items[this.selectedIndex];
       const e = sel && registry.get(keyOf(sel.provider, sel.id));
-      const detailText = e && formatPickerDetail(e, style);
       const detail = kids.find((c) => c.text?.includes("Model Name:"));
-      if (detailText && detail?.setText) detail.setText(detailText);
+      if (e && detail?.setText) {
+        const s = usageSentence(e);
+        const cp = e.checkpoint?.trim();
+        const base = `${e.display_name ?? e.id}${cp ? ` (${cp})` : ""}`;
+        detail.setText(s ? `  ${style("accent", base)} ${style("muted", `· ${s}`)}` : `  ${style("muted", base)}`);
+      }
     }
     let cached = false;
     try {

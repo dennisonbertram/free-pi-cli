@@ -1732,7 +1732,7 @@ describe("provider registration", () => {
     expect(config.models?.[0]?.id).toBe(MODEL_ID);
     const model = config.models?.[0];
     // ProviderModelConfig is a union; only chat models carry contextWindow.
-    expect(model && "contextWindow" in model ? model.contextWindow : undefined).toBe(420_000);
+    expect(model && "contextWindow" in model ? model.contextWindow : undefined).toBe(850_000);
     expect(config.models?.[0]?.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
   });
 

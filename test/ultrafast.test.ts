@@ -59,9 +59,9 @@ describe("Ultrafast virtual model", () => {
 });
 
 describe("per-model context window", () => {
-  test("420k for known large-window models, the model's own window for smaller ones, 262,144 for unknown models", () => {
-    expect(CONTEXT_WINDOW).toBe(420_000);
-    for (const id of ["deepseek-v4.1-flash", "deepseek-v4-pro", "particle", "fusion", "🧨 fusion"]) expect(contextWindowFor(id)).toBe(420_000);
+  test("850k for known 1M-window models, the model's own window for smaller ones, 262,144 for unknown models", () => {
+    expect(CONTEXT_WINDOW).toBe(850_000);
+    for (const id of ["deepseek-v4.1-flash", "deepseek-v4-pro", "particle", "fusion", "🧨 fusion"]) expect(contextWindowFor(id)).toBe(850_000);
     expect(contextWindowFor("deepseek-v4.1-flash-1017-ultrafast")).toBe(200_000);
     expect(contextWindowFor("abliterated-large-v2")).toBe(200_000);
     expect(contextWindowFor("deepseek-v4.1-flash-600tps")).toBe(200_000);
@@ -69,13 +69,13 @@ describe("per-model context window", () => {
     expect(contextWindowFor("qwen3.5-35b-darkbloom")).toBe(262_144);
     expect(contextWindowFor("qwen3.7-flash")).toBe(185_000);
     expect(contextWindowFor("gpt-6.2-astra")).toBe(195_000);
-    // Savant 1.4: 4M-token window, server cap 4,000,000 estimated tokens; the same ~15% margin as 420k under 500k.
+    // Savant 1.4: 4M-token window, server cap 4,000,000 estimated tokens; the same 85% margin as 850k under 1M.
     expect(contextWindowFor("savant-1.4")).toBe(3_400_000);
     expect(contextWindowFor("union-alpha")).toBe(262_144);
     expect(contextWindowFor("some-new-model")).toBe(262_144);
   });
   test("the provider config reports each model's window to pi", () => {
     const cfg = buildProviderConfig("https://x", "jwt", "sid", [{ id: "deepseek-v4-pro", name: "p" }, { id: "m", name: "m" }, { id: "ling-3.0-flash", name: "l" }]);
-    expect((cfg.models as Array<{ contextWindow: number }>).map((m) => m.contextWindow)).toEqual([420_000, 262_144, 262_144]);
+    expect((cfg.models as Array<{ contextWindow: number }>).map((m) => m.contextWindow)).toEqual([850_000, 262_144, 262_144]);
   });
 });

@@ -15,22 +15,22 @@ export const DEFENSE_PROVIDER_NAME = "free-pi-defense";
 /** Third provider for confidential TIMP-E2EE-v1 models routed through the local blind-proxy shim. */
 export const PRIVATE_PROVIDER_NAME = "free-pi-private";
 /**
- * Context window reported to pi, which compacts above window - reserve (default 16,384). The server refuses prompts over 500,000
+ * Context window reported to pi, which compacts above window - reserve (default 16,384). The server refuses prompts over 1,000,000
  * estimated tokens (JSON chars / 4, spend rule prompt-size-cap) and its refusal does not trigger pi auto-compaction, so each window
- * keeps a margin of about 16% under the server cap (420k for 500k models, 185k/195k for the 217k/231k caps). A model not listed here gets 262,144, the smallest
+ * keeps a ~15% margin under the server cap (850k for 1M models, 185k/195k for the 217k/231k caps). A model not listed here gets 262,144, the smallest
  * upstream window seeded in the catalog (union-alpha, Ling, Darkbloom), because its real window is unknown.
  */
-export const CONTEXT_WINDOW = 420_000;
+export const CONTEXT_WINDOW = 850_000;
 const UNKNOWN_MODEL_WINDOW = 262_144;
 /**
- * Known windows. 420k (under the server 500k cap): models whose upstream window is 1M or more (OpenRouter, 2026-11-23) and the Fusion pickers (DeepSeek Pro plans,
+ * Known windows. 850k (85% of the server 1M cap / 1M upstream window): models whose upstream window is 1M or more (OpenRouter, 2026-11-23) and the Fusion pickers (DeepSeek Pro plans,
  * Flash builds; both routed models must share one window or compact100's single reserve is wrong). Smaller: upstream windows (catalog
  * migrations 0201, 0035) and the server's per-model prompt caps (MODEL_PROMPT_TOKENS_MAX in spend-rules.ts).
  */
 const CONTEXT_WINDOWS: Record<string, number> = {
-  "particle": 420_000, "deepseek-v4-flash": 420_000, "deepseek-v4-pro": 420_000, "glm-5.3-flash": 420_000, "hy4-flash": 420_000,
-  "ling-3.1-flash": 420_000, "solar-mini-4": 420_000, "fusion": 420_000, "🧨 fusion": 420_000,
-  "gemini-4-hydrogen": 420_000, "gemini-4-argon": 420_000, "gemini-4-argon-flex": 420_000,
+  "particle": 850_000, "deepseek-v4-flash": 850_000, "deepseek-v4-pro": 850_000, "glm-5.3-flash": 850_000, "hy4-flash": 850_000,
+  "ling-3.1-flash": 850_000, "solar-mini-4": 850_000, "fusion": 850_000, "🧨 fusion": 850_000,
+  "gemini-4-hydrogen": 850_000, "gemini-4-argon": 850_000, "gemini-4-argon-flex": 850_000,
   "ling-3.0-tiny": 262_144, "ling-3.0-flash": 262_144, "qwen3.5-35b-darkbloom": 262_144, "gpt-oss-20b": 131_072,
   "qwen3.7-flash": 185_000, "gpt-6.2-astra": 195_000, "gpt-6.3-astra": 195_000,
   // Savant 1.4: 4M-token window; the server caps it at 4,000,000 estimated tokens (prompt-size-cap-savant-1-4), 85% of that here.

@@ -351,7 +351,7 @@ describe("compaction on a limit-blocked model falls back to a free model", () =>
             { status: 403 },
           );
         }
-        return reply("stop", isSummarization ? "COMPACTED SUMMARY" : "MAIN TURN OK", isSummarization ? 100 : 410_000);
+        return reply("stop", isSummarization ? "COMPACTED SUMMARY" : "MAIN TURN OK", isSummarization ? 100 : 840_000);
       },
     });
     cleanup.push(() => void server.stop(true));

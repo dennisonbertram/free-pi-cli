@@ -42,8 +42,8 @@ describe("compact100", () => {
     const control = buildSettingsManager({} as never, [{ id: "m" }] as never, false).getCompactionSettings();
     expect(control).toEqual(buildSettingsManager({ costArm: "control" } as never, [{ id: "m" }] as never, false).getCompactionSettings());
     expect(control.reserveTokens).toBe(16384);
-    expect(shouldCompact(403_617, CONTEXT_WINDOW, control)).toBe(true);
-    expect(shouldCompact(403_000, CONTEXT_WINDOW, control)).toBe(false);
+    expect(shouldCompact(CONTEXT_WINDOW - control.reserveTokens + 1, CONTEXT_WINDOW, control)).toBe(true);
+    expect(shouldCompact(CONTEXT_WINDOW - control.reserveTokens - 616, CONTEXT_WINDOW, control)).toBe(false);
   });
 });
 

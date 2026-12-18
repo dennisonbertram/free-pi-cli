@@ -250,6 +250,9 @@ describe("create_video", () => {
     let polls = 0;
     const { tool, cwd } = setup((async (url: string, init: RequestInit) => {
       const method = init?.method ?? "GET";
+      const confirmation = new Headers(init.headers).get("x-freepi-video-confirmation");
+      if (url === "https://api.test/tools/video") expect(confirmation).toMatch(/^[0-9a-f]{32}$/);
+      else expect(confirmation).toBeNull();
       calls.push({ url, method });
       if (url.endsWith("/quote")) {
         calls[calls.length - 1]!.body = JSON.parse(init.body as string);

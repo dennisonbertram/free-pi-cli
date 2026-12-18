@@ -137,7 +137,12 @@ async function request(
     const timeout = AbortSignal.timeout(timeoutMs);
     const res = await (opts.fetchImpl ?? fetch)(`${opts.baseUrl}${path}`, {
       method,
-      headers: { Authorization: `Bearer ${await opts.getToken()}`, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+      headers: {
+        Authorization: `Bearer ${await opts.getToken()}`,
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        // Only the submit following the interactive price dialog, never a quote, poll or resume.
+        ...(method === "POST" && path === "/tools/video" ? { "x-freepi-video-confirmation": randomBytes(16).toString("hex") } : {}),
+      },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });

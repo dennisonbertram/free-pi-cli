@@ -66,8 +66,8 @@ describe("image-pixels & image-grid", () => {
     const grid = composeImageGrid([a, b, c], { cellWidth: 64, cellHeight: 48, gap: 4 });
     expect(grid.columns).toBe(3);
     expect(grid.rows).toBe(1);
-    expect(grid.width).toBe(3 * 64 + 4 * 4);
-    expect(grid.height).toBe(48 + 2 * 4);
+    expect(grid.width).toBe(3 * 64 + 2 * 4);
+    expect(grid.height).toBe(48);
     const reparsed = decodePngSync(grid.png);
     expect(reparsed?.width).toBe(grid.width);
     expect(reparsed?.height).toBe(grid.height);

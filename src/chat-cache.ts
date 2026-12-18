@@ -4,7 +4,7 @@
 // subtree (a Loader, an Input, a custom component, an Image, a timer) makes the whole child undefined: drawn every frame.
 // Nothing is wrapped or replaced: the key is read off the fields each frame, so a change made any way (a method, a direct
 // assignment, `children[i] = x`) shows on the next frame.
-import { AssistantMessageComponent, ToolExecutionComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
+import { AssistantMessageComponent, DynamicBorder, ToolExecutionComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Markdown, MouseRegion, Spacer, Text } from "@earendil-works/pi-tui";
 import { foldKey, openTurn } from "./thinking-fold";
 import { ToolRows, type ToolRow } from "./tool-view";
@@ -51,6 +51,11 @@ function walk(n: unknown, out: unknown[]): boolean {
       out.push(o.paddingX, o.paddingY, bg, bg?.("test"));
       return kids(o, out);
     }
+    case DynamicBorder: {
+      const color = o.color as ((s: string) => string) | undefined;
+      out.push(color, color?.("test"));
+      return true;
+    }
     case Container:
     case UserMessageComponent: // Container.render plus fixed OSC marks (and footer-align's trim, a pure function of the lines)
       return kids(o, out);
@@ -83,9 +88,13 @@ function kids(o: Node, out: unknown[]): boolean {
 
 /** The cache key of a top-level chat child, or undefined when it must be drawn every frame. */
 export function chatCacheKey(child: object): unknown[] | undefined {
-  if (!bornIn.has(child)) bornIn.set(child, openTurn() ?? null);
-  const turn = bornIn.get(child) as { end?: number } | null;
-  if (turn && turn.end === undefined) return undefined;
+  const ctor = child.constructor;
+  // Static structural rows (spacers, user prompts, dividers) never stream or depend on thinking-fold state.
+  if (ctor !== Spacer && ctor !== UserMessageComponent && ctor !== DynamicBorder) {
+    if (!bornIn.has(child)) bornIn.set(child, openTurn() ?? null);
+    const turn = bornIn.get(child) as { end?: number } | null;
+    if (turn && turn.end === undefined) return undefined;
+  }
   const out: unknown[] = [(globalThis as Record<symbol, unknown>)[THEME]];
   return walk(child, out) ? out : undefined;
 }

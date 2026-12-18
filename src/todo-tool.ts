@@ -26,19 +26,12 @@ export const TODO_ENTRY_TYPE = "free-pi-todo";
 
 /** How long a finished list stays on screen before the widget clears. */
 export const ALL_DONE_LINGER_MS = 3000;
-/**
- * pi keeps widgets in a Map and a re-set moves the widget to the end, i.e.
- * below widgets set earlier. The ad banner re-sets itself every 10 minutes,
- * which would put it under this widget. Re-setting ours on this period puts
- * the ad back above it (pi has no supported ordering option).
- */
-export const REASSERT_ORDER_MS = 15_000;
 
 export interface TodoTimers {
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
-  setInterval(fn: () => void, ms: number): unknown;
-  clearInterval(handle: unknown): void;
+  setInterval?(fn: () => void, ms: number): unknown;
+  clearInterval?(handle: unknown): void;
 }
 
 const realTimers: TodoTimers = {
@@ -48,12 +41,6 @@ const realTimers: TodoTimers = {
     return h;
   },
   clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
-  setInterval: (fn, ms) => {
-    const h = setInterval(fn, ms);
-    h.unref?.();
-    return h;
-  },
-  clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
 };
 
 const PARAMS = Type.Object({
@@ -96,12 +83,10 @@ export function createTodoToolExtension(options: { timers?: TodoTimers } = {}): 
       // --- live widget above the input box --------------------------------
       let widgetCtx: ExtensionContext | undefined;
       let lingerTimer: unknown;
-      let orderTimer: unknown;
 
       const stopTimers = () => {
         if (lingerTimer !== undefined) timers.clearTimeout(lingerTimer);
-        if (orderTimer !== undefined) timers.clearInterval(orderTimer);
-        lingerTimer = orderTimer = undefined;
+        lingerTimer = undefined;
       };
       const hideWidget = () => {
         stopTimers();
@@ -125,6 +110,10 @@ export function createTodoToolExtension(options: { timers?: TodoTimers } = {}): 
           // best effort: never let a UI error fail a todo call
         }
       };
+      /** Reassert widget ordering below the ad banner when an ad update could move freepi-ad to the end. */
+      const reassertOrderIfOpen = () => {
+        if (widgetCtx && todos.some((t) => !t.done)) showWidget();
+      };
       /** Sync the widget with `todos`. `replay`: state was just rebuilt from the session, so a finished list is not shown. */
       const refreshWidget = (ctx: ExtensionContext, replay = false) => {
         if (ctx?.mode !== "tui") return;
@@ -139,7 +128,6 @@ export function createTodoToolExtension(options: { timers?: TodoTimers } = {}): 
           lingerTimer = undefined;
         }
         showWidget();
-        if (orderTimer === undefined) orderTimer = timers.setInterval(showWidget, REASSERT_ORDER_MS);
         if (!hasOpen) {
           lingerTimer = timers.setTimeout(() => {
             lingerTimer = undefined;
@@ -169,6 +157,9 @@ export function createTodoToolExtension(options: { timers?: TodoTimers } = {}): 
       };
       pi.on("session_start", async (_event, ctx) => reconstructState(ctx));
       pi.on("session_tree", async (_event, ctx) => reconstructState(ctx));
+      pi.on("agent_start", async () => reassertOrderIfOpen());
+      pi.on("turn_end", async () => reassertOrderIfOpen());
+      pi.on("agent_end", async () => reassertOrderIfOpen());
       pi.on("session_shutdown", async () => {
         stopTimers();
         widgetCtx = undefined;

@@ -15,7 +15,8 @@ import {
   type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 
-import { decodePngSync, renderHalfBlock, type RgbaImage } from "./image-pixels";
+import { formatMediaProgress } from "./cli-chrome";
+import { applyRoundedCorners, decodePngSync, encodePngRgba, renderHalfBlock, type RgbaImage } from "./image-pixels";
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const DEFAULT_MAX_W = 56;
@@ -177,34 +178,52 @@ function padLine(text: string, innerWidth: number): string {
   return `${text}${" ".repeat(innerWidth - w)}`;
 }
 
+function sanitizeLabel(s: string): string {
+  return s.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim();
+}
+
 /**
  * Creates a framed inline image card wrapped in a pi-tui `MouseRegion`.
  * Left-click opens the image full size in the OS viewer; Shift+click (or SSH) invokes `onOverlay` if provided.
  */
 export function createImageCard(opts: ImageCardOptions): Component {
   const validated = validateLocalImage(opts.cwd, opts.path, opts.allowedRoots);
-  const label = opts.label || basename(opts.path);
+  const safePath = sanitizeLabel(opts.path);
+  const label = sanitizeLabel(opts.label || basename(opts.path)) || "image";
+  const headerLabel = sanitizeLabel(opts.label || opts.path) || label;
+  const noColor = Boolean(process.env.NO_COLOR);
   const caps = getCapabilities();
-  const supportsInline = Boolean((opts.showImages ?? true) && caps.images);
+  const supportsInline = Boolean((opts.showImages ?? true) && !noColor && caps.images);
+  const supportsTrueColor = Boolean((opts.showImages ?? true) && !noColor && caps.trueColor);
   const maxW = opts.maxWidthCells ?? DEFAULT_MAX_W;
   const maxH = opts.maxHeightCells ?? DEFAULT_MAX_H;
 
   let inlineImg: Image | undefined;
   let halfBlockImg: RgbaImage | null = null;
   if (validated.ok && supportsInline) {
+    let imgBuf = validated.data;
+    if (validated.mime === "image/png") {
+      const decoded = decodePngSync(validated.data);
+      if (decoded && decoded.width >= 24 && decoded.height >= 24) {
+        const radius = Math.max(8, Math.min(20, Math.round(Math.min(decoded.width, decoded.height) * 0.045)));
+        imgBuf = encodePngRgba(decoded.width, decoded.height, applyRoundedCorners(decoded, radius).rgba);
+      }
+    }
     inlineImg = new Image(
-      validated.data.toString("base64"),
+      imgBuf.toString("base64"),
       validated.mime,
       { fallbackColor: (s) => opts.theme.fg("muted", s) },
       { maxWidthCells: maxW, maxHeightCells: maxH },
     );
-  } else if (validated.ok && (opts.showImages ?? true) && caps.trueColor && validated.mime === "image/png") {
+  } else if (validated.ok && supportsTrueColor && validated.mime === "image/png") {
     halfBlockImg = decodePngSync(validated.data);
   }
 
   let lastTermKey = "";
   const inner: Component = {
     render(width: number): string[] {
+      if (width <= 0) return [];
+      if (width < 8) return [truncateToWidth(label, width, "…")];
       const boxW = Math.max(8, Math.min(width, maxW + 4));
       const innerW = Math.max(4, boxW - 4);
       const border = (s: string) => opts.theme.fg("border", s);
@@ -213,7 +232,7 @@ export function createImageCard(opts: ImageCardOptions): Component {
       const topFill = Math.max(0, boxW - 5 - visibleWidth(title));
       const top = `${border("╭─ ")}${border(title)}${border(` ${"─".repeat(topFill)}╮`)}`;
       const canClickOpen = validated.ok && (Boolean(opts.onOpen) || Boolean(opts.onOverlay) || (!process.env.SSH_CONNECTION && !process.env.SSH_TTY));
-      const hint = canClickOpen ? "Click to open full size" : opts.path;
+      const hint = canClickOpen ? "Click to open full size" : safePath;
       const hintTrim = truncateToWidth(hint, innerW, "…").replace(/\x1b\[0m/g, "");
       const bottom = border(`╰${"─".repeat(Math.max(0, boxW - 2))}╯`);
 
@@ -231,49 +250,45 @@ export function createImageCard(opts: ImageCardOptions): Component {
         const kittyCap = getCapabilities().images === "kitty";
         const firstLine = imgLines[0] ?? "";
         const hasKittySeq = kittyCap && firstLine.includes("\x1b_G");
-        const m = hasKittySeq ? /,c=(\d+)/.exec(firstLine) : null;
-        const imgCols = m ? Number(m[1]) : innerW;
-        const fitBoxW = m ? Math.max(Math.min(boxW, 28), Math.min(boxW, imgCols + 4)) : boxW;
-        const fitInnerW = Math.max(4, fitBoxW - 4);
-        const fitTitle = truncateToWidth(label, Math.max(1, fitInnerW - 2), "…").replace(/\x1b\[0m/g, "");
-        const fitTopFill = Math.max(0, fitBoxW - 5 - visibleWidth(fitTitle));
-        const fitTop = border(`╭─ ${fitTitle} ${"─".repeat(fitTopFill)}╮`);
-        const fitHint = truncateToWidth(hint, fitInnerW, "…");
-        const fitBottom = border(`╰${"─".repeat(Math.max(0, fitBoxW - 2))}╯`);
-        const padLeft = m ? Math.max(0, Math.floor((fitBoxW - imgCols) / 2)) : 0;
-        const framedImgLines =
-          kittyCap && !hasKittySeq
-            ? imgLines.map((l) => `${border("│")} ${padLine(truncateToWidth(l, fitInnerW, "…"), fitInnerW)} ${border("│")}`)
-            : padLeft > 0 && imgLines.length > 0
-              ? [`${" ".repeat(padLeft)}${imgLines[0]!}`, ...imgLines.slice(1)]
-              : imgLines;
-        return [
-          fitTop,
-          ...framedImgLines,
-          `${border("│")} ${padLine(dim(fitHint), fitInnerW)} ${border("│")}`,
-          fitBottom,
-        ];
+        // Borderless rounded-corner Kitty/iTerm2 layout matching the Freepi editorial chrome:
+        //   ● path  ━━━━━━━━━━━━━━━  done
+        //     <rounded-corner inline image, 2-col indent>
+        //     Click to open full size
+        if (kittyCap && !hasKittySeq) {
+          // Kitty text fallback (e.g. non-PNG without transcoder): keep crisp frame
+          const fitBoxW = boxW;
+          const fitInnerW = Math.max(4, fitBoxW - 4);
+          const fitTitle = truncateToWidth(label, Math.max(1, fitInnerW - 2), "…").replace(/\x1b\[0m/g, "");
+          const fitTopFill = Math.max(0, fitBoxW - 5 - visibleWidth(fitTitle));
+          const fitTop = `${border("╭─ ")}${border(fitTitle)}${border(` ${"─".repeat(fitTopFill)}╮`)}`;
+          const fitHint = truncateToWidth(hint, fitInnerW, "…").replace(/\x1b\[0m/g, "");
+          const fitBottom = border(`╰${"─".repeat(Math.max(0, fitBoxW - 2))}╯`);
+          return [
+            fitTop,
+            ...imgLines.map((l) => `${border("│")} ${padLine(truncateToWidth(l, fitInnerW, "…"), fitInnerW)} ${border("│")}`),
+            `${border("│")} ${padLine(dim(fitHint), fitInnerW)} ${border("│")}`,
+            fitBottom,
+          ];
+        }
+        const headerLine = formatMediaProgress(headerLabel, 1, "done", { maxWidth: width, barWidth: 16 });
+        const indentedImgLines =
+          imgLines.length > 0 && hasKittySeq
+            ? [`  ${imgLines[0]!}`, ...imgLines.slice(1)]
+            : imgLines;
+        const caption = `  ${dim(truncateToWidth(hint, Math.max(1, width - 2), "…").replace(/\x1b\[0m/g, ""))}`;
+        return [headerLine, ...indentedImgLines, caption];
       }
       if (halfBlockImg) {
         const hbLines = renderHalfBlock(halfBlockImg, innerW, Math.min(maxH, 14));
-        const hbW = hbLines[0] ? visibleWidth(hbLines[0]) : innerW;
-        const fitBoxW = Math.max(Math.min(boxW, 30), Math.min(boxW, hbW + 4));
-        const fitInnerW = Math.max(4, fitBoxW - 4);
-        const fitTitle = truncateToWidth(label, Math.max(1, fitInnerW - 2), "…").replace(/\x1b\[0m/g, "");
-        const fitTopFill = Math.max(0, fitBoxW - 5 - visibleWidth(fitTitle));
-        const fitTop = `${border("╭─ ")}${border(fitTitle)}${border(` ${"─".repeat(fitTopFill)}╮`)}`;
-        const fitHint = truncateToWidth(hint, fitInnerW, "…").replace(/\x1b\[0m/g, "");
-        const fitBottom = border(`╰${"─".repeat(Math.max(0, fitBoxW - 2))}╯`);
-        const padLeft = Math.max(0, Math.floor((fitInnerW - hbW) / 2));
         return [
-          fitTop,
-          ...hbLines.map((l) => `${border("│")} ${" ".repeat(padLeft)}${padLine(l, fitInnerW - padLeft)} ${border("│")}`),
-          `${border("│")} ${padLine(dim(fitHint), fitInnerW)} ${border("│")}`,
-          fitBottom,
+          top,
+          ...hbLines.map((l) => `${border("│")} ${padLine(l, innerW)} ${border("│")}`),
+          `${border("│")} ${padLine(dim(hintTrim), innerW)} ${border("│")}`,
+          bottom,
         ];
       }
-      const fallbackText = `[Image: ${opts.path}]`;
-      const fbTrim = truncateToWidth(fallbackText, innerW, "…");
+      const fallbackText = `[Image: ${safePath}]`;
+      const fbTrim = truncateToWidth(fallbackText, innerW, "…").replace(/\x1b\[0m/g, "");
       return [
         top,
         `${border("│")} ${padLine(opts.theme.fg("toolOutput", fbTrim), innerW)} ${border("│")}`,

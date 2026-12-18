@@ -17,8 +17,9 @@ import {
   type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 
+import { formatMediaProgress } from "./cli-chrome";
 import { sniffImageMime } from "./image-card";
-import { decodePngSync, renderHalfBlock, type RgbaImage } from "./image-pixels";
+import { applyRoundedCorners, decodePngSync, encodePngRgba, renderHalfBlock, type RgbaImage } from "./image-pixels";
 
 const MAX_VIDEO_BYTES = 500 * 1024 * 1024;
 const FFMPEG_TIMEOUT_MS = 5000;
@@ -315,8 +316,9 @@ export function createVideoCard(opts: VideoCardOptions): Component {
   const validated = validateLocalVideo(opts.cwd, opts.path, opts.allowedRoots);
   const safePath = sanitizeLabel(opts.path);
   const label = sanitizeLabel(opts.label || basename(opts.path)) || "video";
+  const noColor = Boolean(process.env.NO_COLOR);
   const caps = getCapabilities();
-  const wantImages = opts.showImages ?? true;
+  const wantImages = (opts.showImages ?? true) && !noColor;
   const maxW = opts.maxWidthCells ?? DEFAULT_MAX_W;
   const maxH = opts.maxHeightCells ?? DEFAULT_MAX_H;
 
@@ -329,8 +331,14 @@ export function createVideoCard(opts: VideoCardOptions): Component {
   let inlineImg: Image | undefined;
   let halfBlockImg: RgbaImage | null = null;
   if (storyboardPng && caps.images) {
+    let imgBuf = storyboardPng;
+    const decoded = decodePngSync(storyboardPng);
+    if (decoded && decoded.width >= 24 && decoded.height >= 24) {
+      const radius = Math.max(10, Math.min(20, Math.round(Math.min(decoded.width, decoded.height) * 0.045)));
+      imgBuf = encodePngRgba(decoded.width, decoded.height, applyRoundedCorners(decoded, radius).rgba);
+    }
     inlineImg = new Image(
-      storyboardPng.toString("base64"),
+      imgBuf.toString("base64"),
       "image/png",
       { fallbackColor: (s) => opts.theme.fg("muted", s) },
       { maxWidthCells: maxW, maxHeightCells: maxH },
@@ -379,16 +387,14 @@ export function createVideoCard(opts: VideoCardOptions): Component {
         lastTermKey = termKey;
         const imgLines = inlineImg.render(capInnerW + 2);
         const first = imgLines[0] ?? "";
-        const m = getCapabilities().images === "kitty" && first.includes("\x1b_G") ? /,c=(\d+)/.exec(first) : null;
-        const imgCols = m ? Number(m[1]) : capInnerW;
-        const boxW = m ? Math.max(Math.min(capBoxW, 30), Math.min(capBoxW, imgCols + 4)) : capBoxW;
-        const { innerW, top, footer, bottom } = chrome(boxW);
-        const padLeft = m ? Math.max(0, Math.floor((boxW - imgCols) / 2)) : 0;
-        const framedLines =
-          padLeft > 0 && imgLines.length > 0
-            ? [`${" ".repeat(padLeft)}${imgLines[0]!}`, ...imgLines.slice(1)]
+        const hasKittySeq = getCapabilities().images === "kitty" && first.includes("\x1b_G");
+        const headerLine = formatMediaProgress(label, 1, "done", { maxWidth: width, barWidth: 16 });
+        const indentedLines =
+          imgLines.length > 0 && hasKittySeq
+            ? [`  ${imgLines[0]!}`, ...imgLines.slice(1)]
             : imgLines;
-        return [top, ...framedLines, `${border("│")} ${padLine(dim(footer), innerW)} ${border("│")}`, bottom];
+        const caption = `  ${dim(truncateToWidth(hint, Math.max(1, width - 2), "…").replace(/\x1b\[0m/g, ""))}`;
+        return [headerLine, ...indentedLines, caption];
       }
 
       if (halfBlockImg) {

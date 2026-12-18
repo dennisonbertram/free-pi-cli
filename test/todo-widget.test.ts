@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { ALL_DONE_LINGER_MS, createTodoToolExtension, REASSERT_ORDER_MS, TODO_WIDGET_ID, type TodoTimers } from "../src/todo-tool";
+import { ALL_DONE_LINGER_MS, createTodoToolExtension, TODO_WIDGET_ID, type TodoTimers } from "../src/todo-tool";
 
 type Exec = (id: string, params: Record<string, unknown>, s: unknown, u: unknown, ctx: unknown) => Promise<{ content: Array<{ text: string }> }>;
 type Content = ((tui: unknown, theme: unknown) => { render(width: number): string[] }) | undefined;
@@ -118,11 +118,15 @@ describe("live todo widget", () => {
     expect(s.clock.pending()).toBe(0);
   });
 
-  test("the widget is re-set periodically so the ad banner (set earlier, re-set every 10 min) stays above it", async () => {
+  test("idle open todos schedule zero polling timers and reassert widget order on turn events", async () => {
     const s = setup();
     await s.run({ action: "add", text: "one" });
     const before = s.calls.length;
-    s.clock.advance(REASSERT_ORDER_MS * 2);
+    expect(s.clock.pending()).toBe(0);
+    s.clock.advance(60_000);
+    expect(s.calls.length).toBe(before);
+    await s.handlers.get("agent_start")!({}, s.ctx);
+    await s.handlers.get("turn_end")!({}, s.ctx);
     expect(s.calls.length).toBe(before + 2);
   });
 

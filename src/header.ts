@@ -42,6 +42,7 @@ export function helpLines(registered: ReadonlyArray<{ name: string; description?
         // Bring your own key is hidden unless FREEPI_BYO=1 (read at call time, like /hive).
         ...(process.env.FREEPI_BYO === "1" ? [{ name: "/connect", description: "use your own API key (no ads)" }] : []),
         { name: "/tools", description: "tool calls: compact (default), full, or hidden" },
+        { name: "/copy-code", description: "copy a code block cleanly (Alt+C latest, Shift+Ctrl+X pick)" },
         { name: "/new", description: "start a new session" },
         { name: "/clear", description: "clear the conversation and start a new session" },
         { name: "/resume", description: "resume a different session" },

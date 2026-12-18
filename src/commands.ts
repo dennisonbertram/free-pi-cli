@@ -1053,8 +1053,16 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
       }
       // /copy is a pi built-in that copies the whole last message; this one copies one fenced block's exact contents.
       pi.registerCommand("copy-code", {
-        description: "Copy the latest code block to the clipboard (/copy-code N counts back from the newest).",
+        description: "Copy a fenced code block cleanly (no borders/wrapping): /copy-code [N|pick], or Alt+C.",
         handler: (args, ctx) => copyCode(args, ctx),
+      });
+      pi.registerShortcut?.("alt+c", {
+        description: "Copy the latest fenced code block (no TUI borders)",
+        handler: (ctx) => copyCode("", ctx),
+      });
+      pi.registerShortcut?.("shift+ctrl+x", {
+        description: "Pick a fenced code block to copy",
+        handler: (ctx) => copyCode("pick", ctx),
       });
       pi.registerCommand("clear", {
         description: "Clear the conversation and start a fresh session (alias for /new).",

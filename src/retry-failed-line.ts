@@ -111,17 +111,60 @@ export function withCount(lines: string[], count: number, width: number, fits: (
 /** Optional per-child cache key (chat-cache.ts): equal keys mean equal lines; undefined means draw it every frame. */
 export type CacheKey = { key(child: object): unknown[] | undefined; same(a: unknown[], b: unknown[]): boolean };
 
-export function installRetryErrorCollapse(mode: object, isSpacer: (c: unknown) => boolean, widthOf: (line: string) => number, cache?: CacheKey): void {
-  const c = (mode as { chatContainer?: Drawable & { children: unknown[]; mouseLayout?: unknown } }).chatContainer;
-  if (!c) return;
+export interface RetryCollapseHandle {
+  /** Marks the cached transcript snapshot dirty so the next render re-evaluates children. */
+  markDirty(): void;
+  /** Enables O(1) reuse of the last rendered chat transcript while clean (spinner-only frames). */
+  enableCleanTracking(): void;
+}
+
+export function installRetryErrorCollapse(
+  mode: object,
+  isSpacer: (c: unknown) => boolean,
+  widthOf: (line: string) => number,
+  cache?: CacheKey,
+): RetryCollapseHandle | undefined {
+  const c = (mode as {
+    chatContainer?: Drawable & {
+      children: unknown[];
+      mouseLayout?: unknown;
+      invalidate?: () => void;
+      addChild?: (child: unknown) => void;
+      removeChild?: (child: unknown) => void;
+      clear?: () => void;
+    };
+  }).chatContainer;
+  if (!c) return undefined;
   let drawn = new WeakMap<object, { key: unknown[]; count: number; lines: string[] }>();
   let lastWidth = -1;
+  let trackClean = false;
+  let clean = false;
+  let cachedLines: string[] = [];
+  let cachedLayout: Array<{ component: unknown; height: number }> = [];
+  let lastChildCount = -1;
+  const markDirty = () => {
+    clean = false;
+  };
+  for (const fn of ["invalidate", "addChild", "removeChild", "clear"] as const) {
+    const orig = c[fn];
+    if (typeof orig === "function") {
+      c[fn] = function (this: unknown, ...args: unknown[]) {
+        clean = false;
+        return (orig as (...a: unknown[]) => unknown).apply(this, args);
+      } as never;
+    }
+  }
   // Uncached children (a spinner row, a custom message) are drawn every frame; their stable lines are measured once.
   const { clamp } = createLineClamp();
   c.render = (w: number) => {
+    const all = c.children;
+    if (trackClean && clean && w === lastWidth && all.length === lastChildCount) {
+      c.mouseLayout = { width: w, children: cachedLayout };
+      return cachedLines;
+    }
     if (w !== lastWidth) drawn = new WeakMap(); // a resize redraws everything
     lastWidth = w;
-    const all = c.children;
+    const beforeLen = all.length;
     const plan = collapseRepeatedErrors(all, isSpacer);
     // Children folded into a later row of their run. A child added while the chat draws is not in the plan and is drawn.
     const counts = new Map(plan.map((p) => [p.child, p.count]));
@@ -151,7 +194,17 @@ export function installRetryErrorCollapse(mode: object, isSpacer: (c: unknown) =
       for (const l of out) lines.push(l);
     }
     c.mouseLayout = { width: w, children: layout };
+    cachedLines = lines;
+    cachedLayout = layout;
+    lastChildCount = all.length;
+    if (trackClean && all.length === beforeLen) clean = true;
     return lines;
   };
   (c.render as { clampsWidth?: boolean }).clampsWidth = true;
+  return {
+    markDirty,
+    enableCleanTracking: () => {
+      trackClean = true;
+    },
+  };
 }

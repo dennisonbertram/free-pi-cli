@@ -12,8 +12,9 @@ import {
   type Component,
   type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
+import { formatMediaProgress } from "./cli-chrome";
 import { createImageCard, openLocalImage, validateLocalImage, type ValidatedImage } from "./image-card";
-import { decodePngSync, encodePngRgba, renderHalfBlock, type RgbaImage } from "./image-pixels";
+import { applyRoundedCorners, decodePngSync, encodePngRgba, renderHalfBlock, type RgbaImage } from "./image-pixels";
 
 export { decodePngSync, encodePngRgba, renderHalfBlock, type RgbaImage };
 
@@ -39,12 +40,12 @@ export function composeImageGrid(
   const rows = Math.ceil(items.length / columns);
   const cellW = Math.max(32, opts.cellWidth ?? 240);
   const cellH = Math.max(32, opts.cellHeight ?? 180);
-  const gap = Math.max(0, opts.gap ?? 8);
-  const bg = opts.bg ?? [24, 24, 27, 255];
-  const border = opts.border ?? [63, 63, 70, 255];
+  const gap = Math.max(0, opts.gap ?? 12);
+  const bg = opts.bg ?? [0, 0, 0, 0];
+  const radius = Math.max(8, Math.min(18, Math.round(Math.min(cellW, cellH) * 0.055)));
 
-  const outW = columns * cellW + (columns + 1) * gap;
-  const outH = rows * cellH + (rows + 1) * gap;
+  const outW = columns * cellW + Math.max(0, columns - 1) * gap;
+  const outH = rows * cellH + Math.max(0, rows - 1) * gap;
   const out = new Uint8Array(outW * outH * 4);
 
   for (let i = 0; i < out.length; i += 4) {
@@ -58,41 +59,37 @@ export function composeImageGrid(
     const item = items[idx]!;
     const col = idx % columns;
     const row = Math.floor(idx / columns);
-    const ox = gap + col * (cellW + gap);
-    const oy = gap + row * (cellH + gap);
+    const ox = col * (cellW + gap);
+    const oy = row * (cellH + gap);
 
-    for (let x = ox; x < ox + cellW; x++) {
-      for (const y of [oy, oy + cellH - 1]) {
-        const p = (y * outW + x) * 4;
-        out[p] = border[0]; out[p + 1] = border[1]; out[p + 2] = border[2]; out[p + 3] = border[3];
-      }
-    }
-    for (let y = oy; y < oy + cellH; y++) {
-      for (const x of [ox, ox + cellW - 1]) {
-        const p = (y * outW + x) * 4;
-        out[p] = border[0]; out[p + 1] = border[1]; out[p + 2] = border[2]; out[p + 3] = border[3];
-      }
-    }
-
-    const innerW = cellW - 2;
-    const innerH = cellH - 2;
-    const scale = Math.min(innerW / Math.max(1, item.width), innerH / Math.max(1, item.height));
+    const scale = Math.min(cellW / Math.max(1, item.width), cellH / Math.max(1, item.height));
     const drawW = Math.max(1, Math.round(item.width * scale));
     const drawH = Math.max(1, Math.round(item.height * scale));
-    const dx0 = ox + 1 + Math.floor((innerW - drawW) / 2);
-    const dy0 = oy + 1 + Math.floor((innerH - drawH) / 2);
-
+    const panelBuf = new Uint8Array(drawW * drawH * 4);
     for (let y = 0; y < drawH; y++) {
       const sy = Math.min(item.height - 1, Math.floor((y * item.height) / drawH));
       for (let x = 0; x < drawW; x++) {
         const sx = Math.min(item.width - 1, Math.floor((x * item.width) / drawW));
         const sIdx = (sy * item.width + sx) * 4;
+        const dIdx = (y * drawW + x) * 4;
+        panelBuf[dIdx] = item.rgba[sIdx]!;
+        panelBuf[dIdx + 1] = item.rgba[sIdx + 1]!;
+        panelBuf[dIdx + 2] = item.rgba[sIdx + 2]!;
+        panelBuf[dIdx + 3] = item.rgba[sIdx + 3]!;
+      }
+    }
+    const roundedPanel = drawW >= 24 && drawH >= 24 ? applyRoundedCorners({ width: drawW, height: drawH, rgba: panelBuf }, radius) : { width: drawW, height: drawH, rgba: panelBuf };
+    const dx0 = ox + Math.floor((cellW - drawW) / 2);
+    const dy0 = oy + Math.floor((cellH - drawH) / 2);
+
+    for (let y = 0; y < drawH; y++) {
+      for (let x = 0; x < drawW; x++) {
+        const sIdx = (y * drawW + x) * 4;
         const dIdx = ((dy0 + y) * outW + (dx0 + x)) * 4;
-        const a = item.rgba[sIdx + 3]! / 255;
-        out[dIdx] = Math.round(item.rgba[sIdx]! * a + bg[0] * (1 - a));
-        out[dIdx + 1] = Math.round(item.rgba[sIdx + 1]! * a + bg[1] * (1 - a));
-        out[dIdx + 2] = Math.round(item.rgba[sIdx + 2]! * a + bg[2] * (1 - a));
-        out[dIdx + 3] = 255;
+        out[dIdx] = roundedPanel.rgba[sIdx]!;
+        out[dIdx + 1] = roundedPanel.rgba[sIdx + 1]!;
+        out[dIdx + 2] = roundedPanel.rgba[sIdx + 2]!;
+        out[dIdx + 3] = roundedPanel.rgba[sIdx + 3]!;
       }
     }
   }
@@ -148,8 +145,9 @@ export function createImageGridCard(opts: ImageGridCardOptions): Component {
     }
   }
 
+  const noColor = Boolean(process.env.NO_COLOR);
   const caps = getCapabilities();
-  const wantImages = opts.showImages ?? true;
+  const wantImages = (opts.showImages ?? true) && !noColor;
   const canRenderGrid = wantImages && Boolean(caps.images || caps.trueColor);
   const gridEntries = canRenderGrid ? valid.filter((v) => v.decoded !== null) : [];
   const grid = gridEntries.length > 0 ? composeImageGrid(gridEntries.map((v) => v.decoded!)) : undefined;
@@ -166,26 +164,27 @@ export function createImageGridCard(opts: ImageGridCardOptions): Component {
     );
   }
 
-  const label = opts.label || `${valid.length} images`;
+  const sanitize = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim();
+  const label = sanitize(opts.label || `${valid.length} images`) || "images";
+  const safePaths = opts.paths.map((p) => sanitize(p));
   let lastTermKey = "";
-  let hitBox = { x0: 0, width: 0, y0: 0, height: 0 };
+  let renderedGridRect: { x: number; y: number; width: number; height: number } | undefined;
+
   const inner: Component = {
     render(width: number): string[] {
+      if (width <= 0) return [];
+      if (width < 12) return [truncateToWidth(label, width, "…")];
       const boxW = Math.max(12, Math.min(width, maxW + 4));
       const innerW = Math.max(8, boxW - 4);
       const border = (s: string) => opts.theme.fg("border", s);
       const dim = (s: string) => opts.theme.fg("muted", s);
+      const title = truncateToWidth(label, Math.max(1, innerW - 2), "…").replace(/\x1b\[0m/g, "");
+      const topFill = Math.max(0, boxW - 5 - visibleWidth(title));
+      const top = `${border("╭─ ")}${border(title)}${border(` ${"─".repeat(topFill)}╮`)}`;
       const canClickOpen = valid.length > 0 && (Boolean(opts.onOpen) || (!process.env.SSH_CONNECTION && !process.env.SSH_TTY));
-      const hint = canClickOpen ? "Click a panel to open full size" : opts.paths.join(", ");
-      const chrome = (bw: number) => {
-        const iw = Math.max(8, bw - 4);
-        const t = truncateToWidth(label, Math.max(1, iw - 2), "…").replace(/\x1b\[0m/g, "");
-        const tf = Math.max(0, bw - 5 - visibleWidth(t));
-        const topLine = `${border("╭─ ")}${border(t)}${border(` ${"─".repeat(tf)}╮`)}`;
-        const h = truncateToWidth(hint, iw, "…").replace(/\x1b\[0m/g, "");
-        const bottomLine = border(`╰${"─".repeat(Math.max(0, bw - 2))}╯`);
-        return { iw, topLine, h, bottomLine };
-      };
+      const hint = canClickOpen ? "Click a panel to open full size" : safePaths.join(", ");
+      const hintTrim = truncateToWidth(hint, innerW, "…").replace(/\x1b\[0m/g, "");
+      const bottom = border(`╰${"─".repeat(Math.max(0, boxW - 2))}╯`);
 
       if (inlineImg) {
         const termKey = `${width}x${process.stdout.rows ?? 0}x${process.stdout.columns ?? 0}`;
@@ -196,47 +195,43 @@ export function createImageGridCard(opts: ImageGridCardOptions): Component {
         const imgLines = inlineImg.render(innerW + 2);
         const firstLine = imgLines[0] ?? "";
         const hasKittySeq = getCapabilities().images === "kitty" && firstLine.includes("\x1b_G");
-        const m = hasKittySeq ? /,c=(\d+)/.exec(firstLine) : null;
-        const imgCols = m ? Number(m[1]) : innerW;
-        const fitBoxW = m ? Math.max(Math.min(boxW, 28), Math.min(boxW, imgCols + 4)) : boxW;
-        const { iw, topLine, h, bottomLine } = chrome(fitBoxW);
-        const padLeft = m ? Math.max(0, Math.floor((fitBoxW - imgCols) / 2)) : 0;
-        hitBox = { x0: padLeft, width: imgCols, y0: 1, height: Math.max(1, imgLines.length) };
-        const framedImgLines =
-          padLeft > 0 && imgLines.length > 0
-            ? [`${" ".repeat(padLeft)}${imgLines[0]!}`, ...imgLines.slice(1)]
+        const headerLine = formatMediaProgress(label, 1, "done", { maxWidth: width, barWidth: 16 });
+        const indentedImgLines =
+          imgLines.length > 0 && hasKittySeq
+            ? [`  ${imgLines[0]!}`, ...imgLines.slice(1)]
             : imgLines;
-        return [
-          topLine,
-          ...framedImgLines,
-          `${border("│")} ${padLine(dim(h), iw)} ${border("│")}`,
-          bottomLine,
-        ];
+        const kittyCols = hasKittySeq ? /,c=(\d+)/.exec(firstLine) : null;
+        const itermCols = !hasKittySeq ? /;width=(\d+)/.exec(firstLine) : null;
+        const imgCols = kittyCols ? Number(kittyCols[1]) : itermCols ? Number(itermCols[1]) : Math.min(width - 2, maxW);
+        renderedGridRect = {
+          x: hasKittySeq ? 2 : 0,
+          y: 1,
+          width: Math.max(1, imgCols),
+          height: Math.max(1, imgLines.length),
+        };
+        const caption = `  ${dim(truncateToWidth(hint, Math.max(1, width - 2), "…").replace(/\x1b\[0m/g, ""))}`;
+        return [headerLine, ...indentedImgLines, caption];
       }
       if (grid && wantImages && caps.trueColor) {
         const hb = renderHalfBlock(grid, innerW, Math.min(maxH, 14));
         const hbW = hb[0] ? visibleWidth(hb[0]) : innerW;
-        const fitBoxW = Math.max(Math.min(boxW, 30), Math.min(boxW, hbW + 4));
-        const { iw, topLine, h, bottomLine } = chrome(fitBoxW);
-        const padLeft = Math.max(0, Math.floor((iw - hbW) / 2));
-        hitBox = { x0: 2 + padLeft, width: hbW, y0: 1, height: Math.max(1, hb.length) };
+        renderedGridRect = { x: 2, y: 1, width: Math.max(1, hbW), height: Math.max(1, hb.length) };
         return [
-          topLine,
-          ...hb.map((l) => `${border("│")} ${" ".repeat(padLeft)}${padLine(l, iw - padLeft)} ${border("│")}`),
-          `${border("│")} ${padLine(dim(h), iw)} ${border("│")}`,
-          bottomLine,
+          top,
+          ...hb.map((l) => `${border("│")} ${padLine(l, innerW)} ${border("│")}`),
+          `${border("│")} ${padLine(dim(hintTrim), innerW)} ${border("│")}`,
+          bottom,
         ];
       }
-      const { iw, topLine, h, bottomLine } = chrome(boxW);
-      hitBox = { x0: 0, width: boxW, y0: 0, height: 4 };
-      const displayPaths = valid.length > 0 ? valid.map((v) => v.path) : opts.paths;
+      const displayPaths = valid.length > 0 ? valid.map((v) => sanitize(v.path)) : safePaths;
       const summary = displayPaths.map((p, i) => `[${i + 1}] ${p}`).join("  ");
-      const sumTrim = truncateToWidth(summary, iw, "…").replace(/\x1b\[0m/g, "");
+      const sumTrim = truncateToWidth(summary, innerW, "…").replace(/\x1b\[0m/g, "");
+      renderedGridRect = { x: 2, y: 1, width: Math.max(1, visibleWidth(sumTrim)), height: 1 };
       return [
-        topLine,
-        `${border("│")} ${padLine(opts.theme.fg("toolOutput", sumTrim), iw)} ${border("│")}`,
-        `${border("│")} ${padLine(dim(h), iw)} ${border("│")}`,
-        bottomLine,
+        top,
+        `${border("│")} ${padLine(opts.theme.fg("toolOutput", sumTrim), innerW)} ${border("│")}`,
+        `${border("│")} ${padLine(dim(hintTrim), innerW)} ${border("│")}`,
+        bottom,
       ];
     },
     invalidate(): void {
@@ -252,13 +247,9 @@ export function createImageGridCard(opts: ImageGridCardOptions): Component {
     if (targets.length === 0) return undefined;
     const cols = usesGrid && grid ? grid.columns : targets.length;
     const rows = usesGrid && grid ? grid.rows : 1;
-    // Map clicks strictly against the rendered image/card bounds so clicks on empty
-    // terminal space to the right of the card are ignored and wide terminals hit the exact panel.
-    const bx = hitBox.width > 0 ? hitBox : { x0: 0, width: event.width, y0: 0, height: event.height };
-    if (bx.width > 0 && (event.x < bx.x0 || event.x >= bx.x0 + bx.width)) return undefined;
-    if (bx.height > 0 && (event.y < bx.y0 || event.y >= bx.y0 + bx.height)) return undefined;
-    const fracX = bx.width > 0 ? Math.max(0, Math.min(0.9999, (event.x - bx.x0) / bx.width)) : 0;
-    const fracY = bx.height > 0 ? Math.max(0, Math.min(0.9999, (event.y - bx.y0) / bx.height)) : 0;
+    const rect = renderedGridRect ?? { x: 0, y: 0, width: Math.max(1, event.width), height: Math.max(1, event.height) };
+    const fracX = Math.max(0, Math.min(0.9999, (event.x - rect.x) / Math.max(1, rect.width)));
+    const fracY = Math.max(0, Math.min(0.9999, (event.y - rect.y) / Math.max(1, rect.height)));
     const col = Math.floor(fracX * cols);
     const row = Math.floor(fracY * rows);
     const idx = Math.min(targets.length - 1, row * cols + col);

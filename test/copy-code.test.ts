@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createFreePiCommandsExtension } from "../src/commands";
-import { copyCode, extractCodeBlocks } from "../src/copy-code";
+import { copyCode, extractCodeBlocks, extractCodeBlocksWithMeta, formatCodeBlockOption } from "../src/copy-code";
 
 function msg(role: string, content: unknown) {
   return { id: "e", type: "message", message: { role, content } };
@@ -10,11 +10,18 @@ function assistant(content: unknown) {
   return msg("assistant", content);
 }
 
-function copyCtx(branch: unknown[] = [], idle = true) {
+function copyCtx(
+  branch: unknown[] = [],
+  idle = true,
+  selectImpl?: (title: string, options: string[]) => Promise<string | undefined>,
+) {
   const notes: Array<{ msg: string; type?: string }> = [];
   const copied: string[] = [];
   const ctx = {
-    ui: { notify: (msg: string, type?: "info" | "warning" | "error") => notes.push({ msg, type }) },
+    ui: {
+      notify: (msg: string, type?: "info" | "warning" | "error") => notes.push({ msg, type }),
+      ...(selectImpl ? { select: selectImpl } : {}),
+    },
     sessionManager: { getBranch: () => branch },
     isIdle: () => idle,
   };
@@ -196,5 +203,92 @@ describe("/copy-code (copyCode)", () => {
     expect(notes[0]!.msg).toMatch(/copy|clipboard/i);
     expect(notes[0]!.msg).not.toContain("No code blocks");
     expect(notes[0]!.msg).not.toContain("Wait for the reply");
+  });
+
+  test("extractCodeBlocksWithMeta captures language, lineCount, and preview cleanly", () => {
+    const branch = [
+      assistant([{ type: "text", text: "```ts\nconst a = 1;\nconst b = 2;\n```\n```\n\n```" }]),
+    ];
+    const meta = extractCodeBlocksWithMeta(branch);
+    expect(meta).toEqual([
+      { code: "const a = 1;\nconst b = 2;", lang: "ts", lineCount: 2, preview: "const a = 1;" },
+      { code: "", lang: "", lineCount: 0, preview: "(empty)" },
+    ]);
+    expect(formatCodeBlockOption(meta[0]!, 2)).toBe("#2 · ts (2 lines) — const a = 1;");
+  });
+
+  test("/copy-code pick lets the user select a block newest-first and copies verbatim", async () => {
+    const branch = [
+      assistant([{ type: "text", text: "```bash\necho old\n```" }]),
+      assistant([{ type: "text", text: "```ts\nconst x = 42;\n```" }]),
+    ];
+    let seenOptions: string[] = [];
+    const { ctx, notes, copied, copy } = copyCtx(branch, true, async (_title, options) => {
+      seenOptions = options;
+      return options[1]; // #2 (the older bash block)
+    });
+    await copyCode("pick", ctx, copy);
+    expect(seenOptions).toEqual([
+      "#1 · ts (1 line) — const x = 42;",
+      "#2 · bash (1 line) — echo old",
+    ]);
+    expect(copied).toEqual(["echo old"]);
+    expect(notes[0]?.msg).toContain("code block 2 (bash, 1 line)");
+  });
+
+  test("/copy-code pick copies immediately when only one block exists, and cancels silently when dismissed", async () => {
+    const singleBranch = [assistant([{ type: "text", text: "```py\nprint(1)\n```" }])];
+    let selectCalled = false;
+    const single = copyCtx(singleBranch, true, async () => {
+      selectCalled = true;
+      return undefined;
+    });
+    await copyCode("pick", single.ctx, single.copy);
+    expect(selectCalled).toBe(false);
+    expect(single.copied).toEqual(["print(1)"]);
+
+    const multiBranch = [
+      assistant([{ type: "text", text: "```\nfirst\n```\n```\nsecond\n```" }]),
+    ];
+    const cancelled = copyCtx(multiBranch, true, async () => undefined);
+    await copyCode("pick", cancelled.ctx, cancelled.copy);
+    expect(cancelled.copied).toEqual([]);
+    expect(cancelled.notes).toEqual([]);
+  });
+
+  test("/copy-code pick lists blocks when ui.select is unavailable", async () => {
+    const branch = [assistant([{ type: "text", text: "```\na()\n```\n```\nb()\n```" }])];
+    const { ctx, notes, copied, copy } = copyCtx(branch);
+    await copyCode("list", ctx, copy);
+    expect(copied).toEqual([]);
+    expect(notes[0]?.msg).toContain("#1 · 1 line — b()");
+    expect(notes[0]?.msg).toContain("/copy-code N");
+  });
+
+  test("registers alt+c (latest) and shift+ctrl+x (pick) one-keystroke shortcuts", async () => {
+    const shortcuts: Record<string, { description: string; handler: (c: unknown) => unknown }> = {};
+    const ext = createFreePiCommandsExtension({ baseUrl: "https://api.test", getToken: () => "t" });
+    (ext as unknown as { factory: (pi: unknown) => void }).factory({
+      on: () => {},
+      registerCommand: () => {},
+      registerShortcut: (k: string, s: (typeof shortcuts)[string]) => (shortcuts[k] = s),
+      registerMcpServer: () => {},
+      getMcpServers: () => [],
+    });
+    expect(shortcuts["alt+c"]).toBeDefined();
+    expect(shortcuts["shift+ctrl+x"]).toBeDefined();
+
+    const branch = [assistant([{ type: "text", text: "```ts\nconsole.log('one');\n```\n```ts\nconsole.log('two');\n```" }])];
+    const oneKey = copyCtx(branch);
+    await shortcuts["alt+c"]!.handler(oneKey.ctx);
+    expect(oneKey.notes[0]?.msg).toMatch(/copy|clipboard/i);
+
+    let pickedCalled = false;
+    const picker = copyCtx(branch, true, async (_t, opts) => {
+      pickedCalled = true;
+      return opts[0];
+    });
+    await shortcuts["shift+ctrl+x"]!.handler(picker.ctx);
+    expect(pickedCalled).toBe(true);
   });
 });

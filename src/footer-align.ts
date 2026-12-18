@@ -179,8 +179,8 @@ export function installBottomPin(mode: object): void {
   const m = mode as unknown as Record<string, Renderable> & { documentContainer: { children: Renderable[] } };
   const render = m.headerContainer!.render.bind(m.headerContainer);
   let measuring = false;
-  // The transcript is drawn right after the header in the same frame. Keep what pad() measured so that draw reuses it
-  // instead of rendering a long transcript twice. Cleared in a microtask, so a stale copy can never reach a later frame.
+  // Every container measured by pad() is drawn right after the header in the same frame. Keep what pad()
+  // measured so that draw reuses it instead of rendering twice. Cleared in a microtask, so a stale copy can never reach a later frame.
   const stash = new Map<Renderable, { w: number; lines: string[] }>();
   const wrapped = new WeakSet<Renderable>();
   const measure = (c: Renderable, w: number): string[] => {
@@ -188,7 +188,7 @@ export function installBottomPin(mode: object): void {
       wrapped.add(c);
       const draw = c.render.bind(c);
       c.render = (cw: number) => {
-        const hit = stash.get(c); // kept until the microtask: a second draw in the same frame (fullscreen search) reuses it
+        const hit = stash.get(c); // kept until the microtask: a second draw in the same frame (dock / fullscreen search) reuses it
         return hit && hit.w === cw ? hit.lines : draw(cw);
       };
     }
@@ -212,12 +212,12 @@ export function installBottomPin(mode: object): void {
     // Everything pi draws after the header, top to bottom.
     const below = [
       ...m.documentContainer.children.filter((c) => c !== m.headerContainer),
-      ...["pendingMessagesContainer", "statusContainer", "widgetContainerAbove", "editorContainer", "widgetContainerBelow", "footerContainer"].map((k) => m[k]!),
+      ...["pendingMessagesContainer", "statusContainer", "widgetContainerAbove", "editorContainer", "widgetContainerBelow", "footerContainer"].map((k) => m[k]),
     ];
-    const docked = new Set(m.documentContainer.children);
     let other = 0;
     for (const c of below) {
-      other += (docked.has(c) ? measure(c, w) : c.render(w)).length;
+      if (!c) continue;
+      other += measure(c, w).length;
       if (lines.length + other >= rows) return lines; // already full: no padding needed
     }
     return [...lines, ...Array<string>(bottomPadding(lines.length, other, rows)).fill("")];

@@ -436,16 +436,21 @@ export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(
   let timer: ReturnType<typeof setInterval> | undefined;
   let phase: TurnPhase | undefined;
   let activeUi: { setWorkingMessage?(m?: string): void } | undefined;
+  let lastWorkingMessage: string | undefined;
   const stopTimer = () => {
     if (timer) clearInterval(timer);
     timer = undefined;
     phase = undefined;
     activeUi = undefined;
+    lastWorkingMessage = undefined;
   };
   const pushPhase = () => {
     if (!phase || !activeUi?.setWorkingMessage) return;
     try {
-      activeUi.setWorkingMessage(formatWorkingPhase(phase));
+      const next = formatWorkingPhase(phase);
+      if (next === lastWorkingMessage) return;
+      lastWorkingMessage = next;
+      activeUi.setWorkingMessage(next);
     } catch {
       stopTimer();
     }
@@ -503,6 +508,10 @@ export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(
     } catch {
       // the session is gone; nothing to reset
     }
+  });
+  pi.on("agent_settled", () => {
+    stopTimer();
+    fold.endTurn();
   });
   pi.on("tool_result", (_e, ctx) => {
     count++;

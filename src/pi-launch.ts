@@ -98,6 +98,7 @@ import { createShellSandbox, type ShellSandbox } from "./shell-sandbox";
 import { patchResumeLine, reportHerdrDisplayName } from "./resume-line";
 import { installSafeUrlOpen } from "./safe-url-open";
 import { installRetryErrorCollapse, installRetryFailedLine } from "./retry-failed-line";
+import { installTuiPerfGuards } from "./tui-perf";
 import { chatCacheKey, sameKey } from "./chat-cache";
 import { decideProjectTrustInteractive, projectTrustForCwd } from "./project-trust";
 import { formatLowAllowanceCard, suppressCardOnAllowanceMismatch, reportRefillCardShown, type RefillCardSession } from "./refill-card";
@@ -1337,7 +1338,8 @@ export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { mo
   installStartupNewlineGuard(mode);
   installCompactUserMessages(UserMessageComponent);
   // Clamps each chat child to the width itself (also the "×N" count); the width guard below skips the chat.
-  installRetryErrorCollapse(mode, (c) => c instanceof Spacer, visibleWidth, { key: chatCacheKey, same: sameKey });
+  const collapseHandle = installRetryErrorCollapse(mode, (c) => c instanceof Spacer, visibleWidth, { key: chatCacheKey, same: sameKey });
+  installTuiPerfGuards(mode, collapseHandle);
   installWidthGuard(mode);
   installSessionResilience({
     onNotice: (msg) => (mode as { showWarning?: (m: string) => void }).showWarning?.(msg),

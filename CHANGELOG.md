@@ -5,6 +5,15 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.41] - 2026-12-18
+
+### Added
+- `/dream` project and global harness consolidator (`--dry-run` and `--reset`) to review recent sessions and tighten `AGENTS.md`, global memory, and reusable skills.
+- Direct native multimodal vision for vision-capable models, announced by `/client-version`.
+
+### Changed
+- Raised the CLI context window for 1M-window models (DeepSeek V4/V4.1, Particle, GLM 5.3, Gemini 4, etc.) from 420k to 850k tokens to match the raised 1M server prompt cap.
+
 ## [0.6.40] - 2026-12-18
 
 ### Added

@@ -11,6 +11,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.41",
+    highlights: [
+      "New /dream command (--dry-run, --reset) reviews recent sessions to tighten project AGENTS.md, global memory, and reusable skills.",
+      "Direct native multimodal vision for vision-capable models.",
+      "Expanded context window to 850k tokens (up from 420k) for 1M-window models like DeepSeek V4/V4.1, Particle, GLM 5.3, and Gemini 4.",
+    ],
+  },
+  {
     version: "0.6.40",
     highlights: [
       "Unified mobile_device tool + mobile-dev skill for iOS Simulator and Android Emulator development (accessibility-tree targeting, inline screenshots, and native multimodal vision).",

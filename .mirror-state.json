@@ -1,6 +1,6 @@
 {
   "note": "Written by scripts/sync-public-cli.ts in the free-pi monorepo. `files` is the sha256 of everything the last sync wrote; the next sync refuses to run if any of it changed here without being ported back into the monorepo. Do not edit by hand.",
-  "source_version": "0.6.40",
+  "source_version": "0.6.41",
   "files": {
     "src/agent-drive-tool.ts": "845bf0188ea0a52cdb0e259c6e6829ce9747934fca00173e171a7a59965629a9",
     "src/agent-rules.ts": "1a8a3e853dee7d174c64114eb6e42ec766d2602e43a3656ba916c07b86ae5c92",
@@ -91,7 +91,7 @@
     "src/project-trust.ts": "420c356a0a38f2e0ea52f5c2b0e62215fe11562fcc71375e01320546f1f5ac8f",
     "src/prompt.ts": "eb7b360e2ac831e2a22a3f81e3e5b1c544b5282e3300cea279ebb75bd7b3d84a",
     "src/provider-lock.ts": "0ed3502e26c5ba2dc60e092cf13ad1ceb85b3657818b17f1718ac51350d11149",
-    "src/provider.ts": "9a54d3843c5f401e2020bbca24aaedb2dd70f2537135613c1660687e123c182d",
+    "src/provider.ts": "1ea2edc1b827e9ddc204878a7629983cd6f101365f5a04369eccb1405748890f",
     "src/real-spawn.ts": "7d16d97f293230c6f4c864c411eca06aef4624063a3aa8dc199687e28bae6d50",
     "src/reasoning-stall.ts": "820ec136dbcba5234d6b923bf49d6d277b7f9e1f3de5113cea5bca12bd80897f",
     "src/redeem-tool.ts": "d51deacec9bb5c603bc7a7571e3a04ea28323d1fc34b28db8c208bfd0f9f008d",
@@ -319,7 +319,7 @@
     "test/tui-perf.test.ts": "d06ca16403c065415855d038e45eadf84a6bb86cbab55a5ad4eeee02b7ee0f9b",
     "test/tweet-draft-cases.ts": "624489cbe3bc8303c8d0c8032aee2f5c37cb71fe964d4baedd31a6bdb98335fd",
     "test/tweet-tool.test.ts": "05021c55e22b6d12028b3d89cc690061ac36c0eb1f5777c137aece4e29ab4c10",
-    "test/ultrafast.test.ts": "db4424becdc05b49253db2dbae7f376beb6af4bc12376151f270b1a7328aa178",
+    "test/ultrafast.test.ts": "b0b7b3b2a9b474508b5e19f68e884a9447d4a3c59316d63032a1fd0f1784af6b",
     "test/update-check.test.ts": "c9e52d4de30728de1b0a4367f5f517163bc440b6ed44061a95d40b5a9a1a4dc2",
     "test/update-exit-handoff.ts": "b4d1bef74de6f1d141a5dc5f659fc6ee4763f39e2e566f37f4845f234ce96e8e",
     "test/update-message.test.ts": "e9ddc206db35f640a94d0933a7ff7027c64c5a1d47c43b8b0117249e972ccdeb",
@@ -356,7 +356,7 @@
     "src/vendor/pi-ads/resize.test.ts": "8324680ca1540b36c5b8be9ccc22c0ba0276ee1beca24d316ea15d4b71fd2aa9",
     "src/vendor/pi-ads/width.test.ts": "05f1903e850b9813713474ab0807f4d484ab8f66d75af32be06492dbb433db2c",
     "src/vendor/shared/api.ts": "c95192c38aeed9cda1ac7b10c424ce7335e509e7e396cdc653f7fadc298f70c0",
-    "src/vendor/shared/changelog.ts": "8a57a516aee1d4869a2d56f31bbeff98b7ad3d0b9e38eb26f4d74a528096a276",
+    "src/vendor/shared/changelog.ts": "49ddf2b235adad1b42b01efd461a90abdf98b319043a1b78b43d71058325bd90",
     "src/vendor/shared/credit-tiers.ts": "f99547c944793ca553d9446c67e938e2065a14de3388b4dabf8b74be95623b2e",
     "src/vendor/shared/credits.ts": "d69765a260888c73b84406420c8669970a92827262b7f8f18097c88f90bea8bf",
     "src/vendor/shared/errors.ts": "8227c1f6c12b70357bd1230f23092d0726c7caa69c5d1f72d14fce96248ea224",
@@ -445,10 +445,10 @@
     "skills-gated/windows-desktop-erp/SKILL.md": "66e2ff287a984c295c7449b08289aacd378af4c1501c747c73c09a5e2d86c97a",
     "test/fixtures/stub-mcp-server.mjs": "c82dc54cd56b50761d6163dc0c1f1212e2bda86787a42a9510063951d8c35d75",
     "README.md": "85dd71f6296f355c0bdf760d8fce6dc0868cb6258ab1ce7cc625c2e5b812f578",
-    "CHANGELOG.md": "23a7428ba574bd8abeeb3c7b66d2520b029c0547958b8b3e92d677d0c10bb325",
-    "package.json": "6d21e2df392c7963f84b9c6b419e3f87cc4d9a7e1077fb1c74205b8fdc663d40",
+    "CHANGELOG.md": "4bd124ddf0f689fd86acba73fab02e51d8f24ad8139f71882c3cac24e247a44c",
+    "package.json": "7530e9c18e4fccf53ddf3b0989b26b80f737afd44592140cbd26d92798571268",
     "scripts/build.ts": "c0ebb23c5f31fb68f57d3e4284c61a4c312fc01bb6157988d1f521aaa91667ab",
-    "npm-shrinkwrap.json": "2097774b6ea796cd3c0f7b19a26b40d5c3be274c6c60459531d30497b29ba7d1",
+    "npm-shrinkwrap.json": "7e148187d7b4bfcb5a1c97729367e2456feb0767d9a89818da616569844864f7",
     "src/vendor/shared/index.ts": "ac804d65ae6f2490d022423ce0ca112134c0e21cdf7a6d65b082b27d67498b99"
   }
 }

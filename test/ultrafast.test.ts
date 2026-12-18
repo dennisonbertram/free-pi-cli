@@ -65,6 +65,7 @@ describe("per-model context window", () => {
     expect(contextWindowFor("deepseek-v4.1-flash-1017-ultrafast")).toBe(200_000);
     expect(contextWindowFor("abliterated-large-v2")).toBe(200_000);
     expect(contextWindowFor("deepseek-v4.1-flash-600tps")).toBe(200_000);
+    expect(contextWindowFor("solar-mini-4")).toBe(445_000);
     expect(contextWindowFor("ling-3.0-flash")).toBe(262_144);
     expect(contextWindowFor("qwen3.5-35b-darkbloom")).toBe(262_144);
     expect(contextWindowFor("qwen3.7-flash")).toBe(185_000);

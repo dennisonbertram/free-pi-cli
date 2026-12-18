@@ -29,8 +29,10 @@ const UNKNOWN_MODEL_WINDOW = 262_144;
  */
 const CONTEXT_WINDOWS: Record<string, number> = {
   "particle": 850_000, "deepseek-v4-flash": 850_000, "deepseek-v4-pro": 850_000, "glm-5.3-flash": 850_000, "hy4-flash": 850_000,
-  "ling-3.1-flash": 850_000, "solar-mini-4": 850_000, "fusion": 850_000, "🧨 fusion": 850_000,
+  "ling-3.1-flash": 850_000, "fusion": 850_000, "🧨 fusion": 850_000,
   "gemini-4-hydrogen": 850_000, "gemini-4-argon": 850_000, "gemini-4-argon-flex": 850_000,
+  // Solar Mini 4 has a 524,288-token context window (0201); 85% margin here.
+  "solar-mini-4": 445_000,
   "ling-3.0-tiny": 262_144, "ling-3.0-flash": 262_144, "qwen3.5-35b-darkbloom": 262_144, "gpt-oss-20b": 131_072,
   "qwen3.7-flash": 185_000, "gpt-6.2-astra": 195_000, "gpt-6.3-astra": 195_000,
   // Savant 1.4: 4M-token window; the server caps it at 4,000,000 estimated tokens (prompt-size-cap-savant-1-4), 85% of that here.

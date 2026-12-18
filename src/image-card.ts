@@ -209,12 +209,12 @@ export function createImageCard(opts: ImageCardOptions): Component {
       const innerW = Math.max(4, boxW - 4);
       const border = (s: string) => opts.theme.fg("border", s);
       const dim = (s: string) => opts.theme.fg("muted", s);
-      const title = truncateToWidth(label, Math.max(1, innerW - 2), "…");
+      const title = truncateToWidth(label, Math.max(1, innerW - 2), "…").replace(/\x1b\[0m/g, "");
       const topFill = Math.max(0, boxW - 5 - visibleWidth(title));
-      const top = border(`╭─ ${title} ${"─".repeat(topFill)}╮`);
+      const top = `${border("╭─ ")}${border(title)}${border(` ${"─".repeat(topFill)}╮`)}`;
       const canClickOpen = validated.ok && (Boolean(opts.onOpen) || Boolean(opts.onOverlay) || (!process.env.SSH_CONNECTION && !process.env.SSH_TTY));
       const hint = canClickOpen ? "Click to open full size" : opts.path;
-      const hintTrim = truncateToWidth(hint, innerW, "…");
+      const hintTrim = truncateToWidth(hint, innerW, "…").replace(/\x1b\[0m/g, "");
       const bottom = border(`╰${"─".repeat(Math.max(0, boxW - 2))}╯`);
 
       if (inlineImg) {
@@ -256,11 +256,20 @@ export function createImageCard(opts: ImageCardOptions): Component {
       }
       if (halfBlockImg) {
         const hbLines = renderHalfBlock(halfBlockImg, innerW, Math.min(maxH, 14));
+        const hbW = hbLines[0] ? visibleWidth(hbLines[0]) : innerW;
+        const fitBoxW = Math.max(Math.min(boxW, 30), Math.min(boxW, hbW + 4));
+        const fitInnerW = Math.max(4, fitBoxW - 4);
+        const fitTitle = truncateToWidth(label, Math.max(1, fitInnerW - 2), "…").replace(/\x1b\[0m/g, "");
+        const fitTopFill = Math.max(0, fitBoxW - 5 - visibleWidth(fitTitle));
+        const fitTop = `${border("╭─ ")}${border(fitTitle)}${border(` ${"─".repeat(fitTopFill)}╮`)}`;
+        const fitHint = truncateToWidth(hint, fitInnerW, "…").replace(/\x1b\[0m/g, "");
+        const fitBottom = border(`╰${"─".repeat(Math.max(0, fitBoxW - 2))}╯`);
+        const padLeft = Math.max(0, Math.floor((fitInnerW - hbW) / 2));
         return [
-          top,
-          ...hbLines.map((l) => `${border("│")} ${padLine(l, innerW)} ${border("│")}`),
-          `${border("│")} ${padLine(dim(hintTrim), innerW)} ${border("│")}`,
-          bottom,
+          fitTop,
+          ...hbLines.map((l) => `${border("│")} ${" ".repeat(padLeft)}${padLine(l, fitInnerW - padLeft)} ${border("│")}`),
+          `${border("│")} ${padLine(dim(fitHint), fitInnerW)} ${border("│")}`,
+          fitBottom,
         ];
       }
       const fallbackText = `[Image: ${opts.path}]`;

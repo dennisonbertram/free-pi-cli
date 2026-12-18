@@ -182,12 +182,12 @@ describe("inline image rendering (UI only)", () => {
   const { renderImageResult } = require("../src/image-tool");
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
   const theme = { fg: (_c: string, s: string) => s };
-  function run(images: "kitty" | "iterm2" | null) {
+  function run(images: "kitty" | "iterm2" | null, trueColor = true) {
     const cwd = mkdtempSync(join(tmpdir(), "imgrender-"));
     dirs.push(cwd);
     require("node:fs").mkdirSync(join(cwd, "images"));
     require("node:fs").writeFileSync(join(cwd, "images/a-abcdef.png"), Buffer.from(png, "base64"));
-    setCapabilities({ images, trueColor: true, hyperlinks: false });
+    setCapabilities({ images, trueColor, hyperlinks: false });
     const res = { content: [{ type: "text", text: "model text" }], details: { ok: true, path: "images/a-abcdef.png" } };
     return renderImageResult(res, { cwd, showImages: true, state: {} }, theme).render(80).join("\n");
   }
@@ -195,8 +195,9 @@ describe("inline image rendering (UI only)", () => {
     expect(run("iterm2").match(/\x1b\]1337;File=/g)?.length).toBe(1);
     expect(run("kitty").match(/\x1b_G/g)?.length).toBe(1);
   });
-  test("unsupported terminal shows only the text line", () => {
-    expect(run(null).trimEnd()).toBe("Saved image to images/a-abcdef.png");
+  test("truecolor terminal without graphics renders half-block card; basic terminal shows text only", () => {
+    expect(run(null, true)).toContain("▀");
+    expect(run(null, false).trimEnd()).toBe("Saved image to images/a-abcdef.png");
   });
   test("model content has no image block or base64", async () => {
     const { tool } = setup((async () => new Response(JSON.stringify({ image_b64: png, media_type: "image/png", cost_usd: "0.01", model: "m" }))) as unknown as typeof fetch);

@@ -145,6 +145,17 @@ export function parseWav(buf: Buffer, maxBuckets = 256): ParsedWav | null {
     }
     envelope[b] = Math.min(1, peak);
   }
+  // Peak-normalize so typical speech (-18 dBFS) renders a clear visible waveform instead of a flat line.
+  let maxPeak = 0;
+  for (let b = 0; b < buckets; b++) {
+    if (envelope[b]! > maxPeak) maxPeak = envelope[b]!;
+  }
+  if (maxPeak > 0.001 && maxPeak < 0.95) {
+    const gain = 1 / maxPeak;
+    for (let b = 0; b < buckets; b++) {
+      envelope[b] = Math.min(1, envelope[b]! * gain);
+    }
+  }
 
   return {
     sampleRate,

@@ -102,7 +102,8 @@ export function renderImageResult(
   const displayPath = d?.absPath || d?.path;
   const text = d?.ok && displayPath ? `Saved image to ${displayPath}` : (res.content.find((c) => c.type === "text")?.text ?? "");
   let card: Component | undefined;
-  if (d?.ok && d.path && SAFE_PATH.test(d.path) && ctx.showImages && getCapabilities().images) {
+  const caps = getCapabilities();
+  if (d?.ok && d.path && SAFE_PATH.test(d.path) && ctx.showImages && (caps.images || caps.trueColor)) {
     try {
       const st = ctx.state as { path?: string; card?: Component };
       if (st.path !== d.path) {

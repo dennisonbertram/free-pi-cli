@@ -420,13 +420,14 @@ export function create3dCard(opts: ThreeDCardOptions): Component {
 
       const chrome = (boxW: number) => {
         const innerW = Math.max(4, boxW - 4);
-        const title = truncateToWidth(label, Math.max(1, innerW - 2), "…");
+        const title = truncateToWidth(label, Math.max(1, innerW - 2), "…").replace(/\x1b\[0m/g, "");
         const topFill = Math.max(0, boxW - 5 - visibleWidth(title));
-        const top = border(`╭─ ${title} ${"─".repeat(topFill)}╮`);
-        const footer = truncateToWidth(metaLine, innerW, "…");
+        const top = `${border("╭─ ")}${border(title)}${border(` ${"─".repeat(topFill)}╮`)}`;
+        const footer = truncateToWidth(metaLine, innerW, "…").replace(/\x1b\[0m/g, "");
         const bottom = border(`╰${"─".repeat(Math.max(0, boxW - 2))}╯`);
         return { innerW, top, footer, bottom };
       };
+      const footerMinW = Math.min(capBoxW, visibleWidth(metaLine) + 4);
 
       if (inlineImg) {
         const termKey = `${width}x${process.stdout.rows ?? 0}x${process.stdout.columns ?? 0}`;
@@ -441,7 +442,7 @@ export function create3dCard(opts: ThreeDCardOptions): Component {
         const first = imgLines[0] ?? "";
         const m = caps.images === "kitty" && first.includes("\x1b_G") ? /,c=(\d+)/.exec(first) : null;
         const imgCols = m ? Number(m[1]) : capInnerW;
-        const boxW = m ? Math.max(Math.min(capBoxW, 30), Math.min(capBoxW, imgCols + 4)) : capBoxW;
+        const boxW = m ? Math.max(Math.min(capBoxW, Math.max(30, footerMinW)), Math.min(capBoxW, imgCols + 4)) : capBoxW;
         const { innerW, top, footer, bottom } = chrome(boxW);
         const padLeft = m ? Math.max(0, Math.floor((boxW - imgCols) / 2)) : 0;
         const centeredLines =
@@ -454,7 +455,7 @@ export function create3dCard(opts: ThreeDCardOptions): Component {
       if (sheet && caps.trueColor) {
         const hb = renderHalfBlock(sheet, capInnerW, Math.min(maxH, 14));
         const hbW = hb[0] ? visibleWidth(hb[0]) : capInnerW;
-        const boxW = Math.max(Math.min(capBoxW, 30), Math.min(capBoxW, hbW + 4));
+        const boxW = Math.max(Math.min(capBoxW, Math.max(30, footerMinW)), Math.min(capBoxW, hbW + 4));
         const { innerW, top, footer, bottom } = chrome(boxW);
         const padLeft = Math.max(0, Math.floor((innerW - hbW) / 2));
         return [

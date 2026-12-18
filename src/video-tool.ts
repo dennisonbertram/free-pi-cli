@@ -82,7 +82,7 @@ const SUBMIT_MAYBE_SENT =
 export const VIDEO_GUIDELINES = [
   "Use create_video only when the user asks for a video, clip or animation, or to turn an image into video. Every call spends the user's premium credits.",
   "Follow the create-video skill before calling: it collects the eight sections the schema requires. A cheap model at its lowest resolution first is the normal order.",
-  "You cannot watch the generated video. The tool saves an mp4 under videos/ and returns the path; tell the user you could not check how it looks.",
+  "The tool saves an mp4 under videos/ and renders a 2×2 storyboard preview card inline for the user; refer to the saved path in your answer.",
   "If waiting is interrupted, the render keeps going and stays paid; call resume_video with the returned job_id to pick it up instead of submitting a new one.",
   "A camera move can also come from a video page the user links to (YouTube etc.): reference_video_links downloads just the given seconds with yt-dlp + ffmpeg and attaches them like a local clip.",
 ];
@@ -921,7 +921,18 @@ export function createVideoToolExtension(opts: CreateVideoToolOptions): InlineEx
                     { triggerTurn: true, deliverAs: "followUp" },
                   );
                 })
-                .catch(() => {})
+                .catch(() => {
+                  if (bgAc.signal.aborted) return;
+                  pi.sendMessage(
+                    {
+                      customType: VIDEO_READY_MESSAGE_TYPE,
+                      content: `Background video poll failed unexpectedly (job ${s.job_id}). Call resume_video with this job_id to check its status.`,
+                      display: true,
+                      details: { ok: false, job_id: s.job_id, cwd },
+                    },
+                    { triggerTurn: true, deliverAs: "followUp" },
+                  );
+                })
                 .finally(() => {
                   activeBgJobs.delete(bgAc);
                 });

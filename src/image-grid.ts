@@ -7,6 +7,7 @@ import {
   getCapabilities,
   Image,
   MouseRegion,
+  truncateToWidth,
   visibleWidth,
   type Component,
   type TuiMouseEvent,
@@ -167,19 +168,24 @@ export function createImageGridCard(opts: ImageGridCardOptions): Component {
 
   const label = opts.label || `${valid.length} images`;
   let lastTermKey = "";
+  let hitBox = { x0: 0, width: 0, y0: 0, height: 0 };
   const inner: Component = {
     render(width: number): string[] {
       const boxW = Math.max(12, Math.min(width, maxW + 4));
       const innerW = Math.max(8, boxW - 4);
       const border = (s: string) => opts.theme.fg("border", s);
       const dim = (s: string) => opts.theme.fg("muted", s);
-      const title = label.length > innerW - 2 ? `${label.slice(0, Math.max(1, innerW - 3))}…` : label;
-      const topFill = Math.max(0, boxW - 5 - visibleWidth(title));
-      const top = border(`╭─ ${title} ${"─".repeat(topFill)}╮`);
       const canClickOpen = valid.length > 0 && (Boolean(opts.onOpen) || (!process.env.SSH_CONNECTION && !process.env.SSH_TTY));
       const hint = canClickOpen ? "Click a panel to open full size" : opts.paths.join(", ");
-      const hintTrim = hint.length > innerW ? `${hint.slice(0, Math.max(1, innerW - 1))}…` : hint;
-      const bottom = border(`╰${"─".repeat(Math.max(0, boxW - 2))}╯`);
+      const chrome = (bw: number) => {
+        const iw = Math.max(8, bw - 4);
+        const t = truncateToWidth(label, Math.max(1, iw - 2), "…").replace(/\x1b\[0m/g, "");
+        const tf = Math.max(0, bw - 5 - visibleWidth(t));
+        const topLine = `${border("╭─ ")}${border(t)}${border(` ${"─".repeat(tf)}╮`)}`;
+        const h = truncateToWidth(hint, iw, "…").replace(/\x1b\[0m/g, "");
+        const bottomLine = border(`╰${"─".repeat(Math.max(0, bw - 2))}╯`);
+        return { iw, topLine, h, bottomLine };
+      };
 
       if (inlineImg) {
         const termKey = `${width}x${process.stdout.rows ?? 0}x${process.stdout.columns ?? 0}`;
@@ -193,41 +199,44 @@ export function createImageGridCard(opts: ImageGridCardOptions): Component {
         const m = hasKittySeq ? /,c=(\d+)/.exec(firstLine) : null;
         const imgCols = m ? Number(m[1]) : innerW;
         const fitBoxW = m ? Math.max(Math.min(boxW, 28), Math.min(boxW, imgCols + 4)) : boxW;
-        const fitInnerW = Math.max(8, fitBoxW - 4);
-        const fitTitle = label.length > fitInnerW - 2 ? `${label.slice(0, Math.max(1, fitInnerW - 3))}…` : label;
-        const fitTopFill = Math.max(0, fitBoxW - 5 - visibleWidth(fitTitle));
-        const fitTop = border(`╭─ ${fitTitle} ${"─".repeat(fitTopFill)}╮`);
-        const fitHint = hint.length > fitInnerW ? `${hint.slice(0, Math.max(1, fitInnerW - 1))}…` : hint;
-        const fitBottom = border(`╰${"─".repeat(Math.max(0, fitBoxW - 2))}╯`);
+        const { iw, topLine, h, bottomLine } = chrome(fitBoxW);
         const padLeft = m ? Math.max(0, Math.floor((fitBoxW - imgCols) / 2)) : 0;
+        hitBox = { x0: padLeft, width: imgCols, y0: 1, height: Math.max(1, imgLines.length) };
         const framedImgLines =
           padLeft > 0 && imgLines.length > 0
             ? [`${" ".repeat(padLeft)}${imgLines[0]!}`, ...imgLines.slice(1)]
             : imgLines;
         return [
-          fitTop,
+          topLine,
           ...framedImgLines,
-          `${border("│")} ${padLine(dim(fitHint), fitInnerW)} ${border("│")}`,
-          fitBottom,
+          `${border("│")} ${padLine(dim(h), iw)} ${border("│")}`,
+          bottomLine,
         ];
       }
       if (grid && wantImages && caps.trueColor) {
         const hb = renderHalfBlock(grid, innerW, Math.min(maxH, 14));
+        const hbW = hb[0] ? visibleWidth(hb[0]) : innerW;
+        const fitBoxW = Math.max(Math.min(boxW, 30), Math.min(boxW, hbW + 4));
+        const { iw, topLine, h, bottomLine } = chrome(fitBoxW);
+        const padLeft = Math.max(0, Math.floor((iw - hbW) / 2));
+        hitBox = { x0: 2 + padLeft, width: hbW, y0: 1, height: Math.max(1, hb.length) };
         return [
-          top,
-          ...hb.map((l) => `${border("│")} ${padLine(l, innerW)} ${border("│")}`),
-          `${border("│")} ${padLine(dim(hintTrim), innerW)} ${border("│")}`,
-          bottom,
+          topLine,
+          ...hb.map((l) => `${border("│")} ${" ".repeat(padLeft)}${padLine(l, iw - padLeft)} ${border("│")}`),
+          `${border("│")} ${padLine(dim(h), iw)} ${border("│")}`,
+          bottomLine,
         ];
       }
+      const { iw, topLine, h, bottomLine } = chrome(boxW);
+      hitBox = { x0: 0, width: boxW, y0: 0, height: 4 };
       const displayPaths = valid.length > 0 ? valid.map((v) => v.path) : opts.paths;
       const summary = displayPaths.map((p, i) => `[${i + 1}] ${p}`).join("  ");
-      const sumTrim = summary.length > innerW ? `${summary.slice(0, Math.max(1, innerW - 1))}…` : summary;
+      const sumTrim = truncateToWidth(summary, iw, "…").replace(/\x1b\[0m/g, "");
       return [
-        top,
-        `${border("│")} ${padLine(opts.theme.fg("toolOutput", sumTrim), innerW)} ${border("│")}`,
-        `${border("│")} ${padLine(dim(hintTrim), innerW)} ${border("│")}`,
-        bottom,
+        topLine,
+        `${border("│")} ${padLine(opts.theme.fg("toolOutput", sumTrim), iw)} ${border("│")}`,
+        `${border("│")} ${padLine(dim(h), iw)} ${border("│")}`,
+        bottomLine,
       ];
     },
     invalidate(): void {
@@ -243,8 +252,13 @@ export function createImageGridCard(opts: ImageGridCardOptions): Component {
     if (targets.length === 0) return undefined;
     const cols = usesGrid && grid ? grid.columns : targets.length;
     const rows = usesGrid && grid ? grid.rows : 1;
-    const fracX = event.width > 0 ? Math.max(0, Math.min(0.9999, event.x / event.width)) : 0;
-    const fracY = event.height > 0 ? Math.max(0, Math.min(0.9999, event.y / event.height)) : 0;
+    // Map clicks strictly against the rendered image/card bounds so clicks on empty
+    // terminal space to the right of the card are ignored and wide terminals hit the exact panel.
+    const bx = hitBox.width > 0 ? hitBox : { x0: 0, width: event.width, y0: 0, height: event.height };
+    if (bx.width > 0 && (event.x < bx.x0 || event.x >= bx.x0 + bx.width)) return undefined;
+    if (bx.height > 0 && (event.y < bx.y0 || event.y >= bx.y0 + bx.height)) return undefined;
+    const fracX = bx.width > 0 ? Math.max(0, Math.min(0.9999, (event.x - bx.x0) / bx.width)) : 0;
+    const fracY = bx.height > 0 ? Math.max(0, Math.min(0.9999, (event.y - bx.y0) / bx.height)) : 0;
     const col = Math.floor(fracX * cols);
     const row = Math.floor(fracY * rows);
     const idx = Math.min(targets.length - 1, row * cols + col);

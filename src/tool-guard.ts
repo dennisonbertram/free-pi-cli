@@ -454,7 +454,7 @@ export function createToolGuardExtension(opts: CreateToolGuardOptions): InlineEx
           try {
             const e = event as { toolName: string; content?: Array<{ type: string; text?: string }>; structuredContent?: unknown };
             if (!Array.isArray(e.content)) return undefined;
-            const searchOrShell = ["grep", "find", "bash", "read"].includes(e.toolName);
+            const searchOrShell = ["grep", "find", "bash", "read", "bg_output", "bg_list", "bg_stop"].includes(e.toolName);
             const texts = e.content.map((part) => (part.type === "text" && typeof part.text === "string" ? part.text : "")).join("\n");
             const nearDriveKey = redactRecoveryBundles(texts) !== texts;
             const clean = (t: string) => (searchOrShell ? filter(redactRecoveryBundles(t, nearDriveKey)) : redactRecoveryBundles(t, nearDriveKey));

@@ -39,6 +39,7 @@ import { createBuyToolExtension, BUY_TOOL_NAME } from "./buy-tool";
 import { AGENT_DRIVE_TOOL_NAMES, createAgentDriveToolExtension } from "./agent-drive-tool";
 import { createDocsSectionExtension, createDocsToolExtension, DOCS_TOOL_NAME } from "./docs-tool";
 import { createTodoToolExtension, TODO_TOOL_NAME } from "./todo-tool";
+import { BG_TOOL_NAMES } from "./bg-shell";
 import { createToolAliasesExtension } from "./tool-aliases";
 import { createActiveLimitTracker, createErrorNoticeExtension, createNoRetryLimitExtension } from "./error-notice";
 import { createLoopGuardExtension } from "./loop-guard";
@@ -314,6 +315,7 @@ export function compactFreeModels(opts: LaunchOptions): Array<{ provider: string
 //      outside this set that still somehow reaches a tool_call event.
 export const ALLOWED_TOOL_NAMES: readonly string[] = [
   ...SAFE_TOOLS,
+  ...BG_TOOL_NAMES,
   USAGE_TOOL_NAME,
   BUY_TOOL_NAME,
   DOCS_TOOL_NAME,
@@ -834,7 +836,7 @@ export function buildRuntimeOptions(
   // marks the choice, tool-aliases.ts (which owns the bash tool) consumes it.
   const shellSandbox = opts.shellSandbox ?? createShellSandbox();
   const shell = opts.shell ?? detectShell();
-  const toolAliasesExtension: InlineExtension = createToolAliasesExtension({ sandbox: shellSandbox, shell });
+  const toolAliasesExtension: InlineExtension = createToolAliasesExtension({ sandbox: shellSandbox, shell, background: true });
   const mcpExtension: InlineExtension = { name: "pi-mcp", factory: createMcpExtension() };
   const codemodeExtension: InlineExtension = { name: "pi-codemode", factory: createCodemodeExtension({ models: false }) };
   const toolSearchExtension: InlineExtension = { name: "pi-tool-search", factory: createToolSearchExtension() };
@@ -902,7 +904,7 @@ export function buildRuntimeOptions(
         allowedTools: [...SAFE_TOOLS, SEND_MESSAGE_TOOL, SUBMIT_PLAN_TOOL],
         agentDir: opts.agentDir,
       }),
-      createToolAliasesExtension({ sandbox: shellSandbox, shell }),
+      createToolAliasesExtension({ sandbox: shellSandbox, shell, background: false }),
       // No error-notice in a child (no UI, no offers); only the non-retryable limit rewrite, so walls pi cannot
       // out-wait (hourly_ceiling, daily_cap, rolling_cap, cap_hit, concurrent_session) are not sent 4 times (#2100).
       createNoRetryLimitExtension(),

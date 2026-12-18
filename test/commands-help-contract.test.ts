@@ -137,6 +137,7 @@ describe("slash-command registration & /help contract", () => {
       "copy-code",
       "rename",
       "drive",
+      "jobs",
       "tools",
       "todos",
       "remote",

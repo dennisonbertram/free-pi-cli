@@ -12,9 +12,22 @@ import {
   createBashToolDefinition,
   createLocalPowerShellOperations,
   createReadToolDefinition,
+  getPowerShellConfig,
+  getShellConfig,
   type ExtensionAPI,
   type InlineExtension,
 } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import {
+  applySpawnHook,
+  BG_LIST_TOOL_NAME,
+  BG_OUTPUT_TOOL_NAME,
+  BG_STOP_TOOL_NAME,
+  BgShellManager,
+  buildShellEnv,
+  registerBackgroundShellToolsAndCommands,
+  type BgShellManagerOptions,
+} from "./bg-shell";
 import type { ShellSandbox } from "./shell-sandbox";
 import { detectShell, type ShellKind } from "./windows-shell";
 
@@ -51,13 +64,34 @@ export function normalizeShellPath(
   return p;
 }
 
+const BASH_BG_PARAMS = Type.Object({
+  command: Type.String({ description: "Shell command to execute" }),
+  timeout: Type.Optional(Type.Number({ description: "Timeout in seconds (optional, no default timeout)" })),
+  background: Type.Optional(
+    Type.Boolean({
+      description:
+        "Run the command in the background and return a job_id immediately instead of waiting for exit. Inspect with bg_output or stop with bg_stop.",
+    }),
+  ),
+});
+
+export interface ToolAliasesOptions {
+  sandbox?: ShellSandbox;
+  shell?: ShellKind;
+  /** Enable background shell support (bash `background: true`, bg_output/bg_stop/bg_list, /jobs). Default: true. */
+  background?: boolean;
+  /** Optional configuration/test overrides for BgShellManager. */
+  bgOptions?: BgShellManagerOptions;
+}
+
 /**
  * `sandbox` is shared with the hive extension (pi-launch builds one). While it is enabled (the session is
  * guest-tainted) a bash call runs only with the mode the host picked in the hive dialog: inside the sandbox,
  * plainly when the host chose "outside", and not at all when no choice was recorded (fail closed).
  */
-export function createToolAliasesExtension(opts: { sandbox?: ShellSandbox; shell?: ShellKind } = {}): InlineExtension {
+export function createToolAliasesExtension(opts: ToolAliasesOptions = {}): InlineExtension {
   const { sandbox } = opts;
+  const backgroundEnabled = opts.background !== false;
   // Windows without bash: run the same "bash" tool through PowerShell (see windows-shell.ts). An explicit
   // settings shellPath still wins, and the hive sandbox is untouched.
   // ponytail: detected once at load, so installing Git Bash needs a restart.
@@ -67,6 +101,8 @@ export function createToolAliasesExtension(opts: { sandbox?: ShellSandbox; shell
     name: "free-pi-tool-aliases",
     factory: (pi: ExtensionAPI) => {
       const cwd = process.cwd();
+      const bgManager = backgroundEnabled ? new BgShellManager(opts.bgOptions) : undefined;
+      const bgUi = bgManager ? registerBackgroundShellToolsAndCommands(pi, bgManager) : undefined;
       // The user's `!command` prompt input bypasses the bash tool and goes straight to
       // session.executeBash -> createLocalBashOperations, which throws "No bash shell found"
       // on the same Windows-without-bash machines where the model's bash tool already runs
@@ -74,24 +110,108 @@ export function createToolAliasesExtension(opts: { sandbox?: ShellSandbox; shell
       pi.on("user_bash", () => (psOps && !pi.getSettings().shellPath ? { operations: psOps } : undefined));
       const bash = createBashToolDefinition(cwd);
       const read = createReadToolDefinition(cwd);
+      const baseDescription = powershell ? bash.description.replaceAll("bash", "PowerShell") : bash.description;
+      const baseSnippet = powershell ? bash.promptSnippet?.replaceAll("bash", "PowerShell") : bash.promptSnippet;
+      const bgDescription = backgroundEnabled
+        ? `${baseDescription} Set background: true for long-running commands (servers, watchers) to return a job_id immediately instead of waiting.`
+        : baseDescription;
+      const bgGuidelines = backgroundEnabled
+        ? [
+            ...(bash.promptGuidelines ?? []),
+            `For long-running servers or watchers that do not exit on their own, pass background: true instead of letting the command hang or time out; inspect output with ${BG_OUTPUT_TOOL_NAME} and stop with ${BG_STOP_TOOL_NAME}.`,
+          ]
+        : bash.promptGuidelines;
       // pi builds its own bash/read from session settings (agent-session.js
       // _buildRuntime). Settings are not readable while a factory loads
       // (getSettings throws until the runner binds it), so build the real tool
       // inside execute, from the settings at that moment.
       pi.registerTool({
         ...bash,
-        ...(powershell
-          ? {
-              description: bash.description.replaceAll("bash", "PowerShell"),
-              promptSnippet: bash.promptSnippet?.replaceAll("bash", "PowerShell"),
-            }
-          : {}),
+        description: bgDescription,
+        promptSnippet: baseSnippet,
+        promptGuidelines: bgGuidelines,
+        ...(backgroundEnabled ? { parameters: BASH_BG_PARAMS } : {}),
         prepareArguments: (a) => aliasArgs(bash.prepareArguments ? bash.prepareArguments(a) : a, "command", ["cmd"]) as never,
         execute: async (id, params, signal, onUpdate, ctx) => {
           const s = pi.getSettings();
           const shellPath = s.shellPath ? normalizeShellPath(s.shellPath) : s.shellPath;
           const taken = sandbox?.enabled ? sandbox.take(id) : ({ mode: "unsandboxed" } as const);
           if (taken.mode === "none") throw new Error("Hive: no approval was recorded for this shell command, so it did not run.");
+          const runInBackground = Boolean((params as { background?: unknown })?.background);
+          if (runInBackground) {
+            if (!bgManager) {
+              if (taken.mode === "sandboxed") taken.finish();
+              throw new Error("Background shell execution is not enabled in this session.");
+            }
+            if (signal?.aborted) {
+              if (taken.mode === "sandboxed") taken.finish();
+              throw new Error("aborted");
+            }
+            const resolvedCommand = s.shellCommandPrefix ? `${s.shellCommandPrefix}\n${params.command}` : params.command;
+            const runCwd = ctx?.cwd || cwd;
+            const baseEnv = buildShellEnv(ctx);
+            try {
+              const spawnCtx =
+                taken.mode === "sandboxed"
+                  ? applySpawnHook(resolvedCommand, runCwd, baseEnv, taken.hook)
+                  : { command: resolvedCommand, cwd: runCwd, env: baseEnv };
+              let executable: string;
+              let args: string[];
+              let stdinText: string | undefined;
+              if (taken.mode === "sandboxed") {
+                executable = taken.shell;
+                args = ["-c", spawnCtx.command];
+              } else if (powershell && !shellPath) {
+                const psCfg = getPowerShellConfig();
+                executable = psCfg.shell;
+                args = [...psCfg.args, spawnCtx.command];
+              } else {
+                const shCfg = getShellConfig(shellPath) as { shell: string; args: string[]; commandTransport?: string };
+                executable = shCfg.shell;
+                if (shCfg.commandTransport === "stdin") {
+                  args = shCfg.args;
+                  stdinText = spawnCtx.command;
+                } else {
+                  args = [...shCfg.args, spawnCtx.command];
+                }
+              }
+              if (ctx) bgUi?.setContext(ctx);
+              const job = await bgManager.start({
+                displayCommand: params.command,
+                executable,
+                args,
+                stdinText,
+                cwd: spawnCtx.cwd,
+                env: spawnCtx.env,
+                timeoutSeconds: params.timeout,
+                onFinish: taken.mode === "sandboxed" ? taken.finish : undefined,
+              });
+              return {
+                content: [
+                  {
+                    type: "text",
+                    text: `Started background job ${job.id}${job.pid ? ` (pid ${job.pid})` : ""}: ${params.command}\nUse ${BG_OUTPUT_TOOL_NAME} with job_id "${job.id}" to read output, ${BG_STOP_TOOL_NAME} to stop it, or ${BG_LIST_TOOL_NAME} to list jobs.`,
+                  },
+                ],
+                details: {
+                  jobId: job.id,
+                  pid: job.pid,
+                  command: params.command,
+                  status: job.status,
+                  background: true,
+                },
+                structuredContent: {
+                  job_id: job.id,
+                  pid: job.pid ?? 0,
+                  status: job.status,
+                  command: params.command,
+                },
+              } as never;
+            } catch (err) {
+              if (taken.mode === "sandboxed") taken.finish();
+              throw err;
+            }
+          }
           if (taken.mode === "unsandboxed") {
             const operations = powershell && !shellPath ? psOps : undefined;
             return createBashToolDefinition(cwd, { commandPrefix: s.shellCommandPrefix, shellPath, operations }).execute(id, params, signal, onUpdate, ctx);

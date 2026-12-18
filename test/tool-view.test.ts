@@ -46,6 +46,27 @@ describe("toolLines (compact rows)", () => {
     expect(text(toolLines({ name: "grep", args: { pattern: "TODO", path: "src" }, result: out("a\nb") }))).toEqual(["✓ Searched TODO in src · 2 lines"]);
     expect(text(toolLines({ name: "web_search", args: { query: "bun sql", n: 3 }, result: out("x") }))).toEqual(["✓ Web_search bun sql"]);
   });
+
+  test("background shell calls and bg_* tools show compact verbs and job summaries", () => {
+    expect(
+      text(
+        toolLines({
+          name: "bash",
+          args: { command: "bun run dev", background: true },
+          result: { ...out("Started background job bg-1"), details: { jobId: "bg-1", background: true } },
+        }),
+      ),
+    ).toEqual(["✓ Ran bun run dev · started bg-1"]);
+    expect(text(toolLines({ name: "bg_output", args: { job_id: "bg-1" }, result: out("line1\nline2") }))).toEqual([
+      "✓ Checked bg-1 · 2 lines",
+    ]);
+    expect(text(toolLines({ name: "bg_stop", args: { job_id: "bg-1" }, result: out("Stopped background job bg-1") }))).toEqual([
+      "✓ Stopped bg-1",
+    ]);
+    expect(text(toolLines({ name: "bg_list", args: {}, result: out("bg-1 · running\nbg-2 · exited") }))).toEqual([
+      "✓ Listed background jobs · 2 lines",
+    ]);
+  });
 });
 
 // A minimal pi: records the renderer resolver, command, and handlers.

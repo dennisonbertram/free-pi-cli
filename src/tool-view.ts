@@ -85,6 +85,11 @@ export function callSummary(name: string, args: Record<string, unknown> | undefi
   switch (name) {
     case "bash":
       return oneLine(str(a.command));
+    case "bg_output":
+    case "bg_stop":
+      return oneLine(str(a.job_id));
+    case "bg_list":
+      return "background jobs";
     case "read":
     case "edit":
     case "write":
@@ -106,7 +111,12 @@ const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 /** The note after a finished, successful call: output size, edit size, and (for a slow command) how long it took. */
 function doneNote(name: string, args: Record<string, unknown> | undefined, result: ResultLike | undefined, ms: number | undefined): string {
   const parts: string[] = [];
-  if (name === "bash" || name === "grep" || name === "find" || name === "ls" || name === "read") {
+  if (name === "bash" && (result?.details as { background?: unknown } | undefined)?.background === true) {
+    const jobId = (result?.details as { jobId?: unknown } | undefined)?.jobId;
+    parts.push(typeof jobId === "string" && jobId ? `started ${jobId}` : "background");
+    return parts.join(" · ");
+  }
+  if (name === "bash" || name === "bg_output" || name === "bg_list" || name === "grep" || name === "find" || name === "ls" || name === "read") {
     let text = outputText(result);
     // A read's own notes ("[Showing lines 1-2 of 9. Use offset=3 to continue.]") and image reads are not file lines.
     if (name === "read") {
@@ -131,7 +141,18 @@ function doneNote(name: string, args: Record<string, unknown> | undefined, resul
 
 /** The past-tense verb a finished row starts with ("Ran", "Read", "Listed"); other tools keep their name. */
 export function toolVerb(name: string): string {
-  const verbs: Record<string, string> = { bash: "Ran", read: "Read", ls: "Listed", edit: "Edited", write: "Wrote", grep: "Searched", find: "Found" };
+  const verbs: Record<string, string> = {
+    bash: "Ran",
+    read: "Read",
+    ls: "Listed",
+    edit: "Edited",
+    write: "Wrote",
+    grep: "Searched",
+    find: "Found",
+    bg_output: "Checked",
+    bg_stop: "Stopped",
+    bg_list: "Listed",
+  };
   return verbs[name] ?? name.charAt(0).toUpperCase() + name.slice(1);
 }
 

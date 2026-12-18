@@ -24,10 +24,34 @@ export interface FooterInfo {
   free?: boolean;
   /** A tag shown dim after the model name instead of the free tag ("your OpenRouter key" on a model on the user's key). */
   tag?: string;
+  /** Active reasoning/thinking level ("off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"). */
+  thinkingLevel?: string;
+  /** Whether the active model supports reasoning/thinking. False renders "thinking: n/a". */
+  supportsThinking?: boolean;
   /** Context window used, in percent (pi's getContextUsage); null or undefined when unknown. */
   contextPercent?: number | null;
   /** Extension statuses in pi's order. When absent, pi's own joined status line is used. */
   statuses?: string[];
+}
+
+/**
+ * Formats the reasoning/thinking level as an explicit, non-colour-dependent label.
+ * Models that do not support reasoning show "thinking: n/a" (or "think: n/a" when narrow).
+ */
+export function formatThinkingLabel(
+  thinkingLevel: string | undefined,
+  supportsThinking: boolean | undefined,
+  compact = false,
+): string | undefined {
+  if (supportsThinking === false) {
+    return compact ? "think: n/a" : "thinking: n/a";
+  }
+  if (thinkingLevel === undefined && supportsThinking === undefined) {
+    return undefined;
+  }
+  const normalized = thinkingLevel?.trim().toLowerCase();
+  const level = normalized || "off";
+  return compact ? `think: ${level}` : `thinking: ${level}`;
 }
 
 /** "DeepSeek V4.1 Flash Ultrafast 🔥🔥🔥 · ~105x usage" -> "DeepSeek V4.1 Flash Ultrafast". */
@@ -43,6 +67,79 @@ export function footerLines(lines: string[], width: number, info: FooterInfo = {
 
 const tidyStatus = (s: string) => s.replace("credits left today", "credits left").replace(/([AP]M) [A-Z]{2,5}\b/, "$1");
 
+function buildPrefix(
+  modelBase: string,
+  thinkingLevel: string | undefined,
+  supportsThinking: boolean | undefined,
+  compact: boolean,
+): string {
+  const think = formatThinkingLabel(thinkingLevel, supportsThinking, compact);
+  if (!think) return modelBase;
+  return modelBase ? `${modelBase}${dim(" · ")}${think}` : think;
+}
+
+function truncateWithCwdStyle(text: string, cwd: string, width: number): string {
+  // Keep the cwd's dim style on the ellipsis, as pi does.
+  const style = LEADING_SGR.exec(cwd)?.[0] ?? "";
+  return truncateToWidth(text, width, style ? `${style}...\x1b[0m` : "...");
+}
+
+function fitLeftForBudget(
+  modelBase: string,
+  info: FooterInfo,
+  cwd: string,
+  budget: number,
+  minFolder: number,
+): string | undefined {
+  const fullPrefix = buildPrefix(modelBase, info.thinkingLevel, info.supportsThinking, false);
+  const fullLeft = fullPrefix ? `${fullPrefix}${cwd ? `  ${cwd}` : ""}` : cwd;
+  if (visibleWidth(fullLeft) <= budget) return fullLeft;
+
+  if (fullPrefix) {
+    // A folder cut to a few letters ("/priv...") says nothing: drop it below minFolder so model + thinking stay intact.
+    if (cwd && budget >= visibleWidth(fullPrefix) + MIN_GAP + minFolder) {
+      return truncateWithCwdStyle(fullLeft, cwd, budget);
+    }
+    if (budget >= Math.max(MIN_CWD, visibleWidth(fullPrefix))) return fullPrefix;
+    const compactPrefix = buildPrefix(modelBase, info.thinkingLevel, info.supportsThinking, true);
+    if (compactPrefix !== fullPrefix && budget >= Math.max(MIN_CWD, visibleWidth(compactPrefix))) {
+      return compactPrefix;
+    }
+    return undefined;
+  }
+
+  if (budget >= MIN_CWD) return truncateWithCwdStyle(cwd, cwd, budget);
+  return undefined;
+}
+
+function fitStandaloneLeft(modelBase: string, info: FooterInfo, cwd: string, width: number): string {
+  const fitted = fitLeftForBudget(modelBase, info, cwd, width, MIN_FOLDER);
+  if (fitted !== undefined) return fitted;
+
+  const fullPrefix = buildPrefix(modelBase, info.thinkingLevel, info.supportsThinking, false);
+  if (cwd && fullPrefix && width >= visibleWidth(fullPrefix) + MIN_GAP + MIN_CWD) {
+    return truncateWithCwdStyle(`${fullPrefix}  ${cwd}`, cwd, width);
+  }
+  if (fullPrefix && visibleWidth(fullPrefix) <= width) return fullPrefix;
+
+  const compactPrefix = buildPrefix(modelBase, info.thinkingLevel, info.supportsThinking, true);
+  if (compactPrefix && visibleWidth(compactPrefix) <= width) return compactPrefix;
+
+  const compactThink = formatThinkingLabel(info.thinkingLevel, info.supportsThinking, true);
+  if (compactThink) {
+    const thinkW = visibleWidth(compactThink);
+    const sepW = 3; // " · "
+    if (modelBase && width >= thinkW + sepW + 3) {
+      return `${truncateToWidth(modelBase, width - sepW - thinkW, "\u2026")}${dim(" · ")}${compactThink}`;
+    }
+    if (width >= thinkW) return compactThink;
+    return truncateToWidth(compactPrefix || cwd, Math.max(0, width), "\u2026");
+  }
+
+  const fallback = fullPrefix ? `${fullPrefix}${cwd ? `  ${cwd}` : ""}` : cwd;
+  return truncateToWidth(fallback, Math.max(0, width), "...");
+}
+
 function footerLinesRaw(lines: string[], width: number, info: FooterInfo): string[] {
   const cwd = lines[0] ?? "";
   // pi adds the statuses line only when an extension set one; pi joins statuses with a bare space, so join them here.
@@ -51,38 +148,59 @@ function footerLinesRaw(lines: string[], width: number, info: FooterInfo): strin
   const pct = info.contextPercent;
   const context = pct != null && pct >= CONTEXT_SHOWN_AT ? `${Math.round(pct)}% context` : "";
   const right = [context ? (pct! >= 80 ? context : dim(context)) : "", status].filter(Boolean).join(dim(" · "));
-  const model = info.model ? (info.tag ? `${info.model}${dim(` · ${info.tag}`)}` : info.free ? `\u{1F525} ${info.model}${dim(" · free")}` : info.model) : "";
-  const leftFull = model ? `${model}${cwd ? `  ${cwd}` : ""}` : cwd;
-  if (!right) return [truncateToWidth(leftFull, Math.max(0, width), "...")];
+  const modelBase = info.model
+    ? info.tag
+      ? `${info.model}${dim(` · ${info.tag}`)}`
+      : info.free
+        ? `\u{1F525} ${info.model}${dim(" · free")}`
+        : info.model
+    : "";
+
+  if (!right) return [fitStandaloneLeft(modelBase, info, cwd, width)];
+
   const rightW = visibleWidth(right);
-  let left = leftFull;
-  if (visibleWidth(left) + MIN_GAP + rightW > width) {
-    const room = width - MIN_GAP - rightW;
-    if (room < Math.max(MIN_CWD, visibleWidth(model))) return [leftFull, right];
-    // A folder cut to a few letters ("/priv...") says nothing: with a model to show, drop the folder instead.
-    if (model && room < visibleWidth(model) + MIN_GAP + MIN_FOLDER) left = model;
-    else {
-      // Keep the cwd's dim style on the ellipsis, as pi does.
-      const style = LEADING_SGR.exec(cwd)?.[0] ?? "";
-      left = truncateToWidth(leftFull, room, style ? `${style}...\x1b[0m` : "...");
-    }
-  }
+  const left = fitLeftForBudget(modelBase, info, cwd, width - MIN_GAP - rightW, MIN_FOLDER);
+  if (left === undefined) return [fitStandaloneLeft(modelBase, info, cwd, width), right];
   return [left + " ".repeat(Math.max(MIN_GAP, width - visibleWidth(left) - rightW)) + right];
 }
+
+type FooterModelInfo = {
+  name?: string;
+  free?: boolean;
+  tag?: string;
+  thinkingLevel?: string;
+  supportsThinking?: boolean;
+};
+
+type FooterSessionLike = {
+  thinkingLevel?: string;
+  supportsThinking?: () => boolean;
+  model?: { reasoning?: boolean };
+};
 
 type PiFooter = {
   render(w: number): string[];
   /** pi's cached per-entry stats; getContextUsage itself walks the whole branch, too slow for every redraw. */
   getSessionStats?(): { contextUsage?: { percent: number | null } };
   footerData?: { getExtensionStatuses?(): ReadonlyMap<string, string> };
+  session?: FooterSessionLike;
 };
 
-/** `model`: the active model's picker name, read on every draw so /model switches show at once. */
-export function installFooterRightAlign(mode: object, model: () => { name?: string; free?: boolean; tag?: string } = () => ({})): void {
+/** `model`: the active model's picker name (and optional reasoning state), read on every draw so /model and /thinking switches show at once. */
+export function installFooterRightAlign(mode: object, model: () => FooterModelInfo = () => ({})): void {
   const footer = (mode as { footer: PiFooter }).footer;
   const render = footer.render.bind(footer);
   footer.render = (w: number) => {
     const m = model();
+    const session = footer.session ?? (mode as { session?: FooterSessionLike }).session;
+    const supportsThinking =
+      m.supportsThinking ??
+      (typeof session?.supportsThinking === "function"
+        ? session.supportsThinking()
+        : session?.model?.reasoning !== undefined
+          ? Boolean(session.model.reasoning)
+          : undefined);
+    const thinkingLevel = m.thinkingLevel ?? session?.thinkingLevel;
     let contextPercent: number | null | undefined;
     let statuses: string[] | undefined;
     try {
@@ -100,7 +218,15 @@ export function installFooterRightAlign(mode: object, model: () => { name?: stri
     } catch {
       // fall back to pi's own lines
     }
-    return footerLines(render(w), w, { model: m.tag ? m.name : shortModelName(m.name), free: m.free, tag: m.tag, contextPercent, statuses });
+    return footerLines(render(w), w, {
+      model: m.tag ? m.name : shortModelName(m.name),
+      free: m.free,
+      tag: m.tag,
+      thinkingLevel,
+      supportsThinking,
+      contextPercent,
+      statuses,
+    });
   };
 }
 

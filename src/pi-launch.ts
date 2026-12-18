@@ -1225,7 +1225,13 @@ export interface InstallPiPatchesOptions {
   opts: LaunchOptions;
   auth: SessionAuth;
   cwd: string;
-  runtime: { session?: { model?: { id?: string; name?: string; provider?: string } } };
+  runtime: {
+    session?: {
+      model?: { id?: string; name?: string; provider?: string; reasoning?: boolean };
+      thinkingLevel?: string;
+      supportsThinking?: () => boolean;
+    };
+  };
   onLogin: (token: string) => void;
   getCredentialIssuer: () => string | undefined;
   byo?: ByoController;
@@ -1306,6 +1312,11 @@ export function installModelAndThinkingPersistence(
     if (typeof sm?.setDefaultThinkingLevel === "function") sm.setDefaultThinkingLevel(level);
     else saveDefaultThinkingLevel(agentDir, level);
   };
+  const refreshFooter = () => {
+    const uiMode = m as { footer?: { invalidate?: () => void }; ui?: { requestRender?: () => void } };
+    uiMode.footer?.invalidate?.();
+    uiMode.ui?.requestRender?.();
+  };
   const wrapSession = (session: object | undefined) => {
     if (!session || persistedSessions.has(session)) return;
     persistedSessions.add(session);
@@ -1318,6 +1329,7 @@ export function installModelAndThinkingPersistence(
       s.setModel = async (model, options) => {
         const res = await origSetModel(model, options);
         if (options?.persist !== true) persistModel(model?.provider, model?.id);
+        refreshFooter();
         return res;
       };
     }
@@ -1326,6 +1338,7 @@ export function installModelAndThinkingPersistence(
       s.cycleModel = async (...args) => {
         const res = await origCycleModel(...args);
         if (res?.model) persistModel(res.model.provider, res.model.id);
+        refreshFooter();
         return res;
       };
     }
@@ -1401,11 +1414,21 @@ export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { mo
   installSafeUrlOpen(mode, p.openUrl);
   installRetryFailedLine(mode);
   installFooterRightAlign(mode, () => {
-    const model = runtime.session?.model;
+    const session = (mode as { session?: InstallPiPatchesOptions["runtime"]["session"] }).session ?? runtime.session;
+    const model = session?.model;
+    const supportsThinking =
+      typeof session?.supportsThinking === "function"
+        ? session.supportsThinking()
+        : model?.reasoning !== undefined
+          ? Boolean(model.reasoning)
+          : undefined;
+    const thinkingLevel = session?.thinkingLevel;
     // A model on the user's key is never "free": it shows the model id and whose key it is.
-    if (isByoProvider(model?.provider)) return { name: model?.id, tag: footerTag(opts, model) };
+    if (isByoProvider(model?.provider)) {
+      return { name: model?.id, tag: footerTag(opts, model), thinkingLevel, supportsThinking };
+    }
     const name = pickerModelName(opts, model?.id, model?.provider) ?? model?.name ?? model?.id;
-    return { name, free: freeModelBase(name) !== undefined };
+    return { name, free: freeModelBase(name) !== undefined, thinkingLevel, supportsThinking };
   });
   // Only free-pi's own models get the "✓ Model set to <name>" wording; a BYO pick keeps its own notice (byo.ts).
   installModelStatus(

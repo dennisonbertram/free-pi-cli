@@ -234,6 +234,23 @@ describe("pi-coding-agent / pi-tui monkey-patch contract", () => {
         const headerLines = (m.headerContainer as { render(w: number): string[] }).render(width);
         expect(headerLines.length).toBeGreaterThan(0);
       }
+
+      // Real InteractiveMode + AgentSession updates the footer reasoning label immediately on level/model change
+      const uiWithRender = m.ui as { requestRender?: () => void } | undefined;
+      if (uiWithRender && typeof uiWithRender.requestRender !== "function") uiWithRender.requestRender = () => {};
+      const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+      const renderFooter120 = () => stripAnsi((footer as { render(w: number): string[] }).render(120).join("\n"));
+      expect(renderFooter120()).toContain("thinking: medium");
+      runtime.session.setThinkingLevel("high");
+      expect(renderFooter120()).toContain("thinking: high");
+      (mode as unknown as { cycleThinkingLevel(): void }).cycleThinkingLevel();
+      expect(renderFooter120()).toContain("thinking: off");
+      const currentModel = runtime.session.model!;
+      (runtime.session as unknown as { agent: { state: { model: unknown } } }).agent.state.model = {
+        ...currentModel,
+        reasoning: false,
+      };
+      expect(renderFooter120()).toContain("thinking: n/a");
     } finally {
       if (origRowsDesc) Object.defineProperty(process.stdout, "rows", origRowsDesc);
       else delete (process.stdout as { rows?: number }).rows;

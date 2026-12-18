@@ -6,6 +6,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { freeModelBase } from "../src/header";
 import {
   bottomPadding,
+  formatThinkingLabel,
   installBottomPin,
   footerLines,
   shortModelName,
@@ -115,6 +116,148 @@ describe("narrow terminals", () => {
     for (const width of [1, 5, 10, 20, 30, 40, 60]) {
       for (const free of [false, true]) {
         for (const l of footerLines([dim("~/some/folder"), STATS, STATUS], width, { model: "Particle", free, contextPercent: 90 })) expect(visibleWidth(l)).toBeLessThanOrEqual(width);
+      }
+    }
+  });
+});
+
+describe("thinking level visibility in footer", () => {
+  test("renders an explicit readable text label for every reasoning level without relying on colour", () => {
+    const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+    const strippedOutputs = levels.map((level) => {
+      const out = footerLines([dim("~/develop"), STATS, STATUS], 120, {
+        model: "DeepSeek V4 Flash",
+        free: true,
+        thinkingLevel: level,
+        supportsThinking: true,
+      });
+      expect(out).toHaveLength(1);
+      expect(visibleWidth(out[0]!)).toBe(120);
+      const plain = strip(out[0]!);
+      expect(plain).toStartWith(`🔥 DeepSeek V4 Flash · free · thinking: ${level}  ~/develop`);
+      expect(plain).toEndWith("14,383 credits left · resets 7:00 PM");
+      // The label itself contains no colour escapes; only plain readable text distinguishes levels.
+      expect(out[0]!).toContain(`thinking: ${level}`);
+      return plain;
+    });
+    expect(new Set(strippedOutputs).size).toBe(levels.length);
+  });
+
+  test("models that do not support reasoning show thinking: n/a instead of an active level", () => {
+    expect(formatThinkingLabel("medium", false)).toBe("thinking: n/a");
+    expect(formatThinkingLabel("medium", false, true)).toBe("think: n/a");
+
+    const out = footerLines([dim("~/develop"), STATS, STATUS], 120, {
+      model: "🧨 Fusion",
+      thinkingLevel: "off",
+      supportsThinking: false,
+    });
+    expect(out).toHaveLength(1);
+    const plain = strip(out[0]!);
+    expect(plain).toStartWith("🧨 Fusion · thinking: n/a  ~/develop");
+    expect(plain).not.toContain("thinking: off");
+  });
+
+  test("works with BYO tag and when no model name is provided", () => {
+    const byo = strip(
+      footerLines([dim("~/p"), STATS, STATUS], 120, {
+        model: "openai/gpt-4o",
+        tag: "your OpenAI key",
+        thinkingLevel: "off",
+        supportsThinking: false,
+      })[0]!,
+    );
+    expect(byo).toStartWith("openai/gpt-4o · your OpenAI key · thinking: n/a  ~/p");
+
+    const noModel = strip(
+      footerLines([dim("~/p"), STATS, STATUS], 100, {
+        thinkingLevel: "high",
+        supportsThinking: true,
+      })[0]!,
+    );
+    expect(noModel).toStartWith("thinking: high  ~/p");
+  });
+
+  test("updates immediately when the user changes reasoning level or switches models", () => {
+    const session = {
+      thinkingLevel: "medium",
+      supportsThinking: () => true,
+      model: { id: "deepseek-v4-flash", reasoning: true },
+    };
+    let model = { name: "DeepSeek V4 Flash · 🔥 Free Unlimited", free: true };
+    const m = {
+      session,
+      footer: {
+        session,
+        render: (_w: number) => ["~/proj", "stats", STATUS],
+        getSessionStats: () => ({ contextUsage: { percent: 10 } }),
+        footerData: { getExtensionStatuses: () => new Map([["freepi-credits", STATUS]]) },
+      },
+    };
+    installFooterRightAlign(m, () => model);
+
+    expect(strip(m.footer.render(120)[0]!)).toStartWith("🔥 DeepSeek V4 Flash · free · thinking: medium  ~/proj");
+
+    session.thinkingLevel = "high";
+    expect(strip(m.footer.render(120)[0]!)).toStartWith("🔥 DeepSeek V4 Flash · free · thinking: high  ~/proj");
+
+    session.thinkingLevel = "off";
+    expect(strip(m.footer.render(120)[0]!)).toStartWith("🔥 DeepSeek V4 Flash · free · thinking: off  ~/proj");
+
+    // Switching to a model that does not support reasoning updates immediately to n/a.
+    model = { name: "🧨 Fusion", free: false };
+    session.supportsThinking = () => false;
+    session.model = { id: "fusion", reasoning: false };
+    expect(strip(m.footer.render(120)[0]!)).toStartWith("🧨 Fusion · thinking: n/a  ~/proj");
+  });
+
+  test("uses compact think: label and wraps cleanly on narrow terminals without overflowing width", () => {
+    // Width 73 with 36-col right status leaves room=35: full "DeepSeek V4 Flash · thinking: medium" (36)
+    // is 1 col too wide, so compact "DeepSeek V4 Flash · think: medium" (33) keeps it on one aligned line.
+    const oneLineNarrow = footerLines([dim("~/develop"), STATS, STATUS], 73, {
+      model: "DeepSeek V4 Flash",
+      thinkingLevel: "medium",
+      supportsThinking: true,
+    });
+    expect(oneLineNarrow).toHaveLength(1);
+    expect(visibleWidth(oneLineNarrow[0]!)).toBe(73);
+    expect(strip(oneLineNarrow[0]!)).toStartWith("DeepSeek V4 Flash · think: medium  ");
+    expect(strip(oneLineNarrow[0]!)).toEndWith("14,383 credits left · resets 7:00 PM");
+
+    // Very narrow (40 cols): wraps to two lines and preserves the readable thinking label instead of truncating it off.
+    const wrapped40 = footerLines([dim("~/a/very/long/project/path"), STATS, STATUS], 40, {
+      model: "DeepSeek V4 Flash",
+      thinkingLevel: "high",
+      supportsThinking: true,
+    });
+    expect(wrapped40).toHaveLength(2);
+    expect(strip(wrapped40[0]!)).toBe("DeepSeek V4 Flash · thinking: high");
+    for (const line of wrapped40) expect(visibleWidth(line)).toBeLessThanOrEqual(40);
+
+    // Extremely narrow (25 cols) with a long model name: truncates the model name so think: medium stays visible.
+    const narrow25 = footerLines([dim("~/proj"), STATS, STATUS], 25, {
+      model: "DeepSeek V4.1 Flash Ultrafast",
+      free: true,
+      thinkingLevel: "medium",
+      supportsThinking: true,
+    });
+    expect(strip(narrow25[0]!)).toContain("think: medium");
+    for (const line of narrow25) expect(visibleWidth(line)).toBeLessThanOrEqual(25);
+
+    // Strict terminal-width invariant across narrow and wide widths for every state.
+    for (const width of [1, 5, 10, 15, 20, 30, 40, 60, 80, 120]) {
+      for (const supportsThinking of [true, false]) {
+        for (const thinkingLevel of ["off", "medium", "xhigh"]) {
+          for (const l of footerLines([dim("~/some/long/folder"), STATS, STATUS], width, {
+            model: "DeepSeek V4.1 Flash Ultrafast",
+            free: true,
+            thinkingLevel,
+            supportsThinking,
+            contextPercent: 90,
+          })) {
+            expect(visibleWidth(l)).toBeLessThanOrEqual(width);
+          }
+        }
       }
     }
   });

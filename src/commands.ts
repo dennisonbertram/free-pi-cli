@@ -61,6 +61,9 @@ import type { ExperimentVariant } from "@freepi/shared";
 import type { VerifiedEnclaveProof } from "./timp-e2ee";
 import { registerGoalMode, type GoalModeOptions } from "./goal-mode";
 import { discoverExternalAgents, formatAgentsList, type ExternalAgentDiscovery } from "./external-agents";
+import { DREAM_DESCRIPTION, runDreamCommand } from "./dream";
+import { countUnreviewedSessions } from "./dream-extract";
+import { getRepoDreamState, markDreamNudged, shouldNudgeDream } from "./dream-state";
 
 export interface CreateCommandsOptions {
   baseUrl: string;
@@ -120,6 +123,10 @@ export interface CreateCommandsOptions {
   goal?: GoalModeOptions;
   /** Refresh and return detected local external coding agents for /agents. */
   refreshExternalAgents?: () => ExternalAgentDiscovery;
+  /** Resolve the local pi session directory for a working directory (used by /dream). */
+  getSessionDir?: (cwd: string) => string;
+  /** Whether project resources (.agents/skills/) are trusted for a working directory. */
+  isProjectTrusted?: (cwd: string) => boolean;
 }
 
 /** Command context for /feedback: the notify surface plus the session id and model that go with the report. */
@@ -1296,6 +1303,64 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
         description: "Load reverse-engineering tools (REA: binaries, apps, APKs, websites) for this session.",
         handler: async (_args, ctx) => loadRea(pi, opts, ctx),
       });
+      pi.registerCommand("dream", {
+        description: DREAM_DESCRIPTION,
+        handler: async (args, ctx) => {
+          if (!opts.agentDir || !opts.getSessionDir) {
+            ctx.ui.notify("Couldn't find local session storage for /dream.", "error");
+            return;
+          }
+          await runDreamCommand(args, ctx, {
+            baseUrl: opts.baseUrl,
+            getToken: opts.getToken,
+            agentDir: opts.agentDir,
+            sessionDir: opts.getSessionDir(ctx.cwd),
+            model: opts.model,
+            fetchImpl: opts.fetchImpl,
+            isProjectTrusted: opts.isProjectTrusted?.(ctx.cwd),
+          });
+        },
+      });
+      if (opts.agentDir && opts.getSessionDir) {
+        const agentDir = opts.agentDir;
+        const resolveSessionDir = opts.getSessionDir;
+
+        // Subtle post-friction nudge (at most once per session): if this session hit
+        // repeated tool errors or a compaction and the folder has unreviewed sessions
+        // eligible for /dream, suggest running /dream once the turn finishes.
+        let frictionErrors = 0;
+        let dreamFrictionNudged = false;
+        pi.on("session_start", () => {
+          frictionErrors = 0;
+          dreamFrictionNudged = false;
+        });
+        const maybeFrictionNudge = (cwd: string, sessionId: string, notify: (m: string, t?: "info" | "warning" | "error") => void) => {
+          if (dreamFrictionNudged) return;
+          if (process.env.FREEPI_NO_TIPS && process.env.FREEPI_NO_TIPS !== "0") return;
+          try {
+            const state = getRepoDreamState(agentDir, cwd);
+            const unreviewed = countUnreviewedSessions(resolveSessionDir(cwd), state.lastDreamAt, sessionId);
+            if (shouldNudgeDream({ unreviewedSessions: unreviewed, state, friction: true })) {
+              dreamFrictionNudged = true;
+              markDreamNudged(agentDir, cwd);
+              notify("Tip: Repeated friction here — run /dream when you're done to capture fixes for future sessions.", "info");
+            }
+          } catch {
+            // Best-effort hint; never disturb a turn.
+          }
+        };
+        pi.on("tool_execution_end", (event, ctx) => {
+          if (event.isError) {
+            frictionErrors += 1;
+            if (frictionErrors === 3) {
+              maybeFrictionNudge(ctx.cwd, ctx.sessionManager.getSessionId(), (m, t) => ctx.ui.notify(m, t));
+            }
+          }
+        });
+        pi.on("session_compact", (_event, ctx) => {
+          maybeFrictionNudge(ctx.cwd, ctx.sessionManager.getSessionId(), (m, t) => ctx.ui.notify(m, t));
+        });
+      }
       if (opts.getTimpProofs) {
         const getProofs = opts.getTimpProofs;
         pi.registerCommand("proof", {

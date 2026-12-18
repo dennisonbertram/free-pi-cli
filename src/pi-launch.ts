@@ -847,6 +847,9 @@ export function buildRuntimeOptions(
       getCheckpoints: () => checkpointsController?.list() ?? [],
     },
     refreshExternalAgents: externalAgentsExtension.syncTools,
+    getSessionDir: (dir) => getSessionDir(dir, opts.agentDir),
+    isProjectTrusted: (dir) =>
+      projectTrustForCwd(dir, { cwd: process.cwd(), trusted: opts.projectTrusted === true }, opts.agentDir),
   });
   const guestLoginExtension: InlineExtension | undefined = opts.guest
     ? createGuestLoginExtension({

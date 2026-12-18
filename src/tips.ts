@@ -57,6 +57,10 @@ export function maybeTip(o: {
   agentDir: string;
   /** A Claude Code or Codex session exists for this folder. */
   importAvailable: boolean;
+  /** Unreviewed sessions in this folder eligible for a /dream nudge (0 or undefined = not due). */
+  dreamSessionsDue?: number;
+  /** Called when the dynamic /dream nudge is chosen so the caller can record the nudge timestamp. */
+  onDreamNudgeShown?: () => void;
   env?: Record<string, string | undefined>;
   /** Test seam; default Math.random. */
   random?: () => number;
@@ -65,6 +69,18 @@ export function maybeTip(o: {
   const env = o.env ?? process.env;
   if (env.FREEPI_NO_TIPS && env.FREEPI_NO_TIPS !== "0") return undefined;
   const random = o.random ?? Math.random;
+  const color = !env.NO_COLOR && (o.color ?? process.stdout.isTTY === true);
+
+  // When this folder has enough unreviewed sessions for /dream, offer a targeted nudge
+  // directly (still bounded by the caller's cooldown/backoff in dream-state.ts).
+  if ((o.dreamSessionsDue ?? 0) > 0) {
+    o.onDreamNudgeShown?.();
+    return formatTip(
+      `${o.dreamSessionsDue} sessions in this folder since last review — run /dream to tighten AGENTS.md, global memory, and skills.`,
+      color,
+    );
+  }
+
   if (random() >= 1 / SHOW_ONE_IN) return undefined;
 
   const path = getLastTipPath(o.agentDir);
@@ -82,6 +98,5 @@ export function maybeTip(o: {
   } catch {
     // not remembered; the worst case is a repeat
   }
-  const color = !env.NO_COLOR && (o.color ?? process.stdout.isTTY === true);
   return formatTip(TIPS[pick]!.text, color);
 }

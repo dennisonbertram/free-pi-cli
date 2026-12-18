@@ -57,7 +57,7 @@ To sign out, run `npx free-pi-cli logout`. When it can reach the server that iss
 - **Many models.** Pick one with `/model`, including DeepSeek, GPT, Claude, GLM, Kimi, Qwen and others. See the FAQ for the list.
 - **Free web search, docs, images, vision, and sites.** The agent can search the web, look up current library docs, generate and inspect images, publish static apps with Freepi Sites, build local HTML artifacts, and (for eligible accounts) generate videos or run subagents and Fusion planning.
 - **Bring your sessions with you.** `/import` continues a Claude Code or Codex session in Freepi, or start with `free-pi-cli --import`. It asks before sending anything and removes secrets on your machine first.
-- **Extend it.** Add your own MCP servers with `free-pi-cli mcp add`, use bundled skills (for example `freepi-security-audit`, `freepi-sites`, `long-jobs`, `browser`, `documents-pdf`, `presentations` and the `ux-*` skills; the full list is in `packages/cli/skills`), and let the agent track multi-step work with a todo list (`/todos`).
+- **Extend it.** Add your own MCP servers with `free-pi-cli mcp add`, use bundled skills across Agents, Browsing, Design, Video, Images, and Launch (for example `multi-agent-workflows`, `desktop-and-live-browser`, `ui-design-studio`, `pixel-perfect`, `database-diagrams`, `video-toolkit`, `image-studio`, `launch-kit`, `browser`, `freepi-sites`, `freepi-security-audit`, `long-jobs`, `3d-cad`, `documents-pdf`, `presentations`, and the `ux-*` skills; the full list is in `packages/cli/skills`), and let the agent track multi-step work with a todo list (`/todos`).
 - **Invite friends.** `/invite` gives you a link, and referrals earn bonus credits (`/referrals`).
 
 ## FAQ

@@ -43,6 +43,7 @@ export function helpLines(registered: ReadonlyArray<{ name: string; description?
         ...(process.env.FREEPI_BYO === "1" ? [{ name: "/connect", description: "use your own API key (no ads)" }] : []),
         { name: "/tools", description: "tool calls: compact (default), full, or hidden" },
         { name: "/new", description: "start a new session" },
+        { name: "/clear", description: "clear the conversation and start a new session" },
         { name: "/resume", description: "resume a different session" },
         { name: "/compact", description: "summarize the conversation to free up room" },
         { name: "/import", description: "continue a Claude Code, Codex or OpenCode session" },

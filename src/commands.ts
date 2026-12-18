@@ -1056,6 +1056,16 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
         description: "Copy the latest code block to the clipboard (/copy-code N counts back from the newest).",
         handler: (args, ctx) => copyCode(args, ctx),
       });
+      pi.registerCommand("clear", {
+        description: "Clear the conversation and start a fresh session (alias for /new).",
+        handler: async (_args, ctx) => {
+          await ctx.newSession({
+            withSession: async (c) => {
+              c.ui.notify("Started a fresh session.", "info");
+            },
+          });
+        },
+      });
       pi.registerCommand("rename", {
         description: "Name this session — the name shows in /resume and the launch resume offer.",
         handler: async (args, ctx) => renameSession(pi, args, ctx),

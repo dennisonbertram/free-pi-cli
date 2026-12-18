@@ -6,10 +6,13 @@ import { setCapabilities, visibleWidth } from "@earendil-works/pi-tui";
 import { decodePngSync } from "../src/image-pixels";
 import {
   create3dCard,
+  createPreview3dToolExtension,
   loadLocalMesh,
   parseObj,
   parseStl,
+  PREVIEW_3D_TOOL_NAME,
   render3dContactSheet,
+  render3dResult,
 } from "../src/render-3d";
 
 const theme = { fg: (_c: "border" | "muted" | "toolOutput", s: string) => s };
@@ -128,5 +131,22 @@ endsolid tri
   test("rejects NaN / Float32-overflow (1e40) coordinates cleanly", () => {
     const badObj = parseObj(Buffer.from("v 1e40 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\n"));
     expect(badObj).toBeNull();
+  });
+
+  test("preview_3d_model tool executes on local mesh and hands off inline 3D card", async () => {
+    const tools: Record<string, any> = {};
+    const ext = createPreview3dToolExtension();
+    (typeof ext === "function" ? ext : ext.factory)({ registerTool: (t: any) => (tools[t.name] = t) } as any);
+    expect(tools[PREVIEW_3D_TOOL_NAME]).toBeDefined();
+
+    const res = await tools[PREVIEW_3D_TOOL_NAME].execute("call-1", { path: "cube.obj" }, undefined, undefined, { cwd: dir });
+    expect(res.details.ok).toBe(true);
+    expect(res.details.triangleCount).toBe(12);
+    expect(res.content[0].text).toContain("cube.obj");
+
+    setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+    const rendered = render3dResult(res, { cwd: dir, showImages: true, state: {} }, theme);
+    expect(rendered.card).toBeDefined();
+    expect(rendered.render(56).join("\n")).toContain("▀");
   });
 });

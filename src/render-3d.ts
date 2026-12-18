@@ -5,14 +5,21 @@
 // Tier 2 (24-bit half-block), and Tier 3 (framed geometry metadata card).
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
+import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import {
   getCapabilities,
   Image,
+  Text,
   truncateToWidth,
   visibleWidth,
   type Component,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
 import { encodePngRgba, renderHalfBlock, type RgbaImage } from "./image-pixels";
+
+export const PREVIEW_3D_TOOL_NAME = "preview_3d_model";
 
 const MAX_3D_BYTES = 25 * 1024 * 1024;
 const MAX_TRIANGLES = 250_000;
@@ -478,6 +485,89 @@ export function create3dCard(opts: ThreeDCardOptions): Component {
     invalidate(): void {
       lastTermKey = "";
       inlineImg?.invalidate();
+    },
+  };
+}
+
+export function render3dResult(
+  res: { content: Array<{ type: string; text?: string }>; details?: unknown },
+  ctx: { cwd: string; showImages: boolean; state: any },
+  theme: { fg: (c: any, s: string) => string },
+) {
+  const d = res.details as { ok?: boolean; path?: string } | undefined;
+  const text = res.content.find((c) => c.type === "text")?.text ?? "";
+  const textBlock = new Text(theme.fg("toolOutput", text), 0, 0);
+  let card: Component | undefined;
+  if (d?.ok && typeof d.path === "string" && (ctx.showImages || getCapabilities().trueColor)) {
+    try {
+      const st = ctx.state as { path?: string; card?: Component };
+      if (st.path !== d.path) {
+        st.path = d.path;
+        st.card = create3dCard({ cwd: ctx.cwd, path: d.path, showImages: ctx.showImages, theme });
+      }
+      card = st.card;
+    } catch { /* unreadable mesh: text only */ }
+  }
+  return {
+    card,
+    render: (width: number) => (card ? [...textBlock.render(width), "", ...card.render(width)] : textBlock.render(width)),
+    handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined => card?.handleMouse?.(event),
+    invalidate: () => {
+      textBlock.invalidate();
+      card?.invalidate();
+    },
+  };
+}
+
+const PREVIEW_3D_GUIDELINES = [
+  "When the user asks to create or inspect a 3D or CAD model, write a clean .obj or .stl mesh (e.g. using a short stdlib-only Python or Node script — no need to install heavy CAD packages unless the user explicitly asks for STEP/B-rep) and call preview_3d_model on the saved file so it renders a 2x2 studio-lit contact sheet (Front / Side / Top / Isometric) right inside the terminal.",
+];
+
+export function createPreview3dToolExtension(): InlineExtension {
+  return {
+    name: "free-pi-preview-3d",
+    factory(pi: ExtensionAPI) {
+      pi.registerTool({
+        name: PREVIEW_3D_TOOL_NAME,
+        label: "Preview 3D Model",
+        description:
+          "Render a local .stl or .obj 3D/CAD mesh inside the terminal as a 2x2 studio-lit contact sheet (Front, Side, Top, Isometric) with triangle count and bounding-box dimensions.",
+        promptSnippet: "Render a local .stl or .obj 3D/CAD model inline in the terminal (2x2 Front/Side/Top/Iso views)",
+        promptGuidelines: PREVIEW_3D_GUIDELINES,
+        parameters: Type.Object({
+          path: Type.String({ minLength: 1, description: "Relative path to a .stl or .obj file inside the project" }),
+        }),
+        async execute(_id, params, _signal, _onUpdate, ctx) {
+          const cwd = ctx?.cwd ?? process.cwd();
+          const loaded = loadLocalMesh(cwd, params.path);
+          if (!loaded.ok) {
+            return {
+              content: [{ type: "text" as const, text: `Could not preview 3D model ${params.path}: ${loaded.reason}` }],
+              details: { ok: false, path: params.path, reason: loaded.reason },
+            };
+          }
+          const { mesh } = loaded;
+          const dx = (mesh.bounds.max[0] - mesh.bounds.min[0]).toFixed(2);
+          const dy = (mesh.bounds.max[1] - mesh.bounds.min[1]).toFixed(2);
+          const dz = (mesh.bounds.max[2] - mesh.bounds.min[2]).toFixed(2);
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: `Rendered ${params.path} (${mesh.format.toUpperCase()}, ${mesh.triangleCount.toLocaleString()} tris, bounds ${dx}×${dy}×${dz}).`,
+              },
+            ],
+            details: { ok: true, path: params.path, format: mesh.format, triangleCount: mesh.triangleCount, bounds: mesh.bounds },
+          };
+        },
+        renderResult(result, _options, theme, context) {
+          return render3dResult(
+            result as { content: Array<{ type: string; text?: string }>; details?: unknown },
+            { cwd: context.cwd, showImages: context.showImages, state: context.state },
+            theme,
+          );
+        },
+      });
     },
   };
 }

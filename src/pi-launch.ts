@@ -28,6 +28,7 @@ import { CHOICE_RULES, ASK_USER_TOOL_NAME, choiceEnabled, createChoiceToolExtens
 import { getConfigPath } from "./paths";
 import { createVisionToolExtension, VISION_TOOL_NAME } from "./vision-tool";
 import { createScreenshotToolExtension, SCREENSHOT_TOOL_NAME } from "./screenshot-tool";
+import { createPreview3dToolExtension, PREVIEW_3D_TOOL_NAME } from "./render-3d";
 import { defaultPasteCacheDir } from "./image-paste";
 import { createSvgToolExtension, SVG_TOOL_NAME } from "./svg-tool";
 import { createTweetToolExtension, TWEET_TOOL_NAME } from "./tweet-tool";
@@ -320,6 +321,7 @@ export const ALLOWED_TOOL_NAMES: readonly string[] = [
   IMAGE_TOOL_NAME,
   VISION_TOOL_NAME,
   SCREENSHOT_TOOL_NAME,
+  PREVIEW_3D_TOOL_NAME,
   SVG_TOOL_NAME,
   TWEET_TOOL_NAME,
   ARTIFACT_TOOL_NAME,
@@ -341,6 +343,7 @@ export const FREE_PI_SERVER_TOOLS: readonly string[] = [
   IMAGE_TOOL_NAME,
   VISION_TOOL_NAME,
   SCREENSHOT_TOOL_NAME,
+  PREVIEW_3D_TOOL_NAME,
   SVG_TOOL_NAME,
   // create_artifact is local-only since 2026-11-24, but stays: by owner rule (2026-11-17) our tools mean ads on a BYO turn.
   ARTIFACT_TOOL_NAME,
@@ -920,6 +923,7 @@ export function buildRuntimeOptions(
     agentDriveToolExtension,
     visionToolExtension,
     createScreenshotToolExtension(),
+    createPreview3dToolExtension(),
     svgToolExtension,
     tweetToolExtension,
     stackToolExtension,

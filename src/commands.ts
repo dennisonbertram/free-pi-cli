@@ -652,7 +652,7 @@ export function installLogoutHandler(
 
 /** Same output as the free_pi_usage tool, with no model turn — works at the wall. Never throws. */
 export async function showUsage(opts: CreateCommandsOptions, ctx: NotifyContext): Promise<void> {
-  const r = await fetchUsageText(opts);
+  const r = await fetchUsageText({ ...opts, includeAccount: true });
   ctx.ui.notify(r.text, r.ok ? "info" : "error");
 }
 

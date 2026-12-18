@@ -92,15 +92,18 @@ describe("createUsageToolExtension", () => {
     expect(tool.parameters).toEqual({ type: "object", properties: {} });
   });
 
-  test("execute() against a stub returning a canned MeStatsResponse reports spend/remaining/tier", async () => {
-    const fetchImpl = (async () => Response.json(STATS)) as unknown as typeof fetch;
+  test("execute() against a stub returning a canned MeStatsResponse reports spend/remaining/tier and never leaks email/account to LLM", async () => {
+    const fetchImpl = (async () => Response.json({ ...STATS, email: "octocat@example.com" })) as unknown as typeof fetch;
     const tool = registerAndGetTool(fetchImpl);
 
     const result = await tool.execute("call-1", {}, undefined, undefined, {});
     expect(result.content[0]!.text).toContain("12,400 / 15,000 credits left today");
     expect(result.content[0]!.text).not.toContain("$"); // never a free-usage dollar figure
+    expect(result.content[0]!.text).not.toContain("octocat@example.com");
+    expect(result.content[0]!.text).not.toContain("account:");
     expect(result.content[0]!.text).toContain("young"); // tier
     expect(result.details).toEqual(STATS);
+    expect((result.details as Record<string, unknown>).email).toBeUndefined();
   });
 
   test("shows a separate bonus line only when the promo wallet has credits", () => {
@@ -146,7 +149,6 @@ describe("createUsageToolExtension", () => {
 
   test("free usage is shown as credits left + refill — never a dollar figure", () => {
     expect(formatStats({ ...STATS, credit_credits: 50000 }).split("\n")).toEqual([
-      "account: @octocat",
       "tier: young",
       "12,400 / 15,000 credits left today · refills 8:00 PM ET",
       "credit: 50,000 credits remaining",
@@ -155,8 +157,9 @@ describe("createUsageToolExtension", () => {
       "buy more credits: /buy-credits",
       "see details at freepi.ai/dashboard",
     ]);
-    expect(formatStats({ ...STATS, email: "octocat@example.com" }).split("\n")[0]).toBe("account: @octocat (octocat@example.com)");
-    expect(formatStats({ ...STATS, guest: true, handle: "guest" })).not.toContain("account:");
+    expect(formatStats({ ...STATS, email: "octocat@example.com" }, { includeAccount: true }).split("\n")[0]).toBe("account: @octocat (octocat@example.com)");
+    expect(formatStats({ ...STATS }, { includeAccount: true }).split("\n")[0]).toBe("account: @octocat");
+    expect(formatStats({ ...STATS, guest: true, handle: "guest" }, { includeAccount: true })).not.toContain("account:");
     expect(formatStats({ ...STATS, lane: "fallback" })).toContain("You're out of free credits for today. You can keep working on our spare capacity while it lasts, or use /buy-credits to keep going at full speed.");
     const { credit_credits: _omit, allowance_credits: _a, remaining_credits_today: _r, refill_at: _f, lane: _l, bonus_credits: _b, ...oldServer } = STATS;
     const without = formatStats(oldServer as MeStatsResponse);

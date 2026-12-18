@@ -60,7 +60,7 @@ function formatSubscriptionLine(sub: NonNullable<MeStatsResponse["subscription"]
   return `plan: ${sub.plan_name} (${details})`;
 }
 
-export function formatStats(stats: MeStatsResponse): string {
+export function formatStats(stats: MeStatsResponse, opts?: { includeAccount?: boolean }): string {
   // Founder decision (2026-09-01, same reasoning as the meter's 2026-08-17
   // decision): free usage is never shown as a dollar amount — not the cap, not
   // today's spend, not lifetime spend.
@@ -100,7 +100,7 @@ export function formatStats(stats: MeStatsResponse): string {
         `Premium credits do not reset.${t.premium_get_line ? ` ${t.premium_get_line}` : ""}`,
       ]
     : undefined;
-  const accountLine = formatAccountLine(stats);
+  const accountLine = opts?.includeAccount ? formatAccountLine(stats) : undefined;
   // Request counts are omitted on purpose (#credits): a count next to the
   // percentage would let a user back into per-request cost. Tokens stay.
   return [
@@ -128,7 +128,9 @@ export function formatStats(stats: MeStatsResponse): string {
 }
 
 /** One place fetches + formats usage: shared by the free_pi_usage tool and the /usage slash command. Never throws. */
-export async function fetchUsageText(opts: CreateUsageToolOptions): Promise<{ ok: true; text: string; stats: MeStatsResponse } | { ok: false; text: string }> {
+export async function fetchUsageText(
+  opts: CreateUsageToolOptions & { includeAccount?: boolean },
+): Promise<{ ok: true; text: string; stats: MeStatsResponse } | { ok: false; text: string }> {
   try {
     const token = await opts.getToken();
     const doFetch = opts.fetchImpl ?? fetch;
@@ -138,7 +140,7 @@ export async function fetchUsageText(opts: CreateUsageToolOptions): Promise<{ ok
     });
     if (!res.ok) return { ok: false, text: friendlyStatus(res.status) };
     const stats = (await res.json()) as MeStatsResponse;
-    return { ok: true, text: formatStats(stats), stats };
+    return { ok: true, text: formatStats(stats, { includeAccount: opts.includeAccount }), stats };
   } catch (err) {
     return { ok: false, text: friendlyThrown(err) };
   }
@@ -156,10 +158,12 @@ export function createUsageToolExtension(opts: CreateUsageToolOptions): InlineEx
         promptSnippet: "Check your own Freepi usage and remaining daily allowance",
         parameters: PARAMS,
         async execute() {
-          const r = await fetchUsageText(opts);
+          // Never expose account email/handle to the LLM or Hive guests; local /usage opts in via showUsage().
+          const r = await fetchUsageText({ ...opts, includeAccount: false });
+          const safeDetails = r.ok ? (({ email: _email, ...rest }) => rest)(r.stats) : { ok: false };
           return {
             content: [{ type: "text" as const, text: r.text }],
-            details: (r.ok ? r.stats : { ok: false }) as UsageToolDetails,
+            details: safeDetails as UsageToolDetails,
           };
         },
       });

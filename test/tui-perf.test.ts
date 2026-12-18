@@ -1,8 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { UserMessageComponent } from "@earendil-works/pi-coding-agent";
+import { initTheme, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { Loader, Spacer, TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
 import { chatCacheKey, sameKey } from "../src/chat-cache";
 import { installBottomPin } from "../src/footer-align";
@@ -10,6 +10,10 @@ import { installRetryErrorCollapse } from "../src/retry-failed-line";
 import { installThinkingFold } from "../src/thinking-fold";
 import { registerToolView } from "../src/tool-view";
 import { installTuiPerfGuards, isStatusOnlyRenderActive } from "../src/tui-perf";
+
+beforeAll(() => {
+  initTheme();
+});
 
 function fakeTerminal() {
   return {

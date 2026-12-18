@@ -5,6 +5,22 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.38] - 2026-12-17
+
+### Added
+- Background shell jobs (`bash` with `background: true`, `bg_output`, `bg_stop`, `bg_list`, and `/jobs`) with bounded output buffers, sandbox/credential guards, and automatic cleanup on exit.
+- One-keystroke fenced code-block copy (`Alt+C` for latest, `Shift+Ctrl+X` / `/copy-code pick` to choose) without TUI borders or wrapping artifacts.
+- `/clear` command as an alias for `/new`, interactive 3D/CAD viewport (`preview_3d_model`), and optional checkpoint labels in `/model`.
+- Client-side runaway loop and automatic-compaction circuit-breaker, plus long-session context warnings at 150k / 300k / 500k tokens.
+- Clickable local open and full absolute paths for generated image, SVG, and HTML files, plus signed-in `@handle (email)` in `/usage`.
+
+### Fixed
+- Model and reasoning-level choices now persist across restarts and updates; `/model` retains the cached list when `/client-version` times out.
+- Eliminated idle TUI CPU spin (Termux/Linux/macOS) and isolated 80ms spinner ticks from full-transcript redraws.
+- Stopped non-retryable 429 and 503 screening retry storms across lead and subagent sessions; unlocked subagents for tiered accounts with purchased credits; fixed auto-compaction fallback on premium models.
+- Hardened session transcript persistence against missing files/directories mid-session and eliminated unnecessary full-transcript cloning in `emitContext`.
+- Improved OpenCode session discovery across OS/env paths, added startup SDK/OpenAI packaging preflight with cache-clear recovery, and hardened `426 upgrade_required` self-heal.
+
 ## [0.6.37] - 2026-12-17
 
 ### Added

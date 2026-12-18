@@ -11,6 +11,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.38",
+    highlights: [
+      "Background shell jobs: run dev servers and watchers without blocking the session, and manage them with /jobs.",
+      "Model and reasoning-level choices now persist across sessions, and /model keeps its cached list if startup is slow.",
+      "One-keystroke code-block copy (Alt+C for latest, Shift+Ctrl+X to pick) without TUI borders, plus /clear as an alias for /new.",
+      "Lower idle CPU and smoother spinner frames, runaway loop circuit-breaker, resilient long sessions, and clearer /usage + OpenCode import.",
+    ],
+  },
+  {
     version: "0.6.37",
     highlights: [
       "Shadow-ref git auto-checkpoints and /undo let you roll back agent edits cleanly.",

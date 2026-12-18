@@ -11,6 +11,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.40",
+    highlights: [
+      "Unified mobile_device tool + mobile-dev skill for iOS Simulator and Android Emulator development (accessibility-tree targeting, inline screenshots, and native multimodal vision).",
+      "Redesigned Secret Shield first-launch card, bare /secret-shield ON/OFF toggle, and mid-session model-switch prompt-cache reload notice.",
+      "Responsive What's New card that re-layouts cleanly when you resize your terminal window.",
+      "New -c short flag for --continue and day-0 startup polish.",
+    ],
+  },
+  {
     version: "0.6.39",
     highlights: [
       "One-keystroke free-model fallback with automatic prompt replay on paid-model refusals, plus Free Unlimited / Free Daily Allowance / Credit-only grouping in /model.",

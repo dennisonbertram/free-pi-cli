@@ -5,6 +5,21 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.40] - 2026-12-18
+
+### Added
+- Unified `mobile_device` tool and bundled `mobile-dev` skill for interactive iOS Simulator (`xcrun simctl` + optional `AXe`) and Android Emulator (`adb` + `uiautomator`) development, with accessibility-tree ref targeting, inline `ImageCard` screenshots, and native multimodal image attachment.
+- Mid-session model-switch notice informing you that switching models reloads the prompt cache on the next turn.
+- `-c` short flag for `--continue` and day-0 activation polish (contextual input placeholder, clearer starter hints).
+
+### Changed
+- Redesigned the first-launch Secret Shield opt-in prompt into a rounded violet/mint card with clean spacing.
+- Bare `/secret-shield` now toggles Secret Shield directly between ON and OFF and updates the `● shield` footer badge immediately.
+
+### Fixed
+- What's New card (`WHATS_NEW_WIDGET`) now re-layouts dynamically on terminal resize so borders never wrap or break on narrower windows.
+- Fixed first-launch Secret Shield prompt newline overlap with the session-resume prompt.
+
 ## [0.6.39] - 2026-12-18
 
 ### Added

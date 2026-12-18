@@ -1,6 +1,6 @@
 {
   "note": "Written by scripts/sync-public-cli.ts in the free-pi monorepo. `files` is the sha256 of everything the last sync wrote; the next sync refuses to run if any of it changed here without being ported back into the monorepo. Do not edit by hand.",
-  "source_version": "0.6.39",
+  "source_version": "0.6.40",
   "files": {
     "src/agent-drive-tool.ts": "845bf0188ea0a52cdb0e259c6e6829ce9747934fca00173e171a7a59965629a9",
     "src/agent-rules.ts": "1a8a3e853dee7d174c64114eb6e42ec766d2602e43a3656ba916c07b86ae5c92",
@@ -339,7 +339,7 @@
     "src/vendor/pi-ads/resize.test.ts": "8324680ca1540b36c5b8be9ccc22c0ba0276ee1beca24d316ea15d4b71fd2aa9",
     "src/vendor/pi-ads/width.test.ts": "05f1903e850b9813713474ab0807f4d484ab8f66d75af32be06492dbb433db2c",
     "src/vendor/shared/api.ts": "89775cefbac761c1864dd83b93e53a89d97ef280308dde90f2fcba6555c077cc",
-    "src/vendor/shared/changelog.ts": "0d21152dc0bdedf8cdb90de9fc5fb7ed83c6e0380eb4906a2e0153497f631ead",
+    "src/vendor/shared/changelog.ts": "8a57a516aee1d4869a2d56f31bbeff98b7ad3d0b9e38eb26f4d74a528096a276",
     "src/vendor/shared/credit-tiers.ts": "f99547c944793ca553d9446c67e938e2065a14de3388b4dabf8b74be95623b2e",
     "src/vendor/shared/credits.ts": "d69765a260888c73b84406420c8669970a92827262b7f8f18097c88f90bea8bf",
     "src/vendor/shared/errors.ts": "8227c1f6c12b70357bd1230f23092d0726c7caa69c5d1f72d14fce96248ea224",
@@ -426,10 +426,10 @@
     "skills-gated/windows-desktop-erp/SKILL.md": "66e2ff287a984c295c7449b08289aacd378af4c1501c747c73c09a5e2d86c97a",
     "test/fixtures/stub-mcp-server.mjs": "c82dc54cd56b50761d6163dc0c1f1212e2bda86787a42a9510063951d8c35d75",
     "README.md": "85dd71f6296f355c0bdf760d8fce6dc0868cb6258ab1ce7cc625c2e5b812f578",
-    "CHANGELOG.md": "0b2c3353ac61f603dbba9770d0022aa5ae2735bdee12fad574802cc9106d8cd7",
-    "package.json": "77472f7e8664cba772f2aa2aad8231598455bc57aaa3621d6d549775c755f011",
+    "CHANGELOG.md": "23a7428ba574bd8abeeb3c7b66d2520b029c0547958b8b3e92d677d0c10bb325",
+    "package.json": "6d21e2df392c7963f84b9c6b419e3f87cc4d9a7e1077fb1c74205b8fdc663d40",
     "scripts/build.ts": "c0ebb23c5f31fb68f57d3e4284c61a4c312fc01bb6157988d1f521aaa91667ab",
-    "npm-shrinkwrap.json": "fd11142cc03e3960273436d4bd9e25aae6de4ac67b93290ed4e2c23225bff63e",
+    "npm-shrinkwrap.json": "2097774b6ea796cd3c0f7b19a26b40d5c3be274c6c60459531d30497b29ba7d1",
     "src/vendor/shared/index.ts": "19399a0f49d95a218ac8cb8a4eee07498aaee0d188b3bfb8bcef85bd763bce2b"
   }
 }

@@ -16,6 +16,7 @@ import { HiveClassifyResponseSchema } from "@freepi/shared";
 import { BG_TOOL_NAMES } from "./bg-shell";
 import { BUY_TOOL_NAME } from "./buy-tool";
 import { SEND_MESSAGE_TOOL, SUBAGENT_TOOL } from "./subagents";
+import { DELEGATE_EXTERNAL_AGENT_TOOL } from "./external-agents";
 import { DOCS_TOOL_NAME } from "./docs-tool";
 import { FUSION_PLAN_TOOL } from "./fusion";
 import { TODO_TOOL_NAME } from "./todo-tool";
@@ -364,7 +365,7 @@ export async function decideToolCall(event: GuardEvent, opts: GuardOptions): Pro
   // 3. Hard deny and containment.
   if (tool === BUY_TOOL_NAME) return deny("purchases are never run for a guest");
   // A subagent runs its own tool calls outside this gate, so a guest prompt never starts one.
-  if (tool === SUBAGENT_TOOL || tool === SEND_MESSAGE_TOOL) return deny("subagents are never started for a guest");
+  if (tool === SUBAGENT_TOOL || tool === SEND_MESSAGE_TOOL || tool === DELEGATE_EXTERNAL_AGENT_TOOL) return deny("subagents are never started for a guest");
   const path = pathVerdict(tool, input, opts, home);
   if (path && "deny" in path) return deny(path.deny);
   if (tool === "bash") {

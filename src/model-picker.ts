@@ -6,6 +6,7 @@ import { ModelSelectorComponent } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 export type Access = "free_unlimited" | "free" | "premium_only";
+export type PickerGroup = "free_unlimited" | "free" | "credit_only" | "other";
 export interface PickerEntry {
   /** Catalog id. */
   id: string;
@@ -38,16 +39,49 @@ export function setPickerEntries(
 /** The registered catalog row for a model, if the server sent one. */
 export const pickerEntry = (provider: string, id: string): PickerEntry | undefined => registry.get(keyOf(provider, id));
 
-/** True for the models that sit above the divider. */
+/** True for the models that sit above Credit-only models (Free Unlimited and Free Daily Allowance). */
 export const isTopGroup = (e: PickerEntry | undefined): boolean => e?.access === "free_unlimited" || e?.access === "free";
 
-/** Top group first (default model, then alphabetical by shown name), then the rest alphabetical by shown name. */
+/** Resolves the display group for a picker entry: Free Unlimited, Free Daily Allowance, Credit-only, or other (BYO). */
+export function pickerGroupOf(e: PickerEntry | undefined): PickerGroup {
+  if (e?.access === "free_unlimited") return "free_unlimited";
+  if (e?.access === "free") return "free";
+  if (e?.access === "premium_only") return "credit_only";
+  return "other";
+}
+
+const GROUP_RANK: Record<PickerGroup, number> = {
+  free_unlimited: 0,
+  free: 1,
+  credit_only: 2,
+  other: 3,
+};
+
+const GROUP_HEADER: Record<PickerGroup, [string, string]> = {
+  free_unlimited: ["  ── Free Unlimited ──", "warning"],
+  free: ["  ── Free Daily Allowance ──", "success"],
+  credit_only: ["  ── Credit-only (requires credits) ──", "dim"],
+  other: ["  ──────────", "dim"],
+};
+
+/** Renders the non-selectable section header for a picker group. */
+export function pickerGroupHeader(group: PickerGroup, style: (c: string, t: string) => string = identityStyle): string {
+  const [text, color] = GROUP_HEADER[group];
+  return style(color, text);
+}
+
+/** Groups by access tier (Free Unlimited, then Free Daily Allowance, then Credit-only), with default first inside each tier, then alphabetical by shown name. */
 export function orderPicker<T>(items: T[], entryOf: (t: T) => PickerEntry | undefined, defaultId: string | undefined): T[] {
   const nameOf = (t: T) => entryOf(t)?.display_name ?? entryOf(t)?.id ?? "";
-  const alpha = (a: T, b: T) => nameOf(a).localeCompare(nameOf(b));
-  const top = items.filter((t) => isTopGroup(entryOf(t))).sort((a, b) => Number(entryOf(b)?.id === defaultId) - Number(entryOf(a)?.id === defaultId) || alpha(a, b));
-  const rest = items.filter((t) => !isTopGroup(entryOf(t))).sort(alpha);
-  return [...top, ...rest];
+  return [...items].sort((a, b) => {
+    const ea = entryOf(a);
+    const eb = entryOf(b);
+    const rankDiff = GROUP_RANK[pickerGroupOf(ea)] - GROUP_RANK[pickerGroupOf(eb)];
+    if (rankDiff !== 0) return rankDiff;
+    const defDiff = Number(eb?.id === defaultId) - Number(ea?.id === defaultId);
+    if (defDiff !== 0) return defDiff;
+    return nameOf(a).localeCompare(nameOf(b));
+  });
 }
 
 // The server can send "<0.001"; anything that is not a plain number is shown as sent.
@@ -57,23 +91,26 @@ const num = (x: string) => (Number.isFinite(Number(x)) ? String(Number(x)) : x);
 export function usageSentence(e: PickerEntry): string | undefined {
   if (e.access === "free_unlimited") return "Free; keeps working on spare capacity after your daily credits run out";
   const x = e.usage_x == null ? NaN : Number(e.usage_x);
-  if (!Number.isFinite(x) || x <= 0) return e.usage_x?.startsWith("<") ? `Uses ${e.usage_x}x the credits, so your credits last longer` : undefined;
+  if (!Number.isFinite(x) || x <= 0) {
+    if (e.usage_x?.startsWith("<")) return `Uses ${e.usage_x}x the credits, so your credits last longer`;
+    return e.access === "premium_only" ? "Requires purchased or bonus credits (not covered by free daily allowance)" : undefined;
+  }
   if (x >= 0.95 && x <= 1.05) return "Uses the standard amount of credits";
   return x < 1 ? `Uses ${num(e.usage_x!)}x the credits, so your credits last longer` : `Uses ${num(e.usage_x!)}x the credits, so it costs more`;
 }
 
 const LABEL: Record<Access, [string, string]> = {
   free_unlimited: ["Free Unlimited - limited time", "warning"],
-  free: ["Free", "success"],
-  premium_only: ["Premium Credits Only", "dim"],
+  free: ["Free Daily Allowance", "success"],
+  premium_only: ["Credit-only", "dim"],
 };
 
 const identityStyle = (_c: string, t: string) => t;
 
 const LABEL_COMPACT: Record<Access, [string, string]> = {
   free_unlimited: ["Free Unlimited · limited time", "warning"],
-  free: ["Free", "success"],
-  premium_only: ["Premium", "dim"],
+  free: ["Free Daily Allowance", "success"],
+  premium_only: ["Credit-only", "dim"],
 };
 
 function padRight(text: string, targetCols: number): string {
@@ -88,7 +125,7 @@ export function formatPickerRow(
   opts: { selected: boolean; current: boolean; style?: (c: string, t: string) => string; nameColWidth?: number; badgeColWidth?: number },
 ): string {
   const style = opts.style ?? identityStyle;
-  const name = `${isTopGroup(e) ? "🔥 " : ""}${e.display_name ?? e.id}`;
+  const name = `${e.access === "free_unlimited" ? "🔥 " : ""}${e.display_name ?? e.id}`;
   const cp = e.checkpoint?.trim();
   const cursor = opts.selected ? style("accent", "→ ") : "  ";
   const check = opts.current ? style("accent", "✓ ") : "  ";
@@ -104,7 +141,7 @@ export function formatPickerRow(
     }
     const [label, color] = LABEL_COMPACT[e.access];
     const hasMult = e.access !== "free_unlimited" && Boolean(e.usage_x);
-    const badgeW = opts.badgeColWidth ?? 9;
+    const badgeW = opts.badgeColWidth ?? 20;
     const paddedLabel = hasMult ? padRight(label, badgeW) : label;
     const mult = hasMult ? `  ${style("muted", `${e.usage_x!.startsWith("<") ? "" : "~"}${num(e.usage_x!)}x`)}` : "";
     const defense = e.defense ? `  ${style("muted", "defense")}` : "";
@@ -124,7 +161,11 @@ export function formatPickerDetail(
   e: PickerEntry,
   style: (c: string, t: string) => string = identityStyle,
 ): string | undefined {
-  const s = usageSentence(e);
+  const rawSentence = usageSentence(e);
+  const s =
+    e.access === "premium_only" && rawSentence && !rawSentence.startsWith("Requires ")
+      ? `Requires credits · ${rawSentence}`
+      : rawSentence;
   const cp = e.checkpoint?.trim();
   if (!s && !cp) return undefined;
   const base = `${e.display_name ?? e.id}${cp ? ` (${cp})` : ""}`;
@@ -155,6 +196,7 @@ export function installModelPicker(): void {
   const origUpdate = P.updateList;
   const origFilter = P.filterModels;
   const style = (c: string, t: string) => ((globalThis as Record<symbol, { fg(c: string, t: string): string } | undefined>)[THEME]?.fg(c, t)) ?? t;
+  const groupOfItem = (i: Item | undefined) => pickerGroupOf(i ? registry.get(keyOf(i.provider, i.id)) : undefined);
 
   // Compact single-line scope header instead of two stacked lines.
   P.getScopeText = function (this: Sel) {
@@ -168,9 +210,10 @@ export function installModelPicker(): void {
 
   P.filterModels = function (this: Sel, q: string) {
     origFilter.call(this, q);
-    // Same grouping among matches: stable partition keeps pi's match ranking inside each group.
-    const top = (i: Item) => isTopGroup(registry.get(keyOf(i.provider, i.id)));
-    this.filteredModels = [...this.filteredModels.filter(top), ...this.filteredModels.filter((i) => !top(i))];
+    // Same three-tier grouping among matches: stable partition keeps pi's match ranking inside each tier.
+    const groups: Record<PickerGroup, Item[]> = { free_unlimited: [], free: [], credit_only: [], other: [] };
+    for (const item of this.filteredModels) groups[groupOfItem(item)].push(item);
+    this.filteredModels = [...groups.free_unlimited, ...groups.free, ...groups.credit_only, ...groups.other];
     this.updateList();
   };
 
@@ -192,7 +235,7 @@ export function installModelPicker(): void {
         const e = registry.get(keyOf(item.provider, item.id));
         if (!e) continue;
         const cp = e.checkpoint?.trim();
-        const w = visibleWidth(`${isTopGroup(e) ? "🔥 " : ""}${e.display_name ?? e.id}${cp ? ` (${cp})` : ""}`);
+        const w = visibleWidth(`${e.access === "free_unlimited" ? "🔥 " : ""}${e.display_name ?? e.id}${cp ? ` (${cp})` : ""}`);
         if (w > nameColWidth) nameColWidth = w;
       }
       nameColWidth = Math.min(32, nameColWidth);
@@ -206,16 +249,16 @@ export function installModelPicker(): void {
         const current = this.currentModel?.provider === item.provider && this.currentModel.id === item.id;
         k.setText(formatPickerRow(e, { selected, current, style, nameColWidth }));
       }
-      // Labeled divider where the free group ends. Drawn as a non-selectable row so arrow keys skip it.
-      const b = items.findIndex((i) => !isTopGroup(registry.get(keyOf(i.provider, i.id))));
-      if (b > 0 && b >= start && b < end) {
-        const ruleLen = Math.max(16, nameColWidth + 4);
-        const divider = new (kids[0]!.constructor as new (t: string, x: number, y: number) => object)(
-          style("dim", `  ── Premium models ${"─".repeat(ruleLen)}`),
-          0,
-          0,
-        );
-        kids.splice(b - start, 0, divider as never);
+      // Section headers above each visible group boundary (reverse order keeps earlier splice indices stable).
+      const TextCtor = kids[0]?.constructor as (new (t: string, x: number, y: number) => object) | undefined;
+      if (TextCtor) {
+        for (let i = end - 1; i >= start; i--) {
+          const curr = groupOfItem(items[i]);
+          const prev = i > 0 ? groupOfItem(items[i - 1]) : undefined;
+          if (prev === curr) continue;
+          if (curr === "other" && i === 0) continue;
+          kids.splice(i - start, 0, new TextCtor(pickerGroupHeader(curr, style), 0, 0) as never);
+        }
       }
       // Align scroll counter and drop redundant "Model Name:" prefix on the detail line.
       const counter = kids.find((c) => typeof c.text === "string" && /^\s*\(\d+\/\d+\)\s*$/.test(c.text.replace(/\x1b\[[0-9;]*m/g, "")));
@@ -226,7 +269,11 @@ export function installModelPicker(): void {
       const e = sel && registry.get(keyOf(sel.provider, sel.id));
       const detail = kids.find((c) => c.text?.includes("Model Name:"));
       if (e && detail?.setText) {
-        const s = usageSentence(e);
+        const rawSentence = usageSentence(e);
+        const s =
+          e.access === "premium_only" && rawSentence && !rawSentence.startsWith("Requires ")
+            ? `Requires credits · ${rawSentence}`
+            : rawSentence;
         const cp = e.checkpoint?.trim();
         const base = `${e.display_name ?? e.id}${cp ? ` (${cp})` : ""}`;
         detail.setText(s ? `  ${style("accent", base)} ${style("muted", `· ${s}`)}` : `  ${style("muted", base)}`);

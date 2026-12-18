@@ -90,6 +90,8 @@ export function callSummary(name: string, args: Record<string, unknown> | undefi
       return oneLine(str(a.job_id));
     case "bg_list":
       return "background jobs";
+    case "delegate_external_agent":
+      return oneLine([str(a.agent), str(a.task)].filter(Boolean).join(": "));
     case "read":
     case "edit":
     case "write":
@@ -152,6 +154,7 @@ export function toolVerb(name: string): string {
     bg_output: "Checked",
     bg_stop: "Stopped",
     bg_list: "Listed",
+    delegate_external_agent: "Delegated",
   };
   return verbs[name] ?? name.charAt(0).toUpperCase() + name.slice(1);
 }

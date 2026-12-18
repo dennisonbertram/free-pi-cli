@@ -48,7 +48,7 @@ describe("allowance-counter cache", () => {
     const line = allowanceLine(undefined, "America/Los_Angeles");
     expect(line).toBe("12,400 credits left today · resets 5:00 PM PDT");
     expect(line).not.toMatch(forbidden);
-    expect(allowanceStatus(undefined, "America/Los_Angeles")).toContain("credits left today");
+    expect(allowanceStatus(undefined, "America/Los_Angeles")).toContain("free credits · Free credits reset at");
 
     updateAllowanceCache({
       remaining_credits_today: 400,

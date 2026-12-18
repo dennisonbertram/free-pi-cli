@@ -66,7 +66,7 @@ export function formatVisibleAllowanceLine(input: {
   return `${left} credits left today`;
 }
 
-/** Footer status for the treatment counter. Bonus credits ride along when present. */
+/** Footer status for the treatment counter. Purchased/bonus credits show as Premium credits. */
 export function formatVisibleAllowanceStatus(input: {
   remaining: number;
   bonusCredits?: number;
@@ -75,15 +75,15 @@ export function formatVisibleAllowanceStatus(input: {
   timeZone?: string;
 }): string {
   const left = input.remaining.toLocaleString("en-US");
-  const bought =
+  const base =
     typeof input.bonusCredits === "number" && input.bonusCredits > 0
-      ? ` + ${input.bonusCredits.toLocaleString("en-US")}`
-      : "";
-  if (input.guest) return `${left}${bought} credits left`;
+      ? `${left} free credits, ${input.bonusCredits.toLocaleString("en-US")} Premium credits`
+      : `${left} free credits`;
+  if (input.guest) return base;
   if (input.refillAt && !Number.isNaN(input.refillAt.getTime())) {
-    return `${left}${bought} credits left today · resets ${formatRefillLocal(input.refillAt, input.timeZone)}`;
+    return `${base} · Free credits reset at ${formatRefillLocal(input.refillAt, input.timeZone)}`;
   }
-  return `${left}${bought} credits left today`;
+  return base;
 }
 
 /** ~10% wall warning. Includes local reset time when known. Guests have no daily reset. */

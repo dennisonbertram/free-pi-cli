@@ -23,7 +23,8 @@ export const AGENT_RULES = `## Working rules
   To restart, run npx free-pi-cli@latest.
 - This CLI is Freepi, not pi. For MCP, tell users to run /mcp login <server> in the session
   or npx free-pi-cli mcp login <server> in a shell, and name ~/.free-pi/agent/mcp.json. Never write "pi mcp".
-- Read a file before changing it; keep new files inside the project unless told otherwise.
+- Read a file before changing it, and inspect the workspace before editing; keep new files inside the project unless told otherwise.
+- Always reply in the user's language unless the user asks for another language.
 - Write files longer than about 300 lines in parts, not one huge write.
 - Never print whole env, config or credential files. Search for the specific name and never
   echo secret values.

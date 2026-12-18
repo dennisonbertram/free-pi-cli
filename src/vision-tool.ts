@@ -28,7 +28,7 @@ const TIMEOUT_MS = 90_000;
 const OUTSIDE = "look_at_image only reads images inside the project folder.";
 
 export const VISION_GUIDELINES = [
-  "You can inspect any screenshot, render, or image inside the project folder using look_at_image. Call it proactively whenever checking an image helps you verify your work — never tell the user you cannot see images.",
+  "If your current model natively supports image input, inspect images directly (via read or the image returned by capture_screenshot) instead of calling look_at_image. Use look_at_image when running on a text-only model to inspect any screenshot, render, or image inside the project folder — never tell the user you cannot see images.",
   "Ask one specific question per call (for example 'is the Save button visible and aligned right?'). Some image reads each day are free (the result says how many are left). After those, a read uses the user's daily free allowance first, then their credits, so do not call it repeatedly on the same image.",
   "Verify layout claims with DOM measurements when you can.",
 ];
@@ -148,9 +148,27 @@ export function createVisionToolExtension(opts: CreateVisionToolOptions): Inline
           path: Type.String({ minLength: 1, description: "Image path, relative to the project folder or absolute; must be inside the project folder" }),
           question: Type.String({ minLength: 1, maxLength: 2000, description: "One specific question about the image" }),
         }),
-        async execute(_id, params, signal) {
+        async execute(_id, params, signal, _onUpdate, ctx) {
           const img = load(opts.cwd ?? process.cwd(), params.path, realFs, opts.allowedRoots ?? []);
           if (!img.ok) return fail(img.text);
+          // Natively multimodal models can inspect the image directly without a server /tools/vision round-trip.
+          const modelInput = (ctx as { model?: { input?: readonly string[] } } | undefined)?.model?.input;
+          if (Array.isArray(modelInput) && modelInput.includes("image")) {
+            return {
+              content: [
+                {
+                  type: "text" as const,
+                  text: `Loaded ${params.path} directly for your native vision (no look_at_image server call needed). Question: ${params.question}`,
+                },
+                {
+                  type: "image" as const,
+                  data: img.data.toString("base64"),
+                  mimeType: img.type,
+                },
+              ],
+              details: { ok: true, native: true, path: params.path },
+            };
+          }
           try {
             const timeout = AbortSignal.timeout(TIMEOUT_MS);
             const res = await (opts.fetchImpl ?? fetch)(`${opts.baseUrl}/tools/vision`, {

@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { formatPickerDetail, formatPickerRow, isTopGroup, orderPicker, usageSentence, type PickerEntry } from "../src/model-picker";
+import {
+  formatPickerDetail,
+  formatPickerRow,
+  isTopGroup,
+  orderPicker,
+  pickerGroupHeader,
+  pickerGroupOf,
+  usageSentence,
+  type PickerEntry,
+} from "../src/model-picker";
 
 const E = (id: string, display_name: string, access?: PickerEntry["access"], usage_x?: string | null, checkpoint?: string): PickerEntry => ({
   id,
@@ -13,12 +22,45 @@ const rows = [E("z", "Zed", "premium_only"), E("b", "Beta", "free"), E("d", "Dfl
 const order = (r: PickerEntry[], def?: string) => orderPicker(r, (x) => x, def).map((x) => x.id);
 
 describe("model picker order", () => {
-  test("free kinds on top (default first, then alphabetical), rest alphabetical", () => {
-    expect(order(rows, "d")).toEqual(["d", "b", "p", "a", "z"]);
+  test("groups Free Unlimited first, Free Daily Allowance second (default first inside tier), Credit-only last", () => {
+    expect(order(rows, "d")).toEqual(["p", "d", "b", "a", "z"]);
     expect(isTopGroup(rows[0])).toBe(false);
+    expect(pickerGroupOf(rows[4])).toBe("free_unlimited");
+    expect(pickerGroupOf(rows[1])).toBe("free");
+    expect(pickerGroupOf(rows[0])).toBe("credit_only");
+    expect(pickerGroupOf(undefined)).toBe("other");
   });
   test("sorts by shown name, not id", () => {
     expect(order([E("zz", "Apple", "premium_only"), E("aa", "Banana", "premium_only")])).toEqual(["zz", "aa"]);
+  });
+});
+
+describe("free vs credit-only picker labels and headers", () => {
+  test("clearly distinguishes Free Unlimited, Free Daily Allowance, and Credit-only rows", () => {
+    expect(formatPickerRow(E("particle", "Particle", "free_unlimited"), { selected: false, current: false })).toBe(
+      "    🔥 Particle [Free Unlimited - limited time]",
+    );
+    expect(formatPickerRow(E("hy4-flash", "Hy4 Flash", "free", "2"), { selected: false, current: false })).toBe(
+      "    Hy4 Flash [Free Daily Allowance] ~2x",
+    );
+    expect(formatPickerRow(E("claude-opus", "Claude Opus", "premium_only", "8.5"), { selected: false, current: false })).toBe(
+      "    Claude Opus [Credit-only] ~8.5x",
+    );
+  });
+
+  test("group headers name each access tier cleanly", () => {
+    expect(pickerGroupHeader("free_unlimited")).toContain("Free Unlimited");
+    expect(pickerGroupHeader("free")).toContain("Free Daily Allowance");
+    expect(pickerGroupHeader("credit_only")).toContain("Credit-only");
+  });
+
+  test("credit-only detail line always states that credits are required", () => {
+    expect(formatPickerDetail(E("kimi", "Kimi K3.1 Pro", "premium_only", null))).toBe(
+      "  Model Name: Kimi K3.1 Pro · Requires purchased or bonus credits (not covered by free daily allowance)",
+    );
+    expect(formatPickerDetail(E("opus", "Claude Opus", "premium_only", "8.5"))).toBe(
+      "  Model Name: Claude Opus · Requires credits · Uses 8.5x the credits, so it costs more",
+    );
   });
 });
 
@@ -72,9 +114,9 @@ describe("column-aligned /model picker rows", () => {
     const b = formatPickerRow(E("b", "Hy4 Flash", "free", "0.2"), { selected: false, current: true, nameColWidth: 26 });
     const c = formatPickerRow(E("c", "✨ Qwen 4 35B A3B", "premium_only", "0.3"), { selected: false, current: false, nameColWidth: 26 });
     expect(a).toContain("Free Unlimited · limited time");
-    expect(b).toContain("Free");
+    expect(b).toContain("Free Daily Allowance");
     expect(b).toContain("~0.2x");
-    expect(c).toContain("Premium");
+    expect(c).toContain("Credit-only");
     expect(c).toContain("~0.3x");
     // Multipliers align at the exact same visual terminal column between free (🔥) and premium (✨) rows
     expect(visibleWidth(b.slice(0, b.indexOf("~0.2x")))).toBe(visibleWidth(c.slice(0, c.indexOf("~0.3x"))));

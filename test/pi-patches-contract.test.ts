@@ -322,6 +322,8 @@ describe("pi-coding-agent / pi-tui monkey-patch contract", () => {
       const texts = sel.listContainer.children.map((c) => c.text ?? "").join("\n");
       expect(texts).toContain("(1214)");
       expect(texts).toContain(CACHED_LIST_PICKER_NOTICE);
+      expect(texts).toContain("Free Unlimited");
+      expect(texts).toContain("Credit-only");
     } finally {
       setPickerEntries([]);
       try {

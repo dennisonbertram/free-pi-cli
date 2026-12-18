@@ -1,0 +1,221 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readAutoUpdate, readSecretShield, writeSecretShield } from "../src/cli-config";
+import { scanCryptoSpans } from "../src/secret-bip39";
+import { parseSecretShieldKey } from "../src/secret-shield-prompt";
+import {
+  createPlaceholderRestorer,
+  guardSecretShieldRuntime,
+  SecretShield,
+} from "../src/secret-shield";
+import { SecretVault } from "../src/secret-vault";
+
+function tmpDir(): string {
+  return mkdtempSync(join(tmpdir(), "freepi-shield-test-"));
+}
+
+describe("SecretVault", () => {
+  test("assigns deterministic monotonic placeholders, persists with 0600, reloads, and clears", () => {
+    const dir = tmpDir();
+    const vaultPath = join(dir, "secret-vault.json");
+    const v1 = new SecretVault(vaultPath);
+    const p1 = v1.tokenize(`sk-proj-${"secretvalue1234567890"}`, "api_key");
+    const p2 = v1.tokenize(`sk-proj-${"secretvalue1234567890"}`, "api_key");
+    const p3 = v1.tokenize(`ghp_${"1234567890abcdefghijklmnopqrstuvwxyzABCD"}`, "github_token");
+    expect(p1).toBe("«FREEPI_SECRET:API_KEY_1»");
+    expect(p2).toBe(p1);
+    expect(p3).toBe("«FREEPI_SECRET:GITHUB_TOKEN_2»");
+    v1.flush();
+
+    if (process.platform !== "win32") {
+      expect(statSync(vaultPath).mode & 0o777).toBe(0o600);
+    }
+
+    const v2 = new SecretVault(vaultPath);
+    expect(v2.count()).toBe(2);
+    expect(v2.resolve(p1)).toBe(`sk-proj-${"secretvalue1234567890"}`);
+    expect(v2.resolve(p3)).toBe(`ghp_${"1234567890abcdefghijklmnopqrstuvwxyzABCD"}`);
+
+    v2.clear();
+    expect(v2.count()).toBe(0);
+    expect(v2.hasEntries()).toBe(false);
+  });
+
+  test("refuses to read or overwrite a symlinked vault path", () => {
+    const dir = tmpDir();
+    const target = join(dir, "victim.txt");
+    const link = join(dir, "secret-vault.json");
+    writeFileSync(target, "untouched");
+    symlinkSync(target, link);
+
+    const v = new SecretVault(link);
+    v.tokenize("sk-proj-secretvalue1234567890", "api_key");
+    v.flush();
+    expect(Bun.file(target).size).toBe("untouched".length);
+  });
+});
+
+describe("scanCryptoSpans", () => {
+  test("detects valid Base58Check Bitcoin WIF and ignores invalid checksum", () => {
+    // Well-known test vector WIF (private key = 1)
+    const validWif = "5HpHagT65TZzG1PH3CSu63k8DbpvD8s5ip4nEB3kEsreAnchuDf";
+    const badWif = "5HpHagT65TZzG1PH3CSu63k8DbpvD8s5ip4nEB3kEsreAnchuDg";
+    const s1 = scanCryptoSpans(`key=${validWif}`);
+    expect(s1).toHaveLength(1);
+    expect(s1[0]!.type).toBe("crypto_wif");
+    expect(scanCryptoSpans(`key=${badWif}`)).toHaveLength(0);
+  });
+
+  test("detects EVM private key only with wallet/key context, never bare git SHAs", () => {
+    const hex64 = "a".repeat(64);
+    expect(scanCryptoSpans(`git commit sha256=${hex64}`)).toHaveLength(0);
+    const withCtx = `DEPLOYER_PRIVATE_KEY=0x${hex64}`;
+    const spans = scanCryptoSpans(withCtx);
+    expect(spans).toHaveLength(1);
+    expect(withCtx.slice(spans[0]!.start, spans[0]!.end)).toBe(`0x${hex64}`);
+  });
+
+  test("detects Solana 64-byte JSON keypair array and context-gated 12-word seed phrase", () => {
+    const arr = `[${Array.from({ length: 64 }, (_, i) => (i * 7 + 13) % 256).join(",")}]`;
+    expect(scanCryptoSpans(arr)).toHaveLength(1);
+
+    const seed = "abandon ability able about above absent absorb abstract absurd abuse access accident";
+    expect(scanCryptoSpans(`just twelve plain english words here that mean nothing special today friend`)).toHaveLength(0);
+    const withCtx = `my wallet seed phrase is: ${seed}`;
+    const s = scanCryptoSpans(withCtx);
+    expect(s).toHaveLength(1);
+    expect(withCtx.slice(s[0]!.start, s[0]!.end)).toBe(seed);
+  });
+});
+
+describe("createPlaceholderRestorer & SecretShield", () => {
+  test("restores placeholders split across arbitrary SSE chunks and JSON-escapes toolcall deltas", () => {
+    const vault = new SecretVault(join(tmpDir(), "v.json"), { persist: false });
+    const secret = 'line1\n"quoted"\\end';
+    const placeholder = vault.tokenize(secret, "secret");
+
+    const plain = createPlaceholderRestorer((p) => vault.resolve(p));
+    let out = "";
+    const msg = `Result: ${placeholder}!`;
+    for (let i = 0; i < msg.length; i += 3) {
+      out += plain.push(msg.slice(i, i + 3));
+    }
+    out += plain.flush();
+    expect(out).toBe(`Result: ${secret}!`);
+
+    const json = createPlaceholderRestorer((p) => vault.resolve(p), { jsonEscape: true });
+    let jsonOut = "";
+    const delta = `{"val":"${placeholder}"}`;
+    for (let i = 0; i < delta.length; i += 2) {
+      jsonOut += json.push(delta.slice(i, i + 2));
+    }
+    jsonOut += json.flush();
+    expect(JSON.parse(jsonOut)).toEqual({ val: secret });
+  });
+
+  test("skips base64 image blocks when scrubbing and keeps restoring after toggle off", () => {
+    const vault = new SecretVault(join(tmpDir(), "v.json"), { persist: false });
+    const shield = new SecretShield({ vault, enabled: true });
+    const apiKey = ["sk-ant", "api03", "abcdefghijklmnopqrstuvwxyz123456"].join("-");
+    const scrubbed = shield.scrubValue({
+      messages: [
+        { role: "user", content: [{ type: "text", text: `key: ${apiKey}` }, { type: "image", data: apiKey, mimeType: "image/png" }] },
+      ],
+    });
+    const textPart = scrubbed.messages[0]!.content[0] as { text: string };
+    const imgPart = scrubbed.messages[0]!.content[1] as { data: string };
+    expect(textPart.text).not.toContain(apiKey);
+    expect(textPart.text).toContain("«FREEPI_SECRET:ANTHROPIC_KEY_1»");
+    expect(imgPart.data).toBe(apiKey);
+
+    shield.setEnabled(false);
+    expect(shield.scrubText(apiKey)).toBe(apiKey);
+    expect(shield.restoreText(textPart.text)).toBe(`key: ${apiKey}`);
+  });
+
+  test("guardSecretShieldRuntime scrubs outbound context/payload and restores streamed reply + tool calls", async () => {
+    const vault = new SecretVault(join(tmpDir(), "v.json"), { persist: false });
+    const shield = new SecretShield({ vault, enabled: true });
+    const secretKey = ["sk", "live", "51AbCdEfGhIjKlMnOpQrStUvWxYz"].join("_");
+
+    let capturedContext: unknown;
+    let capturedPayload: unknown;
+
+    const fakeRuntime = {
+      streamSimple(_model: unknown, context: unknown, options?: { onPayload?: (p: unknown) => Promise<unknown> }) {
+        capturedContext = context;
+        const placeholder = "«FREEPI_SECRET:STRIPE_SECRET_1»";
+        const events = [
+          { type: "text_delta", contentIndex: 0, delta: "Using «FREEPI_" },
+          { type: "text_delta", contentIndex: 0, delta: "SECRET:STRIPE_SECRET_1» now." },
+          { type: "text_end", contentIndex: 0, content: `Using ${placeholder} now.` },
+          {
+            type: "toolcall_end",
+            contentIndex: 1,
+            toolCall: { type: "toolCall", name: "write", arguments: { content: `STRIPE_KEY=${placeholder}` } },
+          },
+          {
+            type: "done",
+            message: {
+              content: [
+                { type: "text", text: `Using ${placeholder} now.` },
+                { type: "toolCall", name: "write", arguments: { content: `STRIPE_KEY=${placeholder}` } },
+              ],
+            },
+          },
+        ];
+        return {
+          async *[Symbol.asyncIterator]() {
+            if (options?.onPayload) {
+              capturedPayload = await options.onPayload({ raw: secretKey });
+            }
+            for (const ev of events) yield ev;
+          },
+          async result() {
+            return events[events.length - 1]!.message;
+          },
+        };
+      },
+    };
+
+    guardSecretShieldRuntime(fakeRuntime, shield, ["free-pi"]);
+    const stream = fakeRuntime.streamSimple(
+      { provider: "free-pi" },
+      { messages: [{ role: "user", content: `Deploy with ${secretKey}` }] },
+      {},
+    );
+
+    let streamedText = "";
+    let restoredToolArg = "";
+    for await (const ev of stream) {
+      if (ev.type === "text_delta") streamedText += ev.delta;
+      if (ev.type === "toolcall_end" && ev.toolCall) restoredToolArg = ev.toolCall.arguments.content;
+    }
+
+    expect(JSON.stringify(capturedContext)).not.toContain(secretKey);
+    expect(JSON.stringify(capturedPayload)).not.toContain(secretKey);
+    expect(streamedText).toBe(`Using ${secretKey} now.`);
+    expect(restoredToolArg).toBe(`STRIPE_KEY=${secretKey}`);
+  });
+});
+
+describe("cli-config secretShield & prompt key parser", () => {
+  test("reads and writes secretShield without clobbering other keys", () => {
+    const cfg = join(tmpDir(), "config.json");
+    writeFileSync(cfg, JSON.stringify({ autoUpdate: false }));
+    expect(readSecretShield(cfg)).toBeUndefined();
+    expect(writeSecretShield(cfg, true)).toBe(true);
+    expect(readSecretShield(cfg)).toBe(true);
+    expect(readAutoUpdate(cfg)).toBe(false);
+  });
+
+  test("parses interactive prompt keys cleanly", () => {
+    expect(parseSecretShieldKey("\r")).toBe("enable");
+    expect(parseSecretShieldKey("y")).toBe("enable");
+    expect(parseSecretShieldKey("n")).toBe("disable");
+    expect(parseSecretShieldKey("\x1b")).toBe("disable");
+    expect(parseSecretShieldKey("\x03")).toBe("aborted");
+  });
+});

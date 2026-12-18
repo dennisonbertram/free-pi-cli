@@ -20,6 +20,14 @@ import { FUSION_ID, FUSION_PICKER_ID } from "./fusion";
 import { DEFENSE_PROVIDER_NAME, PRIVATE_PROVIDER_NAME, PROVIDER_NAME } from "./provider";
 import { isByoProvider } from "@freepi/pi-ads";
 import { byoProviderLabel } from "./byo";
+import { createFreeFallbackPromptComponent, type FreeFallbackChoice } from "./free-fallback-prompt";
+
+export interface FreeModelCandidate {
+  provider: string;
+  id: string;
+  name?: string;
+  unavailable?: boolean;
+}
 
 export interface CreateErrorNoticeOptions {
   /** Injected clock for the dedupe window; defaults to Date.now. */
@@ -28,8 +36,12 @@ export interface CreateErrorNoticeOptions {
   timeZone?: string;
   /** Extra first-session refill card when remaining credits run low. */
   extraNotice?: (env: ParsedEnvelope) => string | undefined;
-  /** Free models from the catalog, best first. Setting it turns on the switch-and-resend offer. */
-  freeModels?: () => Array<{ provider: string; id: string }>;
+  /** Free unlimited models from the catalog, best first. Setting it turns on the switch-and-resend offer. */
+  freeModels?: () => FreeModelCandidate[];
+  /** Free daily-allowance models from the catalog, best first. Used for paid-model refusals when no free-unlimited model is listed. */
+  allowanceFreeModels?: () => FreeModelCandidate[];
+  /** Resolves a friendly display name for a fallback model (used in the one-keystroke prompt and non-interactive hint). */
+  modelDisplayName?: (model: { provider: string; id: string }) => string | undefined;
   /** Premium-only models in picker order. With `premiumCredits` it turns on the paid-credit offer shown when the free models are overloaded. */
   paidModels?: () => Array<{ provider: string; id: string; name: string }>;
   /** Premium credits the user holds; undefined = unreadable. */
@@ -112,6 +124,13 @@ export const PAID_OFFER_DECLINE = "Not now";
 export const paidOfferTitle = (name: string, credits: number) => `The free models are busy. Use your paid credits on ${name} to continue? (${credits.toLocaleString("en-US")} credits left)`;
 export const paidOfferSwitched = (name: string) => `Switched to ${name} (paid credits). Sending your prompt again.`;
 export const FREE_OFFER_SWITCHED = "Switched to the free model. Sending your prompt again.";
+export const freeOfferSwitched = (name: string) => `Switched to ${name} (free). Sending your prompt again.`;
+
+/** Clear one-line actionable hint emitted in non-interactive / piped mode instead of blocking on a prompt. */
+export function nonInteractiveFreeHint(modelId: string, modelName?: string): string {
+  const named = modelName && modelName !== modelId ? ` (${modelName})` : "";
+  return `Free fallback: rerun with --model ${modelId}${named} or run /model ${modelId}, or add credits with /buy-credits.`;
+}
 
 /** pi retries a 429 up to 3 times within seconds; one notice per code per window is enough. */
 export const NOTICE_DEDUPE_MS = 15_000;
@@ -226,10 +245,14 @@ const LIMIT_CODES = new Set([
   "concurrent_session", "model_requires_credits", "global_cap", "upgrade_required", "guest_unavailable",
   "account_review", "ads_required", "region_unavailable", "premium_allowance", "model_at_capacity",
   "context_too_long_for_fallback", "context_too_long", "reward_required", "cap_hit",
+  "insufficient_credits", "credits_required", "premium_only", "premium_required", "insufficient_premium_credits",
 ]);
 
 /** Codes whose text is owned by the spend_rules table (edited without a CLI release): show the server's message as is. */
-const SERVER_MESSAGE_CODES = new Set(["concurrent", "reward_required", "premium_allowance", "model_at_capacity", "context_too_long_for_fallback", "context_too_long"]);
+const SERVER_MESSAGE_CODES = new Set([
+  "concurrent", "reward_required", "premium_allowance", "model_at_capacity", "context_too_long_for_fallback", "context_too_long",
+  "insufficient_credits", "credits_required", "premium_only", "premium_required", "insufficient_premium_credits",
+]);
 
 /**
  * Walls that cannot clear inside pi's retry backoff (hourly ceiling, daily/rolling cap hits,
@@ -257,6 +280,7 @@ export const CONCURRENT_SESSION_FALLBACK = "Another Freepi session is already ac
 function nonRetryableFallbackFor(code: string): string {
   if (code === "concurrent_session") return CONCURRENT_SESSION_FALLBACK;
   if (code === "daily_cap" || code === "rolling_cap" || code === "cap_hit") return CAP_LIMIT_FALLBACK;
+  if (PAID_MODEL_REFUSAL_CODES.has(code)) return PREMIUM_MODEL_NOTICE;
   if (NON_RETRYABLE_UNAVAILABLE_CODES.has(code)) return IMAGE_SCREEN_UNAVAILABLE_FALLBACK;
   return HOURLY_LIMIT_FALLBACK;
 }
@@ -273,6 +297,87 @@ export const IMAGE_SCREEN_UNAVAILABLE_FALLBACK = "Image safety checking is offli
  * Account codes (ads_required, account_review, region_unavailable, concurrent_session, guest walls) and global_cap bind every model.
  */
 export const FREE_OFFER_CODES = new Set(["daily_cap", "queue_wait", "rolling_cap", "premium_allowance", "model_at_capacity", "model_requires_credits"]);
+
+/** Codes that refuse a paid-model / credit-only turn when a free model can take over. */
+export const PAID_MODEL_REFUSAL_CODES = new Set([
+  "model_requires_credits",
+  "premium_allowance",
+  "insufficient_credits",
+  "credits_required",
+  "premium_only",
+  "premium_required",
+  "insufficient_premium_credits",
+  "reward_required",
+]);
+
+/** Account-wide or global refusals that no model switch can bypass. */
+const ACCOUNT_OR_GLOBAL_BLOCK_CODES = new Set([
+  "ads_required", "account_review", "region_unavailable", "concurrent_session", "concurrent",
+  "guest_allowance", "guest_unavailable", "guest_login_required", "global_cap", "hourly_ceiling",
+  "upstream_error", "upgrade_required", "unauthorized", "consent_required", "ip_blocked",
+  "context_too_long", "context_too_long_for_fallback", "context_ceiling", "first_prompt_too_long",
+  "payload_too_large", "bad_request",
+]);
+
+/** True when the refusal is a paid-model or credit-only rejection (402, spend_rule:free-credits-three-models, credits_required, premium_only, 429 credit-required). */
+export function isPaidModelRefusal(env: ParsedEnvelope): boolean {
+  if (ACCOUNT_OR_GLOBAL_BLOCK_CODES.has(env.code)) return false;
+  if (PAID_MODEL_REFUSAL_CODES.has(env.code)) return true;
+  if (env.status === 402) return true;
+  if (env.status === 403 || env.status === 409 || env.status === 429) {
+    if (env.limit === "spend_breaker" || env.limit === "free_spend_stop" || env.limit === "free-credits-three-models") return true;
+    if (/\b(premium|credits?_only|requires?\s+credits?|insufficient\s+credits?)\b/i.test(env.message)) return true;
+  }
+  return false;
+}
+
+/** True when switching to a free model can resolve this refusal. */
+export function isFreeOfferEligible(env: ParsedEnvelope): boolean {
+  return !ACCOUNT_OR_GLOBAL_BLOCK_CODES.has(env.code) && (FREE_OFFER_CODES.has(env.code) || isPaidModelRefusal(env));
+}
+
+/** True when the daily free allowance itself is exhausted (only free_unlimited models can succeed). */
+export function isDailyExhaustionRefusal(env: ParsedEnvelope): boolean {
+  return (
+    env.code === "daily_cap" ||
+    env.code === "rolling_cap" ||
+    env.code === "queue_wait" ||
+    env.code === "cap_hit" ||
+    (env.code === "insufficient_credits" &&
+      (env.remaining_credits_today === 0 || /free allowance/i.test(env.message)))
+  );
+}
+
+export interface SelectedFreeFallback {
+  target: FreeModelCandidate;
+  isUnlimited: boolean;
+}
+
+/** Picks the best available free fallback model from the catalog, avoiding the active model and unavailable entries. */
+export function selectFreeFallbackTarget(
+  env: ParsedEnvelope,
+  currentModel: { provider: string; id: string } | undefined,
+  modelRegistry: { find(provider: string, id: string): unknown } | undefined,
+  opts: Pick<CreateErrorNoticeOptions, "freeModels" | "allowanceFreeModels">,
+): SelectedFreeFallback | undefined {
+  if (isFusion(currentModel)) return undefined;
+  const isCurrent = (m: FreeModelCandidate) => m.provider === currentModel?.provider && m.id === currentModel?.id;
+  const pickFrom = (list: FreeModelCandidate[]) => {
+    if (list.length === 0 || list.some(isCurrent)) return undefined;
+    const available = list.filter((m) => !m.unavailable);
+    if (available.length === 0) return undefined;
+    if (!modelRegistry) return available[0];
+    return available.find((m) => Boolean(modelRegistry.find(m.provider, m.id))) ?? available[0];
+  };
+  const unlimited = opts.freeModels?.() ?? [];
+  const unlimitedTarget = pickFrom(unlimited);
+  if (unlimitedTarget) return { target: unlimitedTarget, isUnlimited: true };
+  if (isDailyExhaustionRefusal(env) || !isPaidModelRefusal(env) || env.remaining_credits_today === 0) return undefined;
+  const allowance = opts.allowanceFreeModels?.() ?? [];
+  const allowanceTarget = pickFrom(allowance);
+  if (allowanceTarget) return { target: allowanceTarget, isUnlimited: false };
+  return undefined;
+}
 
 const isFusion = (model: { provider: string; id: string } | undefined): boolean =>
   model?.provider === PROVIDER_NAME && (model.id === FUSION_ID || model.id === FUSION_PICKER_ID);
@@ -364,12 +469,17 @@ export function nonRetryableErrorText(msg: { errorMessage?: unknown }, friendly:
 }
 
 function isNonRetryableTerminalEnvelope(env: ParsedEnvelope): boolean {
-  return NON_RETRYABLE_LIMIT_CODES.has(env.code) || (env.status === 503 && NON_RETRYABLE_UNAVAILABLE_CODES.has(env.code));
+  return (
+    NON_RETRYABLE_LIMIT_CODES.has(env.code) ||
+    (env.status === 503 && NON_RETRYABLE_UNAVAILABLE_CODES.has(env.code)) ||
+    (env.status === 429 && isPaidModelRefusal(env))
+  );
 }
 
 function terminalErrorText(msg: { errorMessage?: unknown }, env: ParsedEnvelope, timeZone?: string): string | undefined {
   if (!isNonRetryableTerminalEnvelope(env)) return undefined;
-  return nonRetryableErrorText(msg, friendlyText(env, timeZone), env.code);
+  const fallbackCode = PAID_MODEL_REFUSAL_CODES.has(env.code) || isPaidModelRefusal(env) ? "model_requires_credits" : env.code;
+  return nonRetryableErrorText(msg, friendlyText(env, timeZone), fallbackCode);
 }
 
 /**
@@ -395,28 +505,54 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
   const now = opts.now ?? Date.now;
   const timeZone = opts.timeZone;
   const limitTracker = opts.limitTracker ?? createActiveLimitTracker();
+  const hasFreeFallback = Boolean(opts.freeModels || opts.allowanceFreeModels);
   // Offer state. `offered`: prompts already asked about (at most one offer per refused prompt, however often pi retries it).
   // `lastTurnEntryId`: the newest turn's assistant entry. `acceptedEntryId`: the refusal the user chose to resend.
   const offered = new Set<string>();
   let lastTurnEntryId: string | undefined;
   let acceptedEntryId: string | undefined;
 
-  /** Ask once; on yes switch to the free model. The prompt is then sent again by one continuation from agent_before_settle (or pi's retry for transient codes). pi's normal retries still apply to the resent request. */
+  const isInteractiveTerminal = (ctx?: Partial<ExtensionContext>): boolean =>
+    opts.terminal === true && ctx?.mode === "tui" && ctx?.hasUI === true;
+
+  const nonInteractiveHintFor = (env: ParsedEnvelope, ctx?: Partial<ExtensionContext>): string | undefined => {
+    if (!hasFreeFallback || isInteractiveTerminal(ctx) || !isFreeOfferEligible(env)) return undefined;
+    const t = now();
+    if (limitTracker.isAccountLimitActive(t) || limitTracker.isFreeModelLimitActive(t)) return undefined;
+    const picked = selectFreeFallbackTarget(env, ctx?.model, ctx?.modelRegistry, opts);
+    if (!picked) return undefined;
+    const targetLabel = picked.target.name ?? opts.modelDisplayName?.(picked.target);
+    return nonInteractiveFreeHint(picked.target.id, targetLabel);
+  };
+
+  /** Ask once with a one-keystroke prompt (or select fallback); on accept switch to the free model and replay the prompt via agent_before_settle. */
   async function offerFreeModel(pi: ExtensionAPI, env: ParsedEnvelope, entryId: string | undefined, ctx: ExtensionContext): Promise<void> {
-    if (!opts.freeModels || opts.terminal !== true || !FREE_OFFER_CODES.has(env.code) || ctx.mode !== "tui" || !ctx.hasUI || isFusion(ctx.model)) return;
+    if (!hasFreeFallback || !isInteractiveTerminal(ctx) || !isFreeOfferEligible(env)) return;
     const t = now();
     if (limitTracker.isAccountLimitActive(t) || limitTracker.isFreeModelLimitActive(t)) return;
-    const free = opts.freeModels();
-    const target = free[0];
-    if (!target || free.some((m) => m.provider === ctx.model?.provider && m.id === ctx.model?.id)) return;
+    const picked = selectFreeFallbackTarget(env, ctx.model, ctx.modelRegistry, opts);
+    if (!picked) return;
     const prompt = lastUserEntryId(ctx);
     if (offered.has(prompt)) return;
     offered.add(prompt);
-    const choice = await ctx.ui.select(FREE_OFFER_TITLE, [FREE_OFFER_ACCEPT, FREE_OFFER_DECLINE]).catch(() => undefined);
-    if (choice !== FREE_OFFER_ACCEPT) return;
-    const model = ctx.modelRegistry.find(target.provider, target.id);
+    const targetLabel = picked.target.name ?? opts.modelDisplayName?.(picked.target);
+    const ui = ctx.ui as { custom?: ExtensionContext["ui"]["custom"]; select?: ExtensionContext["ui"]["select"] };
+    let accepted = false;
+    if (typeof ui.custom === "function") {
+      const choice = await ui
+        .custom<FreeFallbackChoice | undefined>((tui, theme, _kb, done) =>
+          createFreeFallbackPromptComponent({ targetLabel, isUnlimited: picked.isUnlimited }, tui, theme, done),
+        )
+        .catch(() => undefined);
+      accepted = choice === "accept";
+    } else if (typeof ui.select === "function") {
+      const choice = await ui.select(FREE_OFFER_TITLE, [FREE_OFFER_ACCEPT, FREE_OFFER_DECLINE]).catch(() => undefined);
+      accepted = choice === FREE_OFFER_ACCEPT;
+    }
+    if (!accepted) return;
+    const model = ctx.modelRegistry.find(picked.target.provider, picked.target.id);
     if (!model || !(await pi.setModel(model))) return;
-    ctx.ui.notify(FREE_OFFER_SWITCHED, "info");
+    ctx.ui.notify(targetLabel ? freeOfferSwitched(targetLabel) : FREE_OFFER_SWITCHED, "info");
     acceptedEntryId = entryId;
   }
 
@@ -447,7 +583,7 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
     factory(pi: ExtensionAPI) {
       // pi prints `Error: ${errorMessage}` inline; swap the raw JSON for the friendly text. The original rides on the
       // replacement message as RAW_ERROR_FIELD for turn_end readers (rawErrorMessage).
-      pi.on("message_end", (event) => {
+      pi.on("message_end", (event, ctx) => {
         const msg = event.message as { role?: string; provider?: unknown; stopReason?: string; errorMessage?: unknown };
         if (msg.role !== "assistant" || msg.stopReason !== "error" || typeof msg.errorMessage !== "string") return;
         if (isByoProvider(msg.provider as string)) {
@@ -464,9 +600,19 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
           return { message: { ...msg, errorMessage: text, [RAW_ERROR_FIELD]: msg.errorMessage } as unknown as typeof event.message };
         }
         if (!isFreePiProvider(msg.provider)) return;
-        const nonRetryable = rewriteNonRetryableLimitMessage(msg, timeZone);
-        if (nonRetryable) return { message: nonRetryable as unknown as typeof event.message };
         const env = envelopeOf(msg.errorMessage);
+        const nonRetryable = rewriteNonRetryableLimitMessage(msg, timeZone);
+        if (nonRetryable) {
+          const hint = env ? nonInteractiveHintFor(env, ctx) : undefined;
+          if (hint) {
+            const withHint = `${nonRetryable.errorMessage}\n${hint}`;
+            const next = { ...nonRetryable, errorMessage: withHint } as never;
+            if (!isRetryableAssistantError(next) && isContextOverflow(next, 0) === isContextOverflow(msg as never, 0)) {
+              return { message: { ...nonRetryable, errorMessage: withHint } as unknown as typeof event.message };
+            }
+          }
+          return { message: nonRetryable as unknown as typeof event.message };
+        }
         if (env !== undefined && isNonRetryableTerminalEnvelope(env)) return;
         const friendly = env ? friendlyText(env, timeZone) : friendlyRawText(msg.errorMessage);
         if (friendly === undefined) return;
@@ -476,6 +622,14 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
         const overflow = isContextOverflow(msg as never, 0);
         let text = friendly;
         if (env && retryable && !isRetryableAssistantError({ ...msg, errorMessage: text } as never)) text += ` (HTTP ${env.status})`;
+        const hint = env ? nonInteractiveHintFor(env, ctx) : undefined;
+        if (hint) {
+          const withHint = `${text}\n${hint}`;
+          const nextWithHint = { ...msg, errorMessage: withHint } as never;
+          if (isRetryableAssistantError(nextWithHint) === retryable && isContextOverflow(nextWithHint, 0) === overflow) {
+            text = withHint;
+          }
+        }
         const next = { ...msg, errorMessage: text } as never;
         if (isRetryableAssistantError(next) !== retryable || isContextOverflow(next, 0) !== overflow) return;
         return { message: { ...msg, errorMessage: text, [RAW_ERROR_FIELD]: msg.errorMessage } as unknown as typeof event.message };
@@ -506,15 +660,19 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
           lastAt.set(env.code, t);
           // pi's info status replaces the previous info line, so the refill card rides in the same notify.
           const extra = opts.extraNotice?.(env);
-          // A rewritten message already shows the friendly text inline: notify only the extra card then.
+          const hint = nonInteractiveHintFor(env, ctx);
+          // A rewritten message already shows the friendly text inline: notify only the extra card / unshown hint then.
           const shown = (msg as { [RAW_ERROR_FIELD]?: unknown })[RAW_ERROR_FIELD] !== undefined;
-          const text = shown ? extra : friendlyText(env, timeZone) + (extra ? `\n${extra}` : "");
+          const hintInline = typeof msg.errorMessage === "string" && Boolean(hint && msg.errorMessage.includes(hint));
+          const text = (shown ? [extra, hintInline ? undefined : hint] : [friendlyText(env, timeZone), extra, hint])
+            .filter(Boolean)
+            .join("\n");
           if (text) ctx.ui.notify(text, LIMIT_CODES.has(env.code) ? "info" : env.status >= 500 ? "error" : "warning");
         }
         await offerFreeModel(pi, env, event.messageEntryId, ctx);
         await offerPaidModel(pi, env, event.messageEntryId, ctx);
       });
-      if (!opts.freeModels) return;
+      if (!hasFreeFallback) return;
       // pi does not retry a 409/403 refusal (and stops retrying a 429 after three tries), so the run ends on the error.
       // Drop that failed reply from the context (what pi's own retry does) and continue: the same user message goes to the
       // model chosen above. Only when no newer turn ran since the offer, so a pi retry or a failed resend is never resent again.

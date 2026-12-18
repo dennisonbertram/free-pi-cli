@@ -45,6 +45,7 @@ import { DOCS_TOOL_NAME } from "../src/docs-tool";
 import { TODO_TOOL_NAME } from "../src/todo-tool";
 import { FUSION_PLAN_TOOL } from "../src/fusion";
 import { SEND_MESSAGE_TOOL, SUBAGENT_TOOL } from "../src/subagents";
+import { DELEGATE_EXTERNAL_AGENT_TOOL, EXTERNAL_AGENTS_EXTENSION_NAME } from "../src/external-agents";
 import { STACK_TOOL_NAME } from "../src/stack-tool";
 import { AGENT_DRIVE_TOOL_NAMES } from "../src/agent-drive-tool";
 import { resetAllowanceCache } from "../src/allowance-counter";
@@ -101,6 +102,7 @@ describe("closed extension list", () => {
         "free-pi-loop-guard",
         "free-pi-remote",
         "free-pi-screenshot-tool",
+        "free-pi-secret-shield",
         "free-pi-preview-3d",
         "free-pi-image-tool",
         "free-pi-artifact-tool",
@@ -108,6 +110,7 @@ describe("closed extension list", () => {
         "free-pi-agent-drive-tool",
         "free-pi-stack-tool",
         "free-pi-subagents",
+        EXTERNAL_AGENTS_EXTENSION_NAME,
         "free-pi-svg-tool",
         "free-pi-tweet-tool",
         "free-pi-output-limit",
@@ -166,6 +169,7 @@ describe("closed extension list", () => {
         FUSION_PLAN_TOOL,
         SUBAGENT_TOOL,
         SEND_MESSAGE_TOOL,
+        DELEGATE_EXTERNAL_AGENT_TOOL,
         "codemode",
         "tool_search",
         // MCP patterns, so direct-exposure user servers are declared (2026-10-14).
@@ -216,7 +220,7 @@ describe("closed extension list", () => {
   });
 
   test("codemode and tool_search are the only new non-MCP names beyond the 2026-10-13 todo tool", () => {
-    const known = [...SAFE_TOOLS, ...BG_TOOL_NAMES, USAGE_TOOL_NAME, BUY_TOOL_NAME, DOCS_TOOL_NAME, STACK_TOOL_NAME, WEB_SEARCH_TOOL_NAME, DOCS_LOOKUP_TOOL_NAME, IMAGE_TOOL_NAME, VISION_TOOL_NAME, SCREENSHOT_TOOL_NAME, PREVIEW_3D_TOOL_NAME, SVG_TOOL_NAME, TWEET_TOOL_NAME, ARTIFACT_TOOL_NAME, CREATE_WEBSITE_TOOL_NAME, MANAGE_WEBSITES_TOOL_NAME, ...AGENT_DRIVE_TOOL_NAMES, TODO_TOOL_NAME, FUSION_PLAN_TOOL, SUBAGENT_TOOL, SEND_MESSAGE_TOOL];
+    const known = [...SAFE_TOOLS, ...BG_TOOL_NAMES, USAGE_TOOL_NAME, BUY_TOOL_NAME, DOCS_TOOL_NAME, STACK_TOOL_NAME, WEB_SEARCH_TOOL_NAME, DOCS_LOOKUP_TOOL_NAME, IMAGE_TOOL_NAME, VISION_TOOL_NAME, SCREENSHOT_TOOL_NAME, PREVIEW_3D_TOOL_NAME, SVG_TOOL_NAME, TWEET_TOOL_NAME, ARTIFACT_TOOL_NAME, CREATE_WEBSITE_TOOL_NAME, MANAGE_WEBSITES_TOOL_NAME, ...AGENT_DRIVE_TOOL_NAMES, TODO_TOOL_NAME, FUSION_PLAN_TOOL, SUBAGENT_TOOL, SEND_MESSAGE_TOOL, DELEGATE_EXTERNAL_AGENT_TOOL];
     expect(ALLOWED_TOOL_NAMES.filter((n) => !known.includes(n)).sort()).toEqual(["codemode", "tool_search"]);
     expect(ALLOWED_TOOL_NAMES.some((n) => n.startsWith("mcp__"))).toBe(false);
   });

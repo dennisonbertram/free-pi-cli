@@ -5,6 +5,22 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.39] - 2026-12-18
+
+### Added
+- Client-side reversible Secret Shield (`/secret-shield [on|off|status|clear]`): strips API keys, PEM private keys, and crypto keys/seed phrases into local placeholders before leaving your machine and transparently restores them in replies and tool calls, with a first-launch opt-in prompt and subtle `● shield` footer badge.
+- Bounded Goal Mode (`/goal`) for autonomous multi-step runs with clean progress tracking.
+- Rounded dark audio capsule with mint playhead and graceful fallback, plus column-aligned `/model` picker layout with a labeled `Premium models` divider.
+- Active shell awareness, non-English language preservation, and destructive OS command guardrails.
+
+### Changed
+- Natively multimodal models now receive images directly from `capture_screenshot` and short-circuit `look_at_image` locally without an extra `/tools/vision` round-trip.
+- Clearer credits footer (`4,000 free credits, 49,685 Premium credits · Free credits reset at 7:00 PM`) and deduplicated `/model` & startup credit notices.
+- Updated top ad banner label to `Ads keep Freepi Free` and strengthened in-terminal 3D `preview_3d_model` guidance.
+
+### Fixed
+- Compaction overflow recovery, DSML markup stripping, reasoning-only stall retries, and quoted `desktop-and-live-browser/SKILL.md` frontmatter.
+
 ## [0.6.38] - 2026-12-17
 
 ### Added

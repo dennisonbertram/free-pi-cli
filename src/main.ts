@@ -20,6 +20,7 @@ import { startGravityPixel } from "./gravity-pixel";
 import { launchPi } from "./pi-launch";
 import { fetchVideoCatalog } from "./video-tool";
 import { promptConsentInteractive } from "./prompt";
+import { promptSecretShieldInteractive } from "./secret-shield-prompt";
 import { createRealSpawn } from "./real-spawn";
 import { applyRelaunchCwd, relaunchViaNpx } from "./relaunch";
 import { run } from "./run";
@@ -123,6 +124,10 @@ async function main(): Promise<void> {
     agentDir,
     credentialsPath: getCredentialsPath(agentDir),
     promptConsent: promptConsentInteractive,
+    promptSecretShield:
+      process.stdin.isTTY && process.stdout.isTTY && !process.env.CI
+        ? promptSecretShieldInteractive
+        : undefined,
     openBrowser,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     launchPi,

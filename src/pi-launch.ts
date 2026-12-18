@@ -61,7 +61,7 @@ import { createCompactFallbackExtension } from "./compact-fallback";
 import { createReasoningStallExtension } from "./reasoning-stall";
 import { agentRulesFor } from "./agent-rules";
 import { compactionSettingsFor, createCostExperimentExtension, type CostArm } from "./cost-experiment";
-import { detectShell, shellPromptLine, type ShellKind } from "./windows-shell";
+import { activeShellPromptLine, detectActiveShell, detectShell, shellPromptLine, type ActiveShell, type ShellKind } from "./windows-shell";
 import { installPastePolish } from "./paste-polish";
 import { stackSkillPaths } from "./stack-skills";
 import { createToolGuardExtension } from "./tool-guard";
@@ -104,8 +104,11 @@ import { installTuiPerfGuards } from "./tui-perf";
 import { chatCacheKey, sameKey } from "./chat-cache";
 import { decideProjectTrustInteractive, projectTrustForCwd } from "./project-trust";
 import { formatLowAllowanceCard, suppressCardOnAllowanceMismatch, reportRefillCardShown, type RefillCardSession } from "./refill-card";
-import { getAllowanceCache, installModelAllowanceHandler, onAllowanceChange, updateAllowanceCache } from "./allowance-counter";
+import { getAllowanceCache, installModelAllowanceHandler, onAllowanceChange, updateAllowanceCache, allowanceLine } from "./allowance-counter";
+import { createSecretShieldExtension } from "./secret-shield-ext";
+import type { SecretShield } from "./secret-shield";
 import { createSubagentsExtension, SEND_MESSAGE_TOOL, SUBAGENT_TOOL, SUBMIT_PLAN_TOOL } from "./subagents";
+import { createExternalAgentsExtension, DELEGATE_EXTERNAL_AGENT_TOOL } from "./external-agents";
 import { normalizeOrigin } from "./credentials";
 import { createSessionAuth, type SessionAuth } from "./session-auth";
 import { installSessionResilience } from "./session-resilience";
@@ -169,6 +172,8 @@ export interface LaunchOptions {
   shellSandbox?: ShellSandbox;
   /** Test seam: which shell the bash tool runs. Default: detected from this machine. */
   shell?: ShellKind;
+  /** Test seam: detailed active shell variant (e.g. powershell-5.1 vs pwsh-7 vs wsl/zsh/bash). */
+  activeShell?: ActiveShell;
   /** First-session refill/return-bonus card. Absent = no card (guests, day 2+). */
   refillCard?: RefillCardSession;
   /** Treatment: remaining-credits line for the startup header. */
@@ -217,6 +222,8 @@ export interface LaunchOptions {
   updateResume?: UpdateResumeState;
   /** Local loopback TIMP-E2EE-v1 blind-proxy handle when private TEE models are enabled. */
   timpProxy?: TimpE2eeProxyHandle;
+  /** Client-side reversible Secret Shield instance (created by run.ts). */
+  secretShield?: SecretShield;
 }
 
 /** The models to register + scope the picker to: the server catalog when it
@@ -286,20 +293,31 @@ export function privateModelsFor(opts: LaunchOptions, env: Record<string, string
   ];
 }
 
-/** The completely free models the server is serving right now (it labels them FREE_LABEL), in the server's order: the limit-pause offer switches to the first. */
-export function freeCatalogModels(opts: LaunchOptions): Array<{ provider: string; id: string }> {
+/** The completely free models the server is serving (it labels them FREE_LABEL), main section first in the server's order. */
+export function freeCatalogModels(opts: LaunchOptions): Array<{ provider: string; id: string; unavailable?: boolean }> {
+  const candidates = (opts.models ?? [])
+    .filter((m) => m.section !== "private" && (m.access === "free_unlimited" || m.name.includes(FREE_LABEL)));
+  const main = candidates.filter((m) => m.section !== "defense");
+  const defense = candidates.filter((m) => m.section === "defense");
+  return [...main, ...defense].map((m) => ({
+    provider: m.section === "defense" ? DEFENSE_PROVIDER_NAME : PROVIDER_NAME,
+    id: m.id,
+    ...(m.unavailable ? { unavailable: true } : {}),
+  }));
+}
+
+/** Main-section models usable under the free daily allowance (used for paid-model refusals when no free_unlimited model is listed). */
+export function allowanceCatalogModels(opts: LaunchOptions): Array<{ provider: string; id: string; unavailable?: boolean }> {
   return (opts.models ?? [])
-    .filter((m) => m.access === "free_unlimited" || m.name.includes(FREE_LABEL))
-    .map((m) => ({ provider: m.section === "defense" ? DEFENSE_PROVIDER_NAME : PROVIDER_NAME, id: m.id }));
+    .filter((m) => m.access === "free" && m.section !== "defense" && m.section !== "private")
+    .map((m) => ({ provider: PROVIDER_NAME, id: m.id, ...(m.unavailable ? { unavailable: true } : {}) }));
 }
 
 /** Models usable for compaction fallback: free_unlimited first, then any regular free-allowance main model when none is unlimited. */
 export function compactFreeModels(opts: LaunchOptions): Array<{ provider: string; id: string }> {
-  const unlimited = freeCatalogModels(opts);
+  const unlimited = freeCatalogModels(opts).filter((m) => !m.unavailable).map(({ provider, id }) => ({ provider, id }));
   if (unlimited.length > 0) return unlimited;
-  return (opts.models ?? [])
-    .filter((m) => m.access === "free" && m.section !== "defense" && m.section !== "private")
-    .map((m) => ({ provider: PROVIDER_NAME, id: m.id }));
+  return allowanceCatalogModels(opts).filter((m) => !m.unavailable).map(({ provider, id }) => ({ provider, id }));
 }
 
 // The exact, closed set of tool names the shipped distro ever
@@ -339,6 +357,7 @@ export const ALLOWED_TOOL_NAMES: readonly string[] = [
   FUSION_PLAN_TOOL,
   SUBAGENT_TOOL,
   SEND_MESSAGE_TOOL,
+  DELEGATE_EXTERNAL_AGENT_TOOL,
   "codemode",
   "tool_search",
 ];
@@ -733,6 +752,11 @@ export function buildRuntimeOptions(
   const errorNoticeExtension: InlineExtension = createErrorNoticeExtension({
     limitTracker,
     freeModels: () => freeCatalogModels(opts),
+    allowanceFreeModels: () => allowanceCatalogModels(opts),
+    modelDisplayName: (m) => {
+      const raw = pickerModelName(opts, m.id, m.provider);
+      return freeModelBase(raw) ?? opts.models?.find((row) => row.id === m.id)?.display_name ?? raw;
+    },
     terminal: tty.stdin && tty.stdout,
     paidModels: () =>
       (opts.models ?? [])
@@ -783,6 +807,11 @@ export function buildRuntimeOptions(
   let checkpointsController: CheckpointsController | undefined;
   const goalBridge = createGoalModeBridge();
 
+  const externalAgentsExtension = createExternalAgentsExtension({
+    agentDir: opts.agentDir,
+    getToken: () => auth.getJwt(),
+  });
+
   // 0.2.6: free-pi's slash commands — /close-other-session, /whats-new, /update.
   // A dedicated extension rather than folding into usage-tool (which stays
   // read-only).
@@ -799,7 +828,7 @@ export function buildRuntimeOptions(
     byo: opts.byo,
     byoCommands: opts.byoCommands,
     bigTurn: opts.bigTurn,
-    freeModels: () => freeCatalogModels(opts),
+    freeModels: () => freeCatalogModels(opts).filter((m) => !m.unavailable),
     savedCredits: opts.savedCredits,
     updateLatest: opts.updateLatest,
     serverWhatsNew: opts.serverWhatsNew,
@@ -810,6 +839,7 @@ export function buildRuntimeOptions(
         checkpointsController ? checkpointsController.captureNow(cwd, sid) : Promise.resolve({ ok: false, reason: "unavailable" }),
       getCheckpoints: () => checkpointsController?.list() ?? [],
     },
+    refreshExternalAgents: externalAgentsExtension.syncTools,
   });
   const guestLoginExtension: InlineExtension | undefined = opts.guest
     ? createGuestLoginExtension({
@@ -847,7 +877,9 @@ export function buildRuntimeOptions(
   // One sandbox object for both sides of the hive bash flow: hive.ts asks the host and
   // marks the choice, tool-aliases.ts (which owns the bash tool) consumes it.
   const shellSandbox = opts.shellSandbox ?? createShellSandbox();
-  const shell = opts.shell ?? detectShell();
+  const activeShell = opts.activeShell ?? (opts.shell ? undefined : detectActiveShell());
+  const shell = opts.shell ?? activeShell?.kind ?? detectShell();
+  const shellLine = activeShell ? activeShellPromptLine(activeShell) : shellPromptLine(shell);
   const toolAliasesExtension: InlineExtension = createToolAliasesExtension({ sandbox: shellSandbox, shell, background: true });
   const mcpExtension: InlineExtension = { name: "pi-mcp", factory: createMcpExtension() };
   const codemodeExtension: InlineExtension = { name: "pi-codemode", factory: createCodemodeExtension({ models: false }) };
@@ -905,7 +937,13 @@ export function buildRuntimeOptions(
     },
     subscribe: onAllowanceChange,
     // The same key store, origin guard and free-pi binding as the lead, never pi's default auth.json runtime.
-    createModelRuntime: () => createGuardedModelRuntime({ agentDir: opts.agentDir, backend: opts.keyBackend ?? noKeyBackend(), freePi: freePiEndpoint(opts) }),
+    createModelRuntime: () =>
+      createGuardedModelRuntime({
+        agentDir: opts.agentDir,
+        backend: opts.keyBackend ?? noKeyBackend(),
+        freePi: freePiEndpoint(opts),
+        secretShield: opts.secretShield,
+      }),
     extensionsFor: (subSessionId) => [
       { name: "free-pi-subagent-provider", factory: (pi: ExtensionAPI) => registerProviders(pi, subSessionId, { "x-freepi-subagent": "1" }) },
       // A subagent's requests belong to the parent's current user message: same x-turn-id.
@@ -997,6 +1035,7 @@ export function buildRuntimeOptions(
     codemodeExtension,
     toolSearchExtension,
     subagentsExtension,
+    externalAgentsExtension,
     hiveExtension, // always loaded: it restores saved taint and gates tools; only /hive itself needs FREEPI_HIVE=1
     createHerdrExtension(), // no-op outside a Herdr pane; FREEPI_HERDR=0 or {"herdr":false} turns it off
     remoteExtension,
@@ -1004,6 +1043,7 @@ export function buildRuntimeOptions(
     ...(opts.askSource ? [createSourceQuestionExtension({ agentDir: opts.agentDir, baseUrl: opts.baseUrl, getToken: () => auth.getJwt() }) as InlineExtension] : []),
     ...(guestLoginExtension ? [guestLoginExtension] : []),
     ...(opts.guest ? [createGuestNotesExtension({ isGuest: () => auth.isGuest() }) as InlineExtension] : []),
+    createSecretShieldExtension(opts.secretShield),
     // Last: its tool_call handler runs only for calls no guard above refused (a BYO run becomes an ad run there).
     adsExtension.toolGate,
   ];
@@ -1028,7 +1068,7 @@ export function buildRuntimeOptions(
       // The create-video skill reaches the system prompt only for accounts whose
       // startup probe enabled the tool — it is not offered to anyone else.
       additionalSkillPaths: [SKILLS_DIR, ...(videoToolExtension ? [join(SKILLS_GATED_DIR, "create-video")] : [])],
-      appendSystemPromptOverride: (base) => [...base, choiceOn ? `${agentRulesFor(opts.costArm)}\n${CHOICE_RULES}` : agentRulesFor(opts.costArm), ...(shellPromptLine(shell) ? [shellPromptLine(shell)!] : [])],
+      appendSystemPromptOverride: (base) => [...base, choiceOn ? `${agentRulesFor(opts.costArm)}\n${CHOICE_RULES}` : agentRulesFor(opts.costArm), ...(shellLine ? [shellLine] : [])],
     },
     extensionNames: extensionFactories.map((e) => (e as { name: string }).name),
     tools: [...SDK_TOOLS, ...(choiceOn ? [ASK_USER_TOOL_NAME] : []), ...(videoToolExtension ? [VIDEO_TOOL_NAME, RESUME_VIDEO_TOOL_NAME] : [])],
@@ -1343,7 +1383,12 @@ export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { mo
     isGuest: () => auth.isGuest(),
     getCredentials: () => ({ token: auth.getJwt(), issuer: p.getCredentialIssuer() }),
   });
-  const modelAllowanceInstalled = installModelAllowanceHandler(mode);
+  // Footer already displays daily credits & reset time; only show a /model status line
+  // for tiered-credit accounts that have premium credit info not shown in the footer.
+  const modelAllowanceInstalled = installModelAllowanceHandler(mode, () => {
+    const s = getAllowanceCache();
+    return s && !s.guest && typeof s.premium === "number" ? allowanceLine(s) : undefined;
+  });
   installSafeUrlOpen(mode, p.openUrl);
   installRetryFailedLine(mode);
   installFooterRightAlign(mode, () => {
@@ -1450,7 +1495,12 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
   }) => {
     // BYO keys live in the OS keychain (not auth.json) and are sent only to the provider's official origin; free-pi's JWT only to
     // free-pi's API base. See byo.ts guardModelRuntime.
-    const modelRuntime = await createGuardedModelRuntime({ agentDir: opts.agentDir, backend: keyBackend, freePi: freePiEndpoint(opts) });
+    const modelRuntime = await createGuardedModelRuntime({
+      agentDir: opts.agentDir,
+      backend: keyBackend,
+      freePi: freePiEndpoint(opts),
+      secretShield: opts.secretShield,
+    });
     const services = await createAgentSessionServices({
       cwd: rtCwd,
       agentDir: opts.agentDir,

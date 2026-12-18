@@ -201,9 +201,9 @@ describe("credit tiers footer", () => {
     return { statuses, widgets };
   }
 
-  test("flag off (no credit_tiers): the footer is unchanged", async () => {
+  test("flag off (no credit_tiers): the footer uses Free/Premium credits wording", async () => {
     const { statuses } = await run(me({ premium_credits: 8_000 }));
-    expect(statuses.at(-1)).toBe("12,400 + 8,000 credits");
+    expect(statuses.at(-1)).toBe("12,400 free credits, 8,000 Premium credits");
   });
   test("flag on: credits and premium credits", async () => {
     const { statuses } = await run(me({ credit_tiers: true, premium_credits: 8_000 }));

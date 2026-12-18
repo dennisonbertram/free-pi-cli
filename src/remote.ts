@@ -6,10 +6,11 @@ import { HIVE_MAX_ASSISTANT_CHARS, HIVE_MAX_PROMPT_CHARS, type HiveEntry } from 
 import { RemoteServerFrameSchema, type RemoteChoice, type RemoteServerFrame } from "@freepi/shared/remote";
 import { BUY_TOOL_NAME } from "./buy-tool";
 import { SEND_MESSAGE_TOOL, SUBAGENT_TOOL } from "./subagents";
+import { DELEGATE_EXTERNAL_AGENT_TOOL } from "./external-agents";
 
 const OPEN = 1;
 const MCP_RESOURCE_TOOLS = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
-const HARD_BLOCKED = new Set([SUBAGENT_TOOL, SEND_MESSAGE_TOOL, BUY_TOOL_NAME]);
+const HARD_BLOCKED = new Set([SUBAGENT_TOOL, SEND_MESSAGE_TOOL, DELEGATE_EXTERNAL_AGENT_TOOL, BUY_TOOL_NAME]);
 
 export interface CreateRemoteOptions {
   baseUrl: string;

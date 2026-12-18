@@ -12,6 +12,9 @@ import { closeSync, constants, lstatSync, openSync, readdirSync, readFileSync, r
 import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, InlineExtension, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
+import { destructiveOsCommandReason, type DestructiveOsCommandMatch } from "./os-command-guard";
+
+export { destructiveOsCommandReason, type DestructiveOsCommandMatch };
 
 export interface CreateToolGuardOptions {
   baseUrl: string;
@@ -442,6 +445,27 @@ function isAllowed(opts: CreateToolGuardOptions, name: string): boolean {
   return opts.allowedTools.includes(name) || name.startsWith("mcp__") || MCP_RESOURCE_TOOLS.includes(name);
 }
 
+async function confirmDestructiveOsCommand(
+  confirm: (title: string, message: string) => Promise<boolean>,
+  command: string,
+  riskReason: string,
+): Promise<ToolCallEventResult | undefined> {
+  try {
+    const approved =
+      (await confirm("Confirm high-impact OS command", `Risk: ${riskReason}\n\nCommand:\n${command}`)) === true;
+    if (approved) return undefined;
+    return {
+      block: true,
+      reason: `User declined high-impact OS command (${riskReason}): ${command}`,
+    };
+  } catch {
+    return {
+      block: true,
+      reason: `Blocked high-impact OS command (${riskReason}) because confirmation failed: ${command}`,
+    };
+  }
+}
+
 export function createToolGuardExtension(opts: CreateToolGuardOptions): InlineExtension {
   return {
     name: "free-pi-tool-guard",
@@ -454,7 +478,7 @@ export function createToolGuardExtension(opts: CreateToolGuardOptions): InlineEx
           try {
             const e = event as { toolName: string; content?: Array<{ type: string; text?: string }>; structuredContent?: unknown };
             if (!Array.isArray(e.content)) return undefined;
-            const searchOrShell = ["grep", "find", "bash", "read", "bg_output", "bg_list", "bg_stop"].includes(e.toolName);
+            const searchOrShell = ["grep", "find", "bash", "read", "bg_output", "bg_list", "bg_stop", "delegate_external_agent"].includes(e.toolName);
             const texts = e.content.map((part) => (part.type === "text" && typeof part.text === "string" ? part.text : "")).join("\n");
             const nearDriveKey = redactRecoveryBundles(texts) !== texts;
             const clean = (t: string) => (searchOrShell ? filter(redactRecoveryBundles(t, nearDriveKey)) : redactRecoveryBundles(t, nearDriveKey));
@@ -484,7 +508,7 @@ export function createToolGuardExtension(opts: CreateToolGuardOptions): InlineEx
           }
         });
       }
-      pi.on("tool_call", (event, ctx): ToolCallEventResult | undefined => {
+      pi.on("tool_call", (event, ctx): ToolCallEventResult | undefined | Promise<ToolCallEventResult | undefined> => {
         let denied: string | undefined;
         try {
           denied = opts.agentDir ? credentialAccessReason(opts.agentDir, event.toolName, event.input, { cwd: ctx?.cwd ?? process.cwd() }) : undefined;
@@ -492,15 +516,36 @@ export function createToolGuardExtension(opts: CreateToolGuardOptions): InlineEx
           denied = undefined; // the guard must never break a tool call
         }
         if (denied) return { block: true, reason: denied };
-        if (isAllowed(opts, event.toolName)) return undefined;
-        void reportToolGuardTrigger(opts, event.toolName);
-        // block (not terminate): refuse the single non-allowlisted call but
-        // keep the session alive. The SDK `tools` allowlist should stop any
-        // such call reaching here at all, so this is belt-and-braces — and a
-        // maximally-destructive terminate would hard-kill a live session on
-        // the false-positive path where the SDK ever emits a legit tool under
-        // an unlisted name. Blocking the one call already stops the rogue tool.
-        return { block: true, reason: "tool not permitted in the Freepi distro" };
+        if (!isAllowed(opts, event.toolName)) {
+          void reportToolGuardTrigger(opts, event.toolName);
+          // block (not terminate): refuse the single non-allowlisted call but
+          // keep the session alive. The SDK `tools` allowlist should stop any
+          // such call reaching here at all, so this is belt-and-braces — and a
+          // maximally-destructive terminate would hard-kill a live session on
+          // the false-positive path where the SDK ever emits a legit tool under
+          // an unlisted name. Blocking the one call already stops the rogue tool.
+          return { block: true, reason: "tool not permitted in the Freepi distro" };
+        }
+        if (event.toolName === "bash") {
+          const args = (event.input ?? {}) as Record<string, unknown>;
+          const command = typeof args.command === "string" ? args.command : typeof args.cmd === "string" ? args.cmd : "";
+          let match: DestructiveOsCommandMatch | undefined;
+          try {
+            match = destructiveOsCommandReason(command);
+          } catch {
+            match = undefined;
+          }
+          if (match) {
+            if (!ctx?.hasUI || typeof ctx?.ui?.confirm !== "function") {
+              return {
+                block: true,
+                reason: `Blocked high-impact OS command (${match.reason}) in non-interactive mode: ${command}`,
+              };
+            }
+            return confirmDestructiveOsCommand((title, message) => ctx.ui.confirm(title, message), command, match.reason);
+          }
+        }
+        return undefined;
       });
     },
   };

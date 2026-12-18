@@ -49,14 +49,18 @@ export function readSpendBonusCredits(configPath: string): boolean {
   }
 }
 
-/**
- * Sets spendBonusCredits and keeps every other key (notably autoUpdate and choicePrompts). Creates the folder when
- * missing, writes a per-process sibling temp file (so two CLIs cannot rename each other's) and renames it into place.
- * An existing file that cannot be read — a permission error, malformed JSON — is left alone: the user may have
- * hand-edited it, so nothing is written over it. Only a missing file starts a new object. Never throws; false on
- * failure.
- */
-export function writeSpendBonusCredits(configPath: string, value: boolean): boolean {
+/** Secret Shield preference: `true` = enabled, `false` = disabled, `undefined` = not yet asked. */
+export function readSecretShield(configPath: string): boolean | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(configPath, "utf8"));
+    const v = (parsed as { secretShield?: unknown } | null)?.secretShield;
+    return typeof v === "boolean" ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeConfigKey(configPath: string, key: string, value: boolean): boolean {
   const tmpPath = `${configPath}.${process.pid}.tmp`;
   try {
     let parsed: Record<string, unknown> = {};
@@ -67,7 +71,7 @@ export function writeSpendBonusCredits(configPath: string, value: boolean): bool
       // Only "does not exist" starts fresh. An unreadable or unparseable existing file writes nothing.
       if ((err as { code?: unknown })?.code !== "ENOENT") return false;
     }
-    parsed.spendBonusCredits = value;
+    parsed[key] = value;
     mkdirSync(dirname(configPath), { recursive: true });
     writeFileSync(tmpPath, `${JSON.stringify(parsed, null, 2)}\n`);
     atomicRenameSync(tmpPath, configPath);
@@ -80,4 +84,20 @@ export function writeSpendBonusCredits(configPath: string, value: boolean): bool
     }
     return false;
   }
+}
+
+/**
+ * Sets spendBonusCredits and keeps every other key (notably autoUpdate and choicePrompts). Creates the folder when
+ * missing, writes a per-process sibling temp file (so two CLIs cannot rename each other's) and renames it into place.
+ * An existing file that cannot be read — a permission error, malformed JSON — is left alone: the user may have
+ * hand-edited it, so nothing is written over it. Only a missing file starts a new object. Never throws; false on
+ * failure.
+ */
+export function writeSpendBonusCredits(configPath: string, value: boolean): boolean {
+  return writeConfigKey(configPath, "spendBonusCredits", value);
+}
+
+/** Persists `secretShield` in ~/.free-pi/config.json while preserving every other key. */
+export function writeSecretShield(configPath: string, value: boolean): boolean {
+  return writeConfigKey(configPath, "secretShield", value);
 }

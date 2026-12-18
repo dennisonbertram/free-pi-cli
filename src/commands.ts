@@ -60,6 +60,7 @@ import { withGlobalInstallLock } from "./self-update";
 import type { ExperimentVariant } from "@freepi/shared";
 import type { VerifiedEnclaveProof } from "./timp-e2ee";
 import { registerGoalMode, type GoalModeOptions } from "./goal-mode";
+import { discoverExternalAgents, formatAgentsList, type ExternalAgentDiscovery } from "./external-agents";
 
 export interface CreateCommandsOptions {
   baseUrl: string;
@@ -117,6 +118,8 @@ export interface CreateCommandsOptions {
   forceDevice?: boolean;
   /** Options for bounded Goal Mode (/goal). */
   goal?: GoalModeOptions;
+  /** Refresh and return detected local external coding agents for /agents. */
+  refreshExternalAgents?: () => ExternalAgentDiscovery;
 }
 
 /** Command context for /feedback: the notify surface plus the session id and model that go with the report. */
@@ -1081,6 +1084,13 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
       pi.registerCommand("rename", {
         description: "Name this session — the name shows in /resume and the launch resume offer.",
         handler: async (args, ctx) => renameSession(pi, args, ctx),
+      });
+      pi.registerCommand("agents", {
+        description: "List detected local external coding agents (dsh, opencode, claude, codex) and how to delegate.",
+        handler: async (_args, ctx) => {
+          const discovery = opts.refreshExternalAgents ? opts.refreshExternalAgents() : discoverExternalAgents({ home: opts.home });
+          ctx.ui.notify(formatAgentsList(discovery), discovery.configErrors.length > 0 ? "warning" : "info");
+        },
       });
       const agentDir = opts.agentDir;
       if (agentDir) {

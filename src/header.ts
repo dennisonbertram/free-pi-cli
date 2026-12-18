@@ -73,6 +73,8 @@ export function helpLines(registered: ReadonlyArray<{ name: string; description?
         { name: "!<command>", description: "run a shell command in this folder and share its output with the model" },
         { name: "!!<command>", description: "run a shell command without sending its output to the model" },
         { name: "/jobs", description: "list, inspect, or stop background shell jobs" },
+        { name: "/secret-shield", description: "toggle local secret redaction (on, off, status, clear)" },
+        { name: "/agents", description: "list local external coding agents (dsh, opencode, claude, codex)" },
         ...(process.env.FREEPI_HIVE === "1" ? [{ name: "/hive", description: "share this session with friends" }] : []),
         { name: "/update", description: "get the latest Freepi" },
         { name: "/tos", description: "terms of service" },

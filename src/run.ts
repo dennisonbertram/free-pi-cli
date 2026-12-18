@@ -79,6 +79,10 @@ import {
   type RefillCardSession,
 } from "./refill-card";
 import { allowanceLine, updateAllowanceCache } from "./allowance-counter";
+import { readSecretShield, writeSecretShield } from "./cli-config";
+import { getConfigPath, getSecretVaultPath } from "./paths";
+import { SecretShield } from "./secret-shield";
+import { SecretVault } from "./secret-vault";
 
 export interface RunDeps {
   baseUrl: string;
@@ -166,6 +170,10 @@ export interface RunDeps {
   hasImportableSession?: () => Promise<boolean>;
   /** Optional video catalog prefetch (started in parallel with resume/trust prompts to avoid a post-prompt RTT). */
   fetchVideoCatalog?: (baseUrl: string, jwt: string) => Promise<ToolVideoModel[]>;
+  /** First-launch interactive Secret Shield prompt. Injected by main.ts when stdin/stdout are TTY; absent in tests. */
+  promptSecretShield?: () => Promise<"enable" | "disable" | "aborted">;
+  /** Optional path override for ~/.free-pi/config.json (used in tests). */
+  configPath?: string;
   /**
    * Subscribe to SIGTERM/SIGHUP for the 426 handoff abort. Returns unsubscribe.
    * Default: process prependListener. Tests inject a bus — never emit SIGTERM on
@@ -999,8 +1007,27 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
     }
   }
 
+  // Client-side Secret Shield: ask once on first interactive launch if unconfigured, then
+  // load the local 0o600 vault so API keys, private keys & seed phrases stay off the wire.
+  const shieldConfigPath = deps.configPath ?? getConfigPath();
+  let shieldEnabled = readSecretShield(shieldConfigPath);
+  if (shieldEnabled === undefined && deps.promptSecretShield) {
+    const choice = await deps.promptSecretShield();
+    if (choice === "aborted") return 130;
+    shieldEnabled = choice === "enable";
+    writeSecretShield(shieldConfigPath, shieldEnabled);
+  }
+  const secretShield = new SecretShield({
+    vault: new SecretVault(getSecretVaultPath(deps.agentDir)),
+    enabled: shieldEnabled === true,
+    onPersistToggle: (enabled) => writeSecretShield(shieldConfigPath, enabled),
+  });
+
   // Same gate as the pixel: only after the current consent version was accepted, and not when the pixel is switched off.
-  const adContext = consentCurrent && process.env.FREEPI_NO_GRAVITY_PIXEL !== "1" ? { redact: redactSecrets } : undefined;
+  const adContext =
+    consentCurrent && process.env.FREEPI_NO_GRAVITY_PIXEL !== "1"
+      ? { redact: (text: string) => secretShield.scrubText(redactSecrets(text)) }
+      : undefined;
 
   if (me) updateAllowanceCache(me);
   guestHandoffVariant = me?.experiments?.guest_handoff ?? guestHandoffVariant;
@@ -1012,7 +1039,8 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   }
   const startRefill = refillStatsFromMe(me);
   const refillSession: RefillCardSession = sessionFromStats(startRefill);
-  const creditsBack = startRefill ? formatCreditsBackNudge(startRefill) : undefined;
+  // Skip the redundant "Your credits are back" startup note when the footer already shows credits.
+  const creditsBack = startRefill && !me?.visible_allowance ? formatCreditsBackNudge(startRefill) : undefined;
   if (creditsBack) {
     note(`\n${creditsBack}`);
     void reportRefillCardShown({ baseUrl: deps.baseUrl, jwt });
@@ -1319,6 +1347,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       initialMessage,
       startupNotes: startupNotes.splice(0),
       updateResume,
+      secretShield,
       ...(prefetchVideoModels ? { videoModelsPromise: prefetchVideoModels } : {}),
       ...(askSource ? { askSource } : {}),
     }).then(

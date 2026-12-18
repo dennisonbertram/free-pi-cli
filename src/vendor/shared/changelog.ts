@@ -11,6 +11,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.39",
+    highlights: [
+      "Client-side Secret Shield (/secret-shield): strips API keys, private keys, and crypto seed phrases locally before they leave your machine and restores them in replies and tool calls.",
+      "Native vision for multimodal models, rounded dark audio capsule with mint playhead, and a cleaner column-aligned /model picker.",
+      "Clearer Free vs. Premium credits footer, bounded Goal Mode (/goal), and active shell + destructive-command guardrails.",
+      "Compaction overflow recovery, DSML markup cleanup, and reasoning-only stall retries.",
+    ],
+  },
+  {
     version: "0.6.38",
     highlights: [
       "Background shell jobs: run dev servers and watchers without blocking the session, and manage them with /jobs.",

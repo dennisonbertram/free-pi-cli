@@ -693,7 +693,7 @@ describe("meter: server-supplied notice (#225)", () => {
       ),
       ctx,
     );
-    expect(statusCalls.at(-1)).toEqual({ key: METER_STATUS_KEY, text: "14,984 credits" });
+    expect(statusCalls.at(-1)).toEqual({ key: METER_STATUS_KEY, text: "14,984 free credits" });
     expect(widgetCalls).toEqual([{ id: METER_WIDGET_ID, content: undefined, options: undefined }]);
   });
 
@@ -707,9 +707,9 @@ describe("meter: server-supplied notice (#225)", () => {
       );
       return statusCalls.at(-1)!.text;
     };
-    expect(await run({ bonus_credits: 100_000 })).toBe("14,613 + 100,000 credits");
-    expect(await run({ bonus_credits: 0 })).toBe("14,613 credits");
-    expect(await run({})).toBe("14,613 credits");
+    expect(await run({ bonus_credits: 100_000 })).toBe("14,613 free credits, 100,000 Premium credits");
+    expect(await run({ bonus_credits: 0 })).toBe("14,613 free credits");
+    expect(await run({})).toBe("14,613 free credits");
   });
 
   test("Phase 0: fallback lane shows '0 credits · running on spare capacity' in the footer plus the spare-capacity notice", async () => {
@@ -760,7 +760,7 @@ describe("meter: low-credit and slow-lane nudges", () => {
     const { ctx, widgetCalls, statusCalls } = colorCtx();
     await renderMeter(deps(me(LOW_CREDIT_FRACTION * 15_000)), ctx);
     expect(widgetCalls.at(-1)!.content).toEqual([`<warning>Low on credits: 1,500 left today · Buy more: ${link("freepi.ai/buy")}</warning>`]);
-    expect(statusCalls.at(-1)!.text).toBe("<muted>1,500 credits</muted>");
+    expect(statusCalls.at(-1)!.text).toBe("<muted>1,500 free credits</muted>");
   });
 
   test("just above 10% and zero-remaining standard have no warning", async () => {
@@ -795,7 +795,7 @@ describe("meter: low-credit and slow-lane nudges", () => {
   test("treatment: footer uses the visible allowance status and warning includes local reset", async () => {
     const { ctx, widgetCalls, statusCalls } = colorCtx();
     await renderMeter(deps(me(1_500, { visible_allowance: true })), ctx);
-    expect(statusCalls.at(-1)!.text).toMatch(/1,500 credits left today · resets /);
+    expect(statusCalls.at(-1)!.text).toMatch(/1,500 free credits · Free credits reset at /);
     expect(String(widgetCalls.at(-1)!.content)).toMatch(
       /Low on credits: 1,500 left today · resets .+ · Buy more:/,
     );
@@ -807,7 +807,7 @@ describe("meter: low-credit and slow-lane nudges", () => {
   test("treatment guest warning omits today and reset", async () => {
     const { ctx, widgetCalls, statusCalls } = colorCtx();
     await renderMeter(deps(me(40, { visible_allowance: true, guest: true, allowance_credits: 400 })), ctx);
-    expect(statusCalls.at(-1)!.text).toContain("40 credits left");
+    expect(statusCalls.at(-1)!.text).toContain("40 free credits");
     expect(statusCalls.at(-1)!.text).not.toMatch(/today|resets/i);
     expect(widgetCalls.at(-1)!.content).toEqual([
       `<warning>Low on credits: 40 left · Buy more: ${link("freepi.ai/buy")}</warning>`,

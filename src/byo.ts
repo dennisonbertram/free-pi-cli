@@ -22,6 +22,7 @@ import { Container, Input, Text } from "@earendil-works/pi-tui";
 import { PROVIDER_NAME } from "./provider";
 import { AD_CONTEXT_HEADER, AD_CONTEXT_OPT_OUT } from "@freepi/shared";
 import { BYO_PROVIDER_IDS, freePiRequestScope, isByoModel, isByoProvider, privateMessageIndexes } from "@freepi/pi-ads";
+import { guardSecretShieldRuntime, type SecretShield } from "./secret-shield";
 
 
 /**
@@ -590,7 +591,12 @@ export function guardModelRuntime(
 }
 
 /** pi's ModelRuntime with the BYO key store (never auth.json) and guardModelRuntime applied. Used by the lead and every subagent. */
-export async function createGuardedModelRuntime(o: { agentDir: string; backend: KeyBackend; freePi: { providers: readonly string[]; baseUrl: string } }): Promise<ModelRuntime> {
+export async function createGuardedModelRuntime(o: {
+  agentDir: string;
+  backend: KeyBackend;
+  freePi: { providers: readonly string[]; baseUrl: string };
+  secretShield?: SecretShield;
+}): Promise<ModelRuntime> {
   // pi does not export its auth.json store; a runtime built without `credentials` creates exactly that store, so take it from one.
   const piRuntime = await ModelRuntime.create({ authPath: join(o.agentDir, "auth.json"), modelsPath: null, refreshOnCreate: false });
   const piStore = (piRuntime as unknown as { credentials?: { store?: PiCredentialStore } }).credentials?.store;
@@ -598,6 +604,9 @@ export async function createGuardedModelRuntime(o: { agentDir: string; backend: 
   const store = createByoCredentialStore(o.backend, piStore);
   const runtime = await ModelRuntime.create({ credentials: store as never, modelsPath: join(o.agentDir, "models.json") });
   guardModelRuntime(runtime as never, store, o.freePi);
+  if (o.secretShield) {
+    guardSecretShieldRuntime(runtime as never, o.secretShield, o.freePi.providers);
+  }
   return runtime;
 }
 

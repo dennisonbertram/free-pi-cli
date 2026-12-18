@@ -23,7 +23,7 @@ const SCREENSHOTS_REL_DIR = ".freepi/screenshots";
 
 export const SCREENSHOT_GUIDELINES = [
   "Use capture_screenshot to take a local screenshot of a running localhost dev server (mode: 'url'), desktop window/screen (mode: 'screen'), or to display an existing project image (mode: 'file').",
-  "Whenever knowing what is in the screenshot helps answer or verify the user's task, call look_at_image on the returned path directly without asking permission. Never narrate that you cannot see images or offer to run look_at_image — either inspect it yourself or skip inspection when the user only asked to save/show the file.",
+  "If your model natively supports image input, capture_screenshot attaches the image directly for you to inspect — do not call look_at_image. On a text-only model, call look_at_image on the returned path directly without asking permission whenever knowing what is in the screenshot helps answer or verify the user's task. Never narrate that you cannot see images.",
 ];
 
 export type ViewportPreset = "desktop" | "mobile";
@@ -154,14 +154,33 @@ export function createScreenshotToolExtension(opts: CreateScreenshotToolOptions 
           const cwd = resolve(opts.cwd ?? (ctx as { cwd?: string } | undefined)?.cwd ?? process.cwd());
           const platform = opts.platform ?? process.platform;
           const env = opts.env ?? process.env;
+          const modelInput = (ctx as { model?: { input?: readonly string[] } } | undefined)?.model?.input;
+          const nativeVision = Array.isArray(modelInput) && modelInput.includes("image");
+          const doneWithImage = (
+            text: string,
+            details: { ok: true; path: string },
+            check: { data: Buffer; mime: string },
+          ) =>
+            nativeVision
+              ? {
+                  content: [
+                    { type: "text" as const, text },
+                    { type: "image" as const, data: check.data.toString("base64"), mimeType: check.mime },
+                  ],
+                  details,
+                }
+              : done(text, details);
 
           if (params.mode === "file") {
             if (!params.path) return fail("mode 'file' requires a path inside the project.");
             const check = validateLocalImage(cwd, params.path);
             if (!check.ok) return fail(`Could not load image at ${params.path} (${check.reason}).`);
-            return done(
-              `Displayed project image ${params.path} (${check.mime}, ${check.data.length} bytes). Use look_at_image on this path if you need to inspect its contents.`,
+            return doneWithImage(
+              nativeVision
+                ? `Displayed project image ${params.path} (${check.mime}, ${check.data.length} bytes) and attached it directly for native vision.`
+                : `Displayed project image ${params.path} (${check.mime}, ${check.data.length} bytes). Use look_at_image on this path if you need to inspect its contents.`,
               { ok: true, path: params.path },
+              check,
             );
           }
 
@@ -196,9 +215,12 @@ export function createScreenshotToolExtension(opts: CreateScreenshotToolOptions 
               );
               const check = validateLocalImage(cwd, rel);
               if (!check.ok) return fail(`Headless browser did not produce a valid PNG (${check.reason}).`);
-              return done(
-                `Captured ${urlCheck.url} (${vp.w}x${vp.h}) to ${rel}. Use look_at_image on ${rel} if you need to inspect its contents.`,
+              return doneWithImage(
+                nativeVision
+                  ? `Captured ${urlCheck.url} (${vp.w}x${vp.h}) to ${rel} and attached it directly for native vision.`
+                  : `Captured ${urlCheck.url} (${vp.w}x${vp.h}) to ${rel}. Use look_at_image on ${rel} if you need to inspect its contents.`,
                 { ok: true, path: rel },
+                check,
               );
             } catch {
               return fail(`Failed to capture ${urlCheck.url}. Confirm the local server is running and reachable.`);
@@ -238,9 +260,12 @@ export function createScreenshotToolExtension(opts: CreateScreenshotToolOptions 
             }
             const check = validateLocalImage(cwd, rel);
             if (!check.ok) return fail(`Screen capture did not produce a valid PNG (${check.reason}).`);
-            return done(
-              `Captured screen to ${rel}. Use look_at_image on ${rel} if you need to inspect its contents.`,
+            return doneWithImage(
+              nativeVision
+                ? `Captured screen to ${rel} and attached it directly for native vision.`
+                : `Captured screen to ${rel}. Use look_at_image on ${rel} if you need to inspect its contents.`,
               { ok: true, path: rel },
+              check,
             );
           } catch {
             return fail("Screen capture failed (check OS screen-recording permissions or installed capture tool).");

@@ -147,8 +147,10 @@ export async function renderMeter(
     const refill = new Date(me.refill_at);
     if (!Number.isNaN(refill.getTime()) && me.lane !== "wait") {
       const left = me.remaining_credits_today;
-      // Purchased credits ride along in the footer; the low warning below stays on free credits.
-      const bought = typeof me.bonus_credits === "number" && me.bonus_credits > 0 ? ` + ${me.bonus_credits.toLocaleString("en-US")}` : "";
+      // Purchased credits ride along in the footer as Premium credits; the low warning below stays on free credits.
+      const bought = typeof me.bonus_credits === "number" && me.bonus_credits > 0
+        ? `, ${me.bonus_credits.toLocaleString("en-US")} Premium credits`
+        : "";
       const refill = new Date(me.refill_at);
       const treatment = me.visible_allowance === true;
       // Credit tiers (server flag; absent = unchanged): "N credits · resets T   M premium credits (K expire D)".
@@ -169,7 +171,7 @@ export async function renderMeter(
             refillAt: refill,
             guest: me.guest === true,
           })
-        : `${left.toLocaleString("en-US")}${bought} credits`;
+        : `${left.toLocaleString("en-US")} free credits${bought}`;
       ctx.ui.setStatus(METER_STATUS_KEY, reward ?? theme.fg("muted", status));
       const low = left > 0 && left <= me.allowance_credits * LOW_CREDIT_FRACTION;
       const warning = treatment

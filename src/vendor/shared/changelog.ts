@@ -13,10 +13,10 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
     version: "0.6.39",
     highlights: [
-      "Client-side Secret Shield (/secret-shield): strips API keys, private keys, and crypto seed phrases locally before they leave your machine and restores them in replies and tool calls.",
-      "Native vision for multimodal models, rounded dark audio capsule with mint playhead, and a cleaner column-aligned /model picker.",
-      "Clearer Free vs. Premium credits footer, bounded Goal Mode (/goal), and active shell + destructive-command guardrails.",
-      "Compaction overflow recovery, DSML markup cleanup, and reasoning-only stall retries.",
+      "One-keystroke free-model fallback with automatic prompt replay on paid-model refusals, plus Free Unlimited / Free Daily Allowance / Credit-only grouping in /model.",
+      "Bounded Goal Mode (/goal) for multi-step runs with checkpoints and summaries, plus external local coding agent delegation (/agents for dsh, OpenCode, Claude, Codex).",
+      "Client-side Secret Shield (/secret-shield), native multimodal vision, rounded dark audio capsule, and clearer Free vs. Premium credits footer.",
+      "Active shell awareness, non-English language preservation, destructive OS command guardrails, compaction overflow recovery, DSML cleanup, and reasoning-only stall retries.",
     ],
   },
   {

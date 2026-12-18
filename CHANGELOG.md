@@ -8,8 +8,10 @@ build); this file is the fuller human record.
 ## [0.6.39] - 2026-12-18
 
 ### Added
+- One-keystroke free-model fallback with automatic prompt replay on paid-model refusals (plus clear non-interactive hint), and three-tier `/model` grouping (**Free Unlimited**, **Free Daily Allowance**, **Credit-only**).
+- External local coding agent delegation (`/agents`, `delegate_external_agent`) for locally installed `dsh`, `opencode`, `claude`, and `codex` with strict argv-only execution, env secret stripping, output redaction, and timeouts.
 - Client-side reversible Secret Shield (`/secret-shield [on|off|status|clear]`): strips API keys, PEM private keys, and crypto keys/seed phrases into local placeholders before leaving your machine and transparently restores them in replies and tool calls, with a first-launch opt-in prompt and subtle `● shield` footer badge.
-- Bounded Goal Mode (`/goal`) for autonomous multi-step runs with clean progress tracking.
+- Bounded Goal Mode (`/goal`) for autonomous multi-step runs with step/time budgets, pre-goal `/undo` checkpoints, loop-guard integration, and structured summaries.
 - Rounded dark audio capsule with mint playhead and graceful fallback, plus column-aligned `/model` picker layout with a labeled `Premium models` divider.
 - Active shell awareness, non-English language preservation, and destructive OS command guardrails.
 

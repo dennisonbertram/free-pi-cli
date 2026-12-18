@@ -54,7 +54,7 @@ describe("generate_image", () => {
     const text = r.content[0]!.text;
     expect(text).toContain(abs);
     expect(text).toContain(`images/${f}`);
-    expect(text).toContain("cannot see");
+    expect(text).not.toContain("cannot see");
     expect(text).toContain(`${bytes.length} bytes`);
     expect(text).not.toContain(bytes.toString("base64"));
     expect(text).not.toContain("0.003");

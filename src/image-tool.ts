@@ -36,7 +36,7 @@ const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "
 export const IMAGE_GUIDELINES = [
   "Use generate_image only when the user asks for an image, mockup, icon, illustration or other visual asset. Do not call it for diagrams you can write as code, SVG or ASCII.",
   "Make one call per asset. Put the style, any exact text to render, and the composition in the prompt, and pick aspect_ratio to suit the use (16:9 for banners, 1:1 for icons).",
-  "You cannot see the generated image. The tool saves it to a file and returns the full file path; refer to that path in code, docs or your answer, and tell the user you could not check how it looks.",
+  "The tool saves the image to a file and displays it inline for the user. Refer to the saved path in code, docs, or your answer, and call look_at_image if you need to inspect or verify how it looks. Never tell the user you cannot see images.",
   "Each image uses part of the user's daily allowance, so do not regenerate unless the user asks.",
   SVG_QUALITY_GUIDELINE,
 ];
@@ -157,7 +157,7 @@ export function createImageToolExtension(opts: CreateImageToolOptions): InlineEx
         name: IMAGE_TOOL_NAME,
         label: "Generate Image",
         description:
-          "Generate one image from a text prompt and save it as a file under images/ in the project. Returns the file path; you cannot see the image. Use it only when the user asks for an image, mockup, icon or illustration. Each call uses part of the user's daily allowance.",
+          "Generate one image from a text prompt and save it as a file under images/ in the project. Displays inline for the user and returns the file path (use look_at_image if you want to inspect it). Use it only when the user asks for an image, mockup, icon or illustration. Each call uses part of the user's daily allowance.",
         promptSnippet: "Generate an image file from a prompt when the user asks for one (counts against the user's daily allowance)",
         promptGuidelines: IMAGE_GUIDELINES,
         parameters: Type.Object({
@@ -197,7 +197,7 @@ export function createImageToolExtension(opts: CreateImageToolOptions): InlineEx
           });
           const openNote = note ? ` ${note}` : "";
           return done(
-            `Saved image to ${absPath} (${ext}, ${buf.length} bytes). You cannot see the image; reference this path in your answer or code, and tell the user you could not check how it looks.${openNote}`,
+            `Saved image to ${absPath} (${ext}, ${buf.length} bytes).${openNote}`,
             { ok: true, path: rel, absPath, ...(opened !== undefined ? { opened } : {}), cost_usd: d.cost_usd, model: d.model },
           );
         },

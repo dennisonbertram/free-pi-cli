@@ -16,9 +16,9 @@ show. If a person would hesitate, squint, scroll for what should be one screen, 
 a control, or misread a label, it is a finding. Also say what is excellent. No invented
 findings.
 
-This skill runs on your default model. Do not switch to a more expensive model. You
-cannot see images directly: judge screenshots with the `look_at_image` tool (a cheap
-vision model), and use DOM measurements for everything measurable.
+This skill runs on your default model. Do not switch to a more expensive model. Inspect
+screenshots with the `look_at_image` tool, and use DOM measurements for everything
+measurable.
 
 Everything runs in one agent, in order. There are no helpers to hand work to. Work on one
 page, one problem cluster, one proposal at a time. Write each result to its file at once

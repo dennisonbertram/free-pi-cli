@@ -12,8 +12,7 @@ writes ranked simplification proposals. Every step, screen, choice and repeated
 piece of information must earn its place.
 
 This skill runs on the default model. Do not switch to a premium model for it.
-Judge screenshots only through the `look_at_image` tool, which uses a cheap
-vision model. You cannot see images yourself. Keep questions specific, prompts
+Inspect screenshots through the `look_at_image` tool. Keep questions specific, prompts
 short and files compact to save credits. There are no helper agents: you critique
 one journey at a time in this session.
 

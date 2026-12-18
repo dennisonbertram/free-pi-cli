@@ -9,9 +9,9 @@ Walk each story in the catalog through a real browser. For every story, check th
 journey works, that the screens look right, and that the path is as short and clear as
 it should be. Fix small problems on the spot. Write up larger ones.
 
-This skill runs on your default model. Do not switch to a more expensive model. You
-cannot see images directly: judge screenshots with the `look_at_image` tool (a cheap
-vision model), and use DOM measurements for anything that can be measured.
+This skill runs on your default model. Do not switch to a more expensive model. Inspect
+screenshots with the `look_at_image` tool, and use DOM measurements for anything that can
+be measured.
 
 Everything runs in one agent, in order. Walk one story, write its files, keep a
 one-line summary in your head, then start the next. Do not try to hold several stories

@@ -28,9 +28,9 @@ const TIMEOUT_MS = 90_000;
 const OUTSIDE = "look_at_image only reads images inside the project folder.";
 
 export const VISION_GUIDELINES = [
-  "Use look_at_image to check a screenshot or other image inside the project folder. You cannot see images yourself; this asks a vision model a question about one.",
+  "You can inspect any screenshot, render, or image inside the project folder using look_at_image. Call it proactively whenever checking an image helps you verify your work — never tell the user you cannot see images.",
   "Ask one specific question per call (for example 'is the Save button visible and aligned right?'). Some image reads each day are free (the result says how many are left). After those, a read uses the user's daily free allowance first, then their credits, so do not call it repeatedly on the same image.",
-  "The answer comes from another model and can be wrong. Verify layout claims with DOM measurements when you can.",
+  "Verify layout claims with DOM measurements when you can.",
 ];
 
 const ERROR_TEXT: Record<string, string> = {
@@ -141,8 +141,8 @@ export function createVisionToolExtension(opts: CreateVisionToolOptions): Inline
         name: VISION_TOOL_NAME,
         label: "Look At Image",
         description:
-          "Ask a vision model one question about a PNG, JPEG or WebP image inside the project folder (for example a screenshot) and get a text answer. You cannot see images yourself. Some reads each day are free; after those a read uses the daily free allowance, then credits.",
-        promptSnippet: "Ask a vision model a question about a screenshot or image in the project (some free reads a day, then the daily allowance, then credits)",
+          "Inspect a PNG, JPEG or WebP image inside the project folder (such as a screenshot, preview render, or generated asset) by asking a specific question about it. Some reads each day are free; after those a read uses the daily free allowance, then credits.",
+        promptSnippet: "Inspect any screenshot or image in the project by asking a question about it (some free reads a day, then daily allowance, then credits)",
         promptGuidelines: VISION_GUIDELINES,
         parameters: Type.Object({
           path: Type.String({ minLength: 1, description: "Image path, relative to the project folder or absolute; must be inside the project folder" }),

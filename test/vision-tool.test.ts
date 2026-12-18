@@ -42,7 +42,8 @@ describe("look_at_image", () => {
     const { tools, tool } = setup(stub().f);
     expect(ALLOWED_TOOL_NAMES).toContain("look_at_image");
     expect(Object.keys(tools)).toEqual(["look_at_image"]);
-    expect(tool.promptGuidelines!.join(" ")).toContain("can be wrong");
+    expect(tool.promptGuidelines!.join(" ")).toContain("look_at_image");
+    expect(tool.promptGuidelines!.join(" ")).toContain("DOM measurements");
   });
 
   test("posts image, media type and question with bearer token; cost only in details", async () => {

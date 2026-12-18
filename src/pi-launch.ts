@@ -475,6 +475,8 @@ export function buildSettingsManager(
       // Fullscreen (alternate screen) so pi captures the mouse: a plain click on an ad's OSC 8 link
       // opens it. Copy-on-select stays at pi's default (on) so selecting text still copies it.
       tuiMode: "fullscreen",
+      // On exit, leave the terminal clean and print only the resume command instead of dumping the full transcript.
+      fullscreenExitOutput: "resume-hint",
       // pi 1.2.0 falls back to a "system" palette; keep 0.84's light/dark pick from the terminal background.
       theme: "light/dark",
       // Pi's own install ping to pi.dev/api/report-install (interactive-mode.js)

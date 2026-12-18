@@ -76,8 +76,8 @@ selector), or cap any command's output with `--max-output 8000`.
    are none. A request that got no answer at all (server down, blocked) has no status:
    find it with `network requests --filter <part of its URL>`; its line ends without a
    number.
-3. If the look matters, save a screenshot inside the project folder and ask
-   `look_at_image` one specific question about it. You cannot see images yourself.
+3. If the look matters, save a screenshot inside the project folder and inspect it with
+   `look_at_image` using one specific question.
 4. Report what you saw: the text, URL or error. A command that printed `Done` only shows
    the click happened, not that the app did the right thing.
 

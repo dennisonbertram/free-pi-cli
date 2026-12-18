@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { isSubscriptionPlanId, planById, planRank, SUBSCRIPTION_PLANS, subscriptionExpiringKind } from "./plans";
 
 describe("subscription plans", () => {
-  test("defines mini, pro, max with ascending rank and valid decimal strings", () => {
-    expect(SUBSCRIPTION_PLANS.map((p) => p.id)).toEqual(["mini", "pro", "max"]);
-    expect(planRank("mini")).toBeLessThan(planRank("pro"));
+  test("defines verified, pro, max with ascending rank and valid decimal strings (plus legacy mini)", () => {
+    expect(SUBSCRIPTION_PLANS.map((p) => p.id)).toEqual(["verified", "pro", "max"]);
+    expect(planRank("verified")).toBeLessThan(planRank("pro"));
     expect(planRank("pro")).toBeLessThan(planRank("max"));
     for (const p of SUBSCRIPTION_PLANS) {
       expect(isSubscriptionPlanId(p.id)).toBe(true);
@@ -12,6 +12,11 @@ describe("subscription plans", () => {
       expect(p.monthlyBilledUsd).toMatch(/^\d+\.\d{6}$/);
       expect(p.cap5hBilledUsd).toMatch(/^\d+\.\d{6}$/);
     }
+    expect(isSubscriptionPlanId("mini")).toBe(true);
+    expect(planById("mini")?.adFree).toBe(false);
+    expect(planById("verified")?.adFree).toBe(false);
+    expect(planById("pro")?.adFree).toBe(true);
+    expect(planById("max")?.adFree).toBe(true);
     expect(isSubscriptionPlanId("enterprise")).toBe(false);
     expect(planById("unknown")).toBeUndefined();
   });

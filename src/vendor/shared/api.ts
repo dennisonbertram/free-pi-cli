@@ -310,7 +310,7 @@ export const SlowTierSurfaceSchema = z.object({ until: z.string(), line: z.strin
 export type SlowTierSurface = z.infer<typeof SlowTierSurfaceSchema>;
 
 export const SubscriptionSurfaceSchema = z.object({
-  plan_id: z.enum(["mini", "pro", "max"]),
+  plan_id: z.enum(["verified", "mini", "pro", "max"]),
   plan_name: z.string(),
   source: z.enum(["stripe_sub", "prepaid_pass", "admin_comp"]),
   period_end: z.string(),

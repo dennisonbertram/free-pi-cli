@@ -1,7 +1,7 @@
-// Subscription plans (Mini $5 / Pro $20 / Max $50).
+// Subscription plans (Verified $1 / Pro $9 / Max $49; legacy 'mini' kept resolvable for compatibility).
 // Money is decimal strings (billed USD at 0312 markups, $1 = 10,000 credits) and integer cents; never floats.
 
-export type SubscriptionPlanId = "mini" | "pro" | "max";
+export type SubscriptionPlanId = "verified" | "mini" | "pro" | "max";
 
 export interface SubscriptionPlan {
   readonly id: SubscriptionPlanId;
@@ -9,7 +9,7 @@ export interface SubscriptionPlan {
   readonly rank: number;
   readonly priceCents: number;
   readonly priceUsd: string;
-  /** Whether this plan removes ads (Pro and Max only; Mini $5 still shows ads). */
+  /** Whether this plan removes ads (Pro and Max only; Verified $1 and legacy Mini $5 still show ads). */
   readonly adFree: boolean;
   /** Monthly billed-USD budget granted into expiring_credits at period start. */
   readonly monthlyBilledUsd: string;
@@ -17,7 +17,41 @@ export interface SubscriptionPlan {
   readonly cap5hBilledUsd: string;
 }
 
+/** Active plans offered on the Buy page: Verified ($1/mo), Pro ($9/mo), Max ($49/mo). */
 export const SUBSCRIPTION_PLANS: readonly SubscriptionPlan[] = [
+  {
+    id: "verified",
+    name: "Verified",
+    rank: 1,
+    priceCents: 100,
+    priceUsd: "1.00",
+    adFree: false,
+    monthlyBilledUsd: "0.750000",
+    cap5hBilledUsd: "0.250000",
+  },
+  {
+    id: "pro",
+    name: "Pro",
+    rank: 2,
+    priceCents: 900,
+    priceUsd: "9.00",
+    adFree: true,
+    monthlyBilledUsd: "9.000000",
+    cap5hBilledUsd: "1.500000",
+  },
+  {
+    id: "max",
+    name: "Max",
+    rank: 3,
+    priceCents: 4900,
+    priceUsd: "49.00",
+    adFree: true,
+    monthlyBilledUsd: "49.000000",
+    cap5hBilledUsd: "6.000000",
+  },
+] as const;
+
+const LEGACY_PLANS: readonly SubscriptionPlan[] = [
   {
     id: "mini",
     name: "Mini",
@@ -28,36 +62,18 @@ export const SUBSCRIPTION_PLANS: readonly SubscriptionPlan[] = [
     monthlyBilledUsd: "5.000000",
     cap5hBilledUsd: "0.600000",
   },
-  {
-    id: "pro",
-    name: "Pro",
-    rank: 2,
-    priceCents: 2000,
-    priceUsd: "20.00",
-    adFree: true,
-    monthlyBilledUsd: "20.000000",
-    cap5hBilledUsd: "2.500000",
-  },
-  {
-    id: "max",
-    name: "Max",
-    rank: 3,
-    priceCents: 5000,
-    priceUsd: "50.00",
-    adFree: true,
-    monthlyBilledUsd: "50.000000",
-    cap5hBilledUsd: "6.000000",
-  },
 ] as const;
+
+const ALL_PLANS: readonly SubscriptionPlan[] = [...SUBSCRIPTION_PLANS, ...LEGACY_PLANS];
 
 export const AD_FREE_PLAN_IDS: readonly SubscriptionPlanId[] = SUBSCRIPTION_PLANS.filter((p) => p.adFree).map((p) => p.id);
 
 export function isSubscriptionPlanId(value: string | null | undefined): value is SubscriptionPlanId {
-  return value === "mini" || value === "pro" || value === "max";
+  return value === "verified" || value === "mini" || value === "pro" || value === "max";
 }
 
 export function planById(id: string | null | undefined): SubscriptionPlan | undefined {
-  return SUBSCRIPTION_PLANS.find((p) => p.id === id);
+  return ALL_PLANS.find((p) => p.id === id);
 }
 
 export function planRank(id: SubscriptionPlanId): number {

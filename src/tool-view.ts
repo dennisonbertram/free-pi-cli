@@ -394,6 +394,7 @@ export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(
             toolName === "look_at_image" ||
             toolName === "capture_screenshot" ||
             toolName === "preview_3d_model" ||
+            toolName === "mobile_device" ||
             toolName === "create_video" ||
             toolName === "resume_video") &&
           !ctx.isError &&

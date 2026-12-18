@@ -8,7 +8,17 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgentSessionFromServices, createAgentSessionServices, SessionManager } from "@earendil-works/pi-coding-agent";
-import { BRIEF_INSTRUCTIONS, MAX_SUMMARY_CHUNKS, TIGHT_RESERVE_TOKENS, buildDeterministicCheckpoint, splitMessagesIntoChunks } from "../src/compact-fallback";
+import {
+  BRIEF_INSTRUCTIONS,
+  COMPACTION_IMAGE_PLACEHOLDER,
+  MAX_SUMMARY_CHUNKS,
+  TIGHT_RESERVE_TOKENS,
+  buildDeterministicCheckpoint,
+  formatCompactionError,
+  splitMessagesIntoChunks,
+  stripImagesFromContext,
+  stripImagesFromPreparation,
+} from "../src/compact-fallback";
 import { buildRuntimeOptions, type LaunchOptions } from "../src/pi-launch";
 import { PROVIDER_NAME } from "../src/provider";
 
@@ -388,4 +398,278 @@ describe("compaction on a limit-blocked model falls back to a free model", () =>
     expect(session.model?.id).toBe("deepseek-v4-pro");
     expect(notices.some((n) => /compacted using deepseek-v4\.1-flash/i.test(n.message))).toBe(true);
   }, 20_000);
+});
+
+const SAMPLE_PNG_B64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+describe("compaction with image-bearing history and 403 image_input_not_allowed (#2852)", () => {
+  test("proactively strips inline images and data URIs before summarization so a 403 image gate lets compaction succeed on the first try", async () => {
+    const requests: Array<{ raw: string }> = [];
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        if (new URL(req.url).pathname !== "/v1/chat/completions") return new Response("nf", { status: 404 });
+        const raw = await req.text();
+        requests.push({ raw });
+        if (raw.includes("data:image/") || raw.includes(SAMPLE_PNG_B64) || raw.includes('"image_url"')) {
+          return Response.json(
+            {
+              error: {
+                type: "free_pi_error",
+                code: "image_input_not_allowed",
+                message: "Image input is not available for this account right now.",
+              },
+            },
+            { status: 403 },
+          );
+        }
+        return reply("stop", "IMAGE HISTORY COMPACTED");
+      },
+    });
+    cleanup.push(() => void server.stop(true));
+
+    const opts: LaunchOptions = {
+      baseUrl: server.url.toString().replace(/\/$/, ""),
+      jwt: "test-jwt",
+      agentDir: tmp("fp-cf-img-agentdir-"),
+      models: [{ id: "particle", name: "Particle" }],
+    };
+    const cwd = tmp("fp-cf-img-cwd-");
+    const { settingsManager, resourceLoaderOptions, tools } = buildRuntimeOptions(opts, "sess-img");
+    const services = await createAgentSessionServices({ cwd, agentDir: opts.agentDir, settingsManager, resourceLoaderOptions });
+    const sessionManager = SessionManager.inMemory(cwd);
+    const model = services.modelRuntime.getModel(PROVIDER_NAME, "particle")!;
+    const { session } = await createAgentSessionFromServices({ services, sessionManager, tools: [...tools], model });
+    const notices: Array<{ message: string; level?: string }> = [];
+    const events: Array<{ type: string; errorMessage?: string }> = [];
+    session.subscribe((ev) => events.push(ev as { type: string; errorMessage?: string }));
+    await session.bindExtensions({ uiContext: makeUiContext(notices) });
+    cleanup.push(() => session.dispose());
+
+    const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+    const big = "word ".repeat(1_600);
+    for (let i = 0; i < 40; i++) {
+      sessionManager.appendMessage({
+        role: "user",
+        content:
+          i === 0
+            ? [
+                { type: "text", text: `Inspect this screenshot ${big}` },
+                { type: "image", data: SAMPLE_PNG_B64, mimeType: "image/png" },
+              ]
+            : i === 1
+              ? [{ type: "text", text: `Inline html <img src="data:image/png;base64,${SAMPLE_PNG_B64}"> ${big}` }]
+              : [{ type: "text", text: `req ${i} ${big}` }],
+        timestamp: Date.now(),
+      } as never);
+      if (i === 0) {
+        sessionManager.appendMessage({
+          role: "assistant",
+          content: [{ type: "toolCall", id: "tc-1", name: "read", arguments: { path: "shot.png" } }],
+          api: model.api, provider: model.provider, model: model.id, usage, stopReason: "toolUse", timestamp: Date.now(),
+        } as never);
+        sessionManager.appendMessage({
+          role: "toolResult",
+          toolCallId: "tc-1",
+          toolName: "read",
+          content: [{ type: "image", data: SAMPLE_PNG_B64, mimeType: "image/png" }],
+          isError: false,
+          timestamp: Date.now(),
+        } as never);
+      }
+      sessionManager.appendMessage({
+        role: "assistant", content: [{ type: "text", text: `ans ${i} ${big}` }], api: model.api, provider: model.provider, model: model.id, usage, stopReason: "stop", timestamp: Date.now(),
+      } as never);
+    }
+
+    await (session as any)._runAutoCompaction("threshold", false);
+
+    const compactions = sessionManager.getEntries().filter((e) => e.type === "compaction");
+    expect(compactions).toHaveLength(1);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.raw).toContain(COMPACTION_IMAGE_PLACEHOLDER);
+    expect(requests[0]!.raw).not.toContain(SAMPLE_PNG_B64);
+    expect(requests[0]!.raw).not.toContain("data:image/");
+    expect(events.some((e) => e.type === "compaction_end" && e.errorMessage !== undefined)).toBe(false);
+    // Original session entries retain their image content unmutated.
+    const firstMsg = sessionManager.getEntries().find((e) => e.type === "message") as { message: { content: Array<{ type: string }> } };
+    expect(firstMsg.message.content.some((b) => b.type === "image")).toBe(true);
+  });
+
+  test("retries once without images as a safety net when the server returns 403 image_input_not_allowed", async () => {
+    const requests: Array<{ raw: string }> = [];
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        if (new URL(req.url).pathname !== "/v1/chat/completions") return new Response("nf", { status: 404 });
+        const raw = await req.text();
+        requests.push({ raw });
+        if (raw.includes(SAMPLE_PNG_B64)) {
+          return Response.json(
+            {
+              error: {
+                type: "free_pi_error",
+                code: "image_input_not_allowed",
+                message: "Image input is not available for this account right now.",
+              },
+            },
+            { status: 403 },
+          );
+        }
+        return reply("stop", "RETRIED WITHOUT IMAGE");
+      },
+    });
+    cleanup.push(() => void server.stop(true));
+
+    const opts: LaunchOptions = {
+      baseUrl: server.url.toString().replace(/\/$/, ""),
+      jwt: "test-jwt",
+      agentDir: tmp("fp-cf-retry-img-agentdir-"),
+      models: [{ id: "particle", name: "Particle" }],
+    };
+    const cwd = tmp("fp-cf-retry-img-cwd-");
+    const { settingsManager, resourceLoaderOptions, tools } = buildRuntimeOptions(opts, "sess-retry-img");
+    const services = await createAgentSessionServices({ cwd, agentDir: opts.agentDir, settingsManager, resourceLoaderOptions });
+    const sessionManager = SessionManager.inMemory(cwd);
+    const model = services.modelRuntime.getModel(PROVIDER_NAME, "particle")!;
+    const { session } = await createAgentSessionFromServices({ services, sessionManager, tools: [...tools], model });
+    await session.bindExtensions({ uiContext: makeUiContext([]) });
+    cleanup.push(() => session.dispose());
+
+    const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+    const big = "word ".repeat(1_600);
+    for (let i = 0; i < 40; i++) {
+      sessionManager.appendMessage({
+        role: "user",
+        content: [{ type: "text", text: i === 0 ? `bare b64 ${SAMPLE_PNG_B64} ${big}` : `req ${i} ${big}` }],
+        timestamp: Date.now(),
+      } as never);
+      sessionManager.appendMessage({
+        role: "assistant", content: [{ type: "text", text: `ans ${i} ${big}` }], api: model.api, provider: model.provider, model: model.id, usage, stopReason: "stop", timestamp: Date.now(),
+      } as never);
+    }
+
+    await (session as any)._runAutoCompaction("overflow", false);
+
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.raw).toContain(COMPACTION_IMAGE_PLACEHOLDER);
+    expect(requests[1]!.raw).not.toContain(SAMPLE_PNG_B64);
+    expect(sessionManager.getEntries().filter((e) => e.type === "compaction")).toHaveLength(1);
+  });
+
+  test("formats remaining 403 image_input_not_allowed compaction failures as readable text instead of raw JSON", async () => {
+    const t = await setup([
+      {
+        status: 403,
+        body: {
+          error: {
+            type: "free_pi_error",
+            code: "image_input_not_allowed",
+            message: "Image input is not available for this account right now.",
+          },
+        },
+      },
+      {
+        status: 403,
+        body: {
+          error: {
+            type: "free_pi_error",
+            code: "image_input_not_allowed",
+            message: "Image input is not available for this account right now.",
+          },
+        },
+      },
+    ]);
+    const events: Array<{ type: string; errorMessage?: string }> = [];
+    t.session.subscribe((ev: { type: string; errorMessage?: string }) => events.push(ev));
+
+    await (t.session as any)._runAutoCompaction("threshold", false);
+
+    const endEvent = events.find((e) => e.type === "compaction_end");
+    expect(endEvent?.errorMessage).toBe("Auto-compaction failed: Image input is not available for this account right now.");
+    expect(endEvent?.errorMessage).not.toContain("{");
+    expect(endEvent?.errorMessage).not.toContain("free_pi_error");
+  });
+
+  test("stripImagesFromPreparation, stripImagesFromContext, and formatCompactionError cover edge shapes", () => {
+    const origPrep = {
+      firstKeptEntryId: "k1",
+      tokensBefore: 1000,
+      previousSummary: `Prev with data:image/jpeg;base64,${SAMPLE_PNG_B64}`,
+      fileOps: { read: new Set<string>(), written: new Set<string>(), edited: new Set<string>() },
+      settings: { enabled: true, reserveTokens: 16384, keepRecentTokens: 20000 },
+      messagesToSummarize: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Look" },
+            { type: "image", data: SAMPLE_PNG_B64, mimeType: "image/png" },
+            { type: "image_url", image_url: { url: `data:image/png;base64,${SAMPLE_PNG_B64}` } },
+          ],
+          timestamp: 1,
+        },
+        {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "tc-2", name: "find", arguments: { type: "file", path: "src" } }],
+          timestamp: 1,
+        },
+      ],
+      turnPrefixMessages: [
+        {
+          role: "user",
+          content: [{ type: "input_image", image_url: `data:image/png;base64,${SAMPLE_PNG_B64}` }],
+          timestamp: 2,
+        },
+      ],
+      isSplitTurn: true,
+    } as never;
+
+    const strippedPrep = stripImagesFromPreparation(origPrep) as any;
+    expect(strippedPrep.previousSummary).toBe(`Prev with ${COMPACTION_IMAGE_PLACEHOLDER}`);
+    expect(strippedPrep.messagesToSummarize[0].content).toEqual([
+      { type: "text", text: "Look" },
+      { type: "text", text: COMPACTION_IMAGE_PLACEHOLDER },
+      { type: "text", text: COMPACTION_IMAGE_PLACEHOLDER },
+    ]);
+    expect(strippedPrep.messagesToSummarize[1].content[0].arguments).toEqual({ type: "file", path: "src" });
+    expect(strippedPrep.turnPrefixMessages[0].content).toEqual([
+      { type: "text", text: COMPACTION_IMAGE_PLACEHOLDER },
+    ]);
+    expect((origPrep as any).messagesToSummarize[0].content[1].type).toBe("image");
+
+    const ctx = stripImagesFromContext({
+      systemPrompt: `sys data:image/png;base64,${SAMPLE_PNG_B64}`,
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "image", data: SAMPLE_PNG_B64, mimeType: "image/png" }],
+        },
+      ],
+    }) as { systemPrompt: string; messages: Array<{ content: unknown[] }> };
+    expect(ctx.systemPrompt).toBe(`sys ${COMPACTION_IMAGE_PLACEHOLDER}`);
+    expect(ctx.messages[0]!.content).toEqual([{ type: "text", text: COMPACTION_IMAGE_PLACEHOLDER }]);
+
+    expect(
+      formatCompactionError(
+        'Auto-compaction failed: Summarization failed: 403: {"error":{"type":"free_pi_error","code":"image_input_not_allowed","message":"Image input is disabled."}}',
+      ),
+    ).toBe("Auto-compaction failed: Image input is disabled.");
+    expect(
+      formatCompactionError(
+        'Compaction failed: Summarization failed: 403: {"error":{"type":"free_pi_error","code":"image_input_not_allowed"}}',
+      ),
+    ).toBe("Compaction failed: Image input is not available for this account, so compaction could not include images.");
+    expect(
+      formatCompactionError(
+        'Context overflow recovery failed: Turn prefix summarization failed: 500: {"detail":"Upstream error"}',
+      ),
+    ).toBe("Context overflow recovery failed: Upstream error");
+    expect(
+      formatCompactionError("Auto-compaction failed: Summarization failed: 502: {not-valid-json}"),
+    ).toBe("Auto-compaction failed: Freepi is having trouble right now (HTTP 502). Try again in a minute.");
+    expect(
+      formatCompactionError("Summarization failed: unexpected value in {foo}"),
+    ).toBe("unexpected value in {foo}");
+  });
 });

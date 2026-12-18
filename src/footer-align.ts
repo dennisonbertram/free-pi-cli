@@ -4,8 +4,10 @@
 // counts, model id, "thinking off") is dropped. pi assigns `mode.footer` once, in its constructor, so
 // we wrap that instance's render() and rebuild the lines after pi draws them. Wrapping keeps pi's own
 // re-render and subscription behavior untouched. The empty-input placeholder uses the same wrapping on the editor.
+import { homedir } from "node:os";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { formatUserPromptLines } from "./cli-chrome";
+import { classifyFolder } from "./onboarding";
 
 const MIN_GAP = 2;
 const MIN_CWD = 8; // below this the cwd is unreadable; put the status on its own line instead
@@ -103,8 +105,22 @@ export function installFooterRightAlign(mode: object, model: () => { name?: stri
 }
 
 export const INPUT_PLACEHOLDER = 'Try "explain this repo" · /help for commands';
+export const INPUT_PLACEHOLDER_EMPTY = 'Try "build a small web app" · /help for commands';
+export const INPUT_PLACEHOLDER_GENERAL = 'Try "check disk & memory" or "start a new project" · /help for commands';
 /** While a turn runs, Enter sends the text as a steering message (pi's streamingBehavior "steer"). */
 export const STEER_PLACEHOLDER = "Type to steer while it works";
+
+/** Empty-input hint tailored to the launch folder (project, empty, or home/general). */
+export function inputPlaceholderForFolder(cwd: string = process.cwd(), home: string = homedir()): string {
+  switch (classifyFolder(cwd, home)) {
+    case "project":
+      return INPUT_PLACEHOLDER;
+    case "empty":
+      return INPUT_PLACEHOLDER_EMPTY;
+    case "general":
+      return INPUT_PLACEHOLDER_GENERAL;
+  }
+}
 
 /**
  * pi's editor has no placeholder option. While the input is empty, show a dim hint after the
@@ -118,11 +134,11 @@ export function withPlaceholder(lines: string[], width: number, empty: boolean, 
   return [lines[0]!, `${base} ${dim(truncateToWidth(hint, room, "…"))}`, ...lines.slice(2)];
 }
 
-export function installEditorPlaceholder(mode: object): void {
+export function installEditorPlaceholder(mode: object, placeholder: string = INPUT_PLACEHOLDER): void {
   const m = mode as { defaultEditor: { render(w: number): string[]; getText(): string }; session?: { isStreaming?: boolean } };
   const ed = m.defaultEditor;
   const render = ed.render.bind(ed);
-  ed.render = (w: number) => withPlaceholder(render(w), w, ed.getText() === "", m.session?.isStreaming ? STEER_PLACEHOLDER : INPUT_PLACEHOLDER);
+  ed.render = (w: number) => withPlaceholder(render(w), w, ed.getText() === "", m.session?.isStreaming ? STEER_PLACEHOLDER : placeholder);
 }
 
 const OSC_PREFIX = /^(?:\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))+/;
@@ -279,7 +295,11 @@ export function installWidthGuard(mode: object): void {
 }
 
 /** pi's "Model: flash" / "Default model: free-pi/flash" status after /model, reworded with the model's display name. */
-export function modelStatusText(message: string, nameFor: (id: string) => string | undefined): string {
+export function modelStatusText(
+  message: string,
+  nameFor: (id: string) => string | undefined,
+  opts?: { hasHistory?: boolean },
+): string {
   // "Model: <id>" (the id may itself hold a slash); "Default model: <provider>/<id>".
   const hit = /^Model: (\S+)$/.exec(message) ?? /^(Default) model: [^/\s]+\/(\S+)$/.exec(message);
   if (!hit) return message;
@@ -287,12 +307,20 @@ export function modelStatusText(message: string, nameFor: (id: string) => string
   // Not a free-pi model (a model on the user's key): leave pi's line for the BYO notice that replaces it.
   const name = shortModelName(nameFor(id));
   if (!name) return message;
-  return hit[2] === undefined ? `✓ Model set to ${name}` : `✓ Default model set to ${name}`;
+  const base = hit[2] === undefined ? `✓ Model set to ${name}` : `✓ Default model set to ${name}`;
+  return opts?.hasHistory
+    ? `${base} · switching models reloads the prompt cache on your next message (/new starts fresh)`
+    : base;
 }
 
-export function installModelStatus(mode: object, nameFor: (id: string) => string | undefined): void {
+export function installModelStatus(
+  mode: object,
+  nameFor: (id: string) => string | undefined,
+  hasHistory?: () => boolean,
+): void {
   const m = mode as { showStatus?: (message: string) => void };
   if (typeof m.showStatus !== "function") return;
   const show = m.showStatus.bind(mode);
-  m.showStatus = (message: string) => show(typeof message === "string" ? modelStatusText(message, nameFor) : message);
+  m.showStatus = (message: string) =>
+    show(typeof message === "string" ? modelStatusText(message, nameFor, { hasHistory: hasHistory?.() }) : message);
 }

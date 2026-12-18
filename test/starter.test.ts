@@ -1,31 +1,56 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run, type RunDeps } from "../src/run";
 import { saveJwt } from "../src/credentials";
 import {
+  formatStarterMenu,
   getStarterMarkerPath,
   parseStarterKey,
   starterChoices,
   STARTER_EMPTY,
+  STARTER_GENERAL,
+  STARTER_HEADER_GENERAL,
   STARTER_PROJECT,
 } from "../src/starter";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "free-pi-starter-"));
 
 describe("starterChoices", () => {
-  test("project folder gets the project set, empty folder the build set, other folders nothing", () => {
+  test("project folder gets the project set, empty/.DS_Store the build set, home/general folders the safe general set", () => {
     const home = tmp();
+    writeFileSync(join(home, "package.json"), "{}");
+    const desktop = join(home, "Desktop");
+    const downloads = join(home, "Downloads");
+    mkdirSync(desktop, { recursive: true });
+    mkdirSync(downloads, { recursive: true });
     const proj = tmp();
     writeFileSync(join(proj, "package.json"), "{}");
-    expect(starterChoices(proj, home)).toEqual(STARTER_PROJECT);
-    expect(starterChoices(tmp(), home)).toEqual(STARTER_EMPTY);
+    const dsOnly = tmp();
+    writeFileSync(join(dsOnly, ".DS_Store"), "");
     const other = tmp();
     writeFileSync(join(other, "notes.txt"), "x");
-    expect(starterChoices(other, home)).toBeUndefined();
-    expect(starterChoices(home, home)).toBeUndefined();
+
+    expect(starterChoices(proj, home)).toEqual(STARTER_PROJECT);
+    expect(starterChoices(tmp(), home)).toEqual(STARTER_EMPTY);
+    expect(starterChoices(dsOnly, home)).toEqual(STARTER_EMPTY);
+    expect(starterChoices(other, home)).toEqual(STARTER_GENERAL);
+    expect(starterChoices(home, home)).toEqual(STARTER_GENERAL);
+    expect(starterChoices(desktop, home)).toEqual(STARTER_GENERAL);
+    expect(starterChoices(downloads, home)).toEqual(STARTER_GENERAL);
   });
+
+  test("STARTER_GENERAL prompts are safe for home/general folders and formatStarterMenu renders its header", () => {
+    expect(STARTER_GENERAL).toHaveLength(3);
+    for (const c of STARTER_GENERAL) {
+      expect(c.prompt).toMatch(/Do not modify any files|inside a new \.\/my-app subdirectory/);
+    }
+    const menu = formatStarterMenu(STARTER_GENERAL);
+    expect(menu).toContain(STARTER_HEADER_GENERAL);
+    for (const c of STARTER_GENERAL) expect(menu).toContain(c.label);
+  });
+
   test("keys: 1-3 pick, anything else dismisses, Ctrl-C aborts", () => {
     expect(parseStarterKey("2", 3)).toBe(1);
     expect(parseStarterKey("4", 3)).toBe("dismiss");
@@ -112,6 +137,15 @@ describe("first-session starter in run()", () => {
   test("treatment in an empty folder offers the build set", async () => {
     const r = await launch({ arm: "treatment", key: "1", cwd: tmp() });
     expect(r.message).toBe(STARTER_EMPTY[0]!.prompt);
+  });
+
+  test("treatment in a non-project general folder offers STARTER_GENERAL", async () => {
+    const general = tmp();
+    writeFileSync(join(general, "notes.txt"), "x");
+    const r = await launch({ arm: "treatment", key: "1", cwd: general });
+    expect(r.message).toBe(STARTER_GENERAL[0]!.prompt);
+    expect(r.events).toEqual(["starter_shown", "starter_picked"]);
+    expect(r.logs.join("\n")).toContain(STARTER_GENERAL[0]!.label);
   });
 
   test("dismiss: no message, shown only", async () => {

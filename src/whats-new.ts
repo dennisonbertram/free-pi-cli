@@ -8,6 +8,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { compareVersions, type ChangelogEntry } from "@freepi/shared";
+import { Text } from "@earendil-works/pi-tui";
 import { getLastSeenUpdateOfferPath, getLastSeenVersionPath } from "./paths";
 import { highlightsFor, whatsNewSince } from "./changelog";
 
@@ -32,23 +33,39 @@ export interface WhatsNewCardOptions {
   color?: boolean;
 }
 
-/** Word-wraps a single line to at most `maxWidth` visible characters. */
+/** Width-independent data for a What's New card so TUI widgets can re-layout on terminal resize. */
+export type WhatsNewCardSpec = Omit<WhatsNewCardOptions, "width" | "color">;
+
+/** Word-wraps a single line to at most `maxWidth` visible characters, hard-breaking overlong tokens. */
 function wrapLine(text: string, maxWidth: number): string[] {
   if (maxWidth <= 0) return [text];
   const words = text.trim().split(/\s+/);
   if (words.length === 0 || (words.length === 1 && words[0] === "")) return [""];
   const lines: string[] = [];
   let current = "";
-  for (const word of words) {
-    if (!current) {
-      current = word;
-    } else if (current.length + 1 + word.length <= maxWidth) {
-      current += ` ${word}`;
-    } else {
-      lines.push(current);
-      current = word;
+  const pushWord = (word: string) => {
+    if (word.length <= maxWidth) {
+      if (!current) {
+        current = word;
+      } else if (current.length + 1 + word.length <= maxWidth) {
+        current += ` ${word}`;
+      } else {
+        lines.push(current);
+        current = word;
+      }
+      return;
     }
-  }
+    if (current) {
+      lines.push(current);
+      current = "";
+    }
+    for (let i = 0; i < word.length; i += maxWidth) {
+      const chunk = word.slice(i, i + maxWidth);
+      if (i + maxWidth < word.length) lines.push(chunk);
+      else current = chunk;
+    }
+  };
+  for (const word of words) pushWord(word);
   if (current) lines.push(current);
   return lines;
 }
@@ -60,13 +77,21 @@ function wrapLine(text: string, maxWidth: number): string[] {
  */
 export function formatWhatsNewCard(opts: WhatsNewCardOptions): string {
   const rawWidth = opts.width ?? (typeof process.stdout?.columns === "number" ? process.stdout.columns - 2 : DEFAULT_CARD_WIDTH);
-  const boxWidth = Math.max(MIN_CARD_WIDTH, Math.min(MAX_CARD_WIDTH, rawWidth));
-  const inner = boxWidth - 4; // "│ " + content + " │"
+  const minWidth = Math.min(MIN_CARD_WIDTH, Math.max(16, rawWidth));
+  const boxWidth = Math.max(minWidth, Math.min(MAX_CARD_WIDTH, rawWidth));
+  const inner = Math.max(8, boxWidth - 4); // "│ " + content + " │"
 
   const c = (code: string, text: string) => (opts.color ? `${code}${text}${RESET}` : text);
   const border = (text: string) => c(CYAN, text);
 
-  const titleLabel = ` ${opts.title} `;
+  const maxTitleText = Math.max(1, boxWidth - 6); // "╭─" + " " + title + " " + "─╮"
+  const safeTitle =
+    opts.title.length > maxTitleText
+      ? maxTitleText <= 1
+        ? opts.title.slice(0, maxTitleText)
+        : `${opts.title.slice(0, maxTitleText - 1)}…`
+      : opts.title;
+  const titleLabel = ` ${safeTitle} `;
   const topFill = Math.max(1, boxWidth - 2 - titleLabel.length - 1);
   const top = `${border("╭─")}${c(BOLD + BRIGHT_WHITE, titleLabel)}${border("─".repeat(topFill) + "╮")}`;
   const bottom = border(`╰${"─".repeat(boxWidth - 2)}╯`);
@@ -127,7 +152,46 @@ export function formatWhatsNewCard(opts: WhatsNewCardOptions): string {
  *     show nothing.
  * The marker is always advanced to cliVersion.
  */
-export function maybeWhatsNew(cliVersion: string, agentDir?: string): string | undefined {
+/**
+ * Responsive TUI component for a What's New card: re-formats the box to the
+ * live terminal `width` on every render so resizing never wraps or shatters
+ * box borders. Falls back to `Text` if given a legacy pre-formatted string.
+ */
+export function createWhatsNewCardComponent(
+  specOrText: WhatsNewCardSpec | string,
+  theme: { fg(color: string, text: string): string },
+): { render(width: number): string[]; invalidate(): void } {
+  if (typeof specOrText === "string") {
+    const clean = specOrText.replace(/^\n+|\n+$/g, "");
+    const text = new Text(theme.fg("accent", clean), 1, 0);
+    return {
+      render: (width: number) => text.render(width),
+      invalidate: () => text.invalidate(),
+    };
+  }
+  let cachedWidth = -1;
+  let cachedLines: string[] = [];
+  return {
+    render(width: number): string[] {
+      if (width === cachedWidth) return cachedLines;
+      const cardWidth = Math.max(16, width - 2);
+      const rendered = formatWhatsNewCard({ ...specOrText, width: cardWidth, color: false });
+      cachedWidth = width;
+      cachedLines = rendered.split("\n").map((line) => ` ${theme.fg("accent", line)}`);
+      return cachedLines;
+    },
+    invalidate(): void {
+      cachedWidth = -1;
+      cachedLines = [];
+    },
+  };
+}
+
+/**
+ * Returns the structured what's-new card spec to show after an upgrade, or
+ * undefined when nothing should show. Advances the last-seen-version marker.
+ */
+export function maybeWhatsNewSpec(cliVersion: string, agentDir?: string): WhatsNewCardSpec | undefined {
   try {
     const path = getLastSeenVersionPath(agentDir);
     const lastSeen = existsSync(path) ? readFileSync(path, "utf-8").trim() : undefined;
@@ -147,14 +211,19 @@ export function maybeWhatsNew(cliVersion: string, agentDir?: string): string | u
         ? `What's new in Freepi ${cliVersion} (since ${lastSeen})`
         : `What's new in Freepi ${cliVersion}`;
 
-    return formatWhatsNewCard({
+    return {
       title,
       entries,
       footer: "Press Esc to dismiss · /whats-new anytime",
-    });
+    };
   } catch {
     return undefined;
   }
+}
+
+export function maybeWhatsNew(cliVersion: string, agentDir?: string): string | undefined {
+  const spec = maybeWhatsNewSpec(cliVersion, agentDir);
+  return spec ? formatWhatsNewCard(spec) : undefined;
 }
 
 /**

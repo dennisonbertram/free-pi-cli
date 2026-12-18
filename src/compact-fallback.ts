@@ -28,7 +28,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { contentText } from "@earendil-works/pi-ai";
 import { withoutModelPersistence } from "./default-model";
-import { parseErrorEnvelope, type ActiveLimitTracker } from "./error-notice";
+import { friendlyError, friendlyRawText, parseErrorEnvelope, type ActiveLimitTracker } from "./error-notice";
+import { friendlyStatus } from "./friendly-error";
 
 /** pi's wording for a "length" stop (getSummarizationFailure in pi-coding-agent's compaction). */
 export const TOKEN_CAP_ERROR = /token cap/i;
@@ -61,6 +62,271 @@ export const COMPACT_LIMIT_CODES = new Set([
 function parseCompactionEnvelope(msg: string) {
   const m = msg.match(/(\d{3})(?::)?\s*(\{[\s\S]*\})\s*$/);
   return parseErrorEnvelope(m ? `${m[1]}: ${m[2]}` : msg);
+}
+
+/** Placeholder text substituted for omitted inline images and media payloads during compaction (#2852). */
+export const COMPACTION_IMAGE_PLACEHOLDER = "[image omitted during compaction]";
+
+const IMAGE_REFUSAL_CODES = new Set([
+  "image_input_not_allowed",
+  "image_input_disabled",
+  "image_input_unreadable",
+  "image_rejected",
+  "image_unscreenable",
+]);
+
+const MEDIA_BLOCK_TYPES = new Set([
+  "image",
+  "image_url",
+  "input_image",
+  "file",
+  "input_file",
+  "document",
+  "video",
+  "video_url",
+  "input_video",
+  "input_audio",
+]);
+
+const MEDIA_PAYLOAD_KEYS = new Set([
+  "image_url",
+  "image",
+  "url",
+  "source",
+  "data",
+  "file_data",
+  "file",
+  "input_file",
+  "video_url",
+  "input_video",
+  "input_audio",
+  "image_b64",
+]);
+
+const DATA_MEDIA_URI_RE =
+  /data:(?:image\\*\/[a-z0-9.+-]+|video\\*\/[a-z0-9.+-]+|application\\*\/pdf)(?:;[a-z0-9=.+-]+)*;base64,(?:(?!data:)(?:[A-Za-z0-9+/=_-]|\\+[\/nrt]|\s)){16,}/gi;
+const DATA_IMAGE_TEXT_URI_RE =
+  /data:image\\*\/[a-z0-9.+-]+(?:;[a-z0-9=.+-]+)*,[^\s"'`<>]{8,}/gi;
+const BARE_MEDIA_BASE64_RE =
+  /(?:iVBORw0KGgo|\/9j\/|R0lGOD[0-9a-zA-Z]|UklGR|JVBERi0)[A-Za-z0-9+/=_-]{24,}/g;
+
+/** Replaces inline base64 media data URIs in text with a concise compaction placeholder. */
+export function stripImageDataUris(text: string, aggressive = false): string {
+  if (!text) return text;
+  let next = /data:/i.test(text) ? text.replace(DATA_MEDIA_URI_RE, COMPACTION_IMAGE_PLACEHOLDER) : text;
+  if (aggressive) {
+    if (/data:/i.test(next)) next = next.replace(DATA_IMAGE_TEXT_URI_RE, COMPACTION_IMAGE_PLACEHOLDER);
+    next = next.replace(BARE_MEDIA_BASE64_RE, COMPACTION_IMAGE_PLACEHOLDER);
+  }
+  return next;
+}
+
+function isMediaLocation(v: unknown): boolean {
+  if (typeof v === "string") return /^\s*(?:data:|https?:\/\/)/i.test(v);
+  if (!v || typeof v !== "object") return false;
+  const rec = v as Record<string, unknown>;
+  return ["url", "data", "file_data"].some(
+    (k) => typeof rec[k] === "string" && /^\s*(?:data:|https?:\/\/)/i.test(rec[k] as string),
+  );
+}
+
+function isAnthropicMediaSource(v: unknown): boolean {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const rec = v as Record<string, unknown>;
+  return typeof rec.data === "string" && typeof rec.media_type === "string";
+}
+
+function hasMediaPayloadField(o: Record<string, unknown>): boolean {
+  return (
+    "data" in o ||
+    "source" in o ||
+    "image_url" in o ||
+    "url" in o ||
+    "file_data" in o ||
+    "image_b64" in o ||
+    "video_url" in o ||
+    "input_audio" in o ||
+    "file" in o ||
+    "input_file" in o
+  );
+}
+
+function isCompactionMediaObject(o: Record<string, unknown>, inContentArray: boolean): boolean {
+  if (typeof o.type === "string" && MEDIA_BLOCK_TYPES.has(o.type) && (inContentArray || hasMediaPayloadField(o))) {
+    return true;
+  }
+  if (isMediaLocation(o.image_url) || isMediaLocation(o.file_data) || isMediaLocation(o.input_audio)) return true;
+  if (typeof o.image_b64 === "string" && o.image_b64.length >= 16 && Object.keys(o).length <= 3) return true;
+  if (isAnthropicMediaSource(o.source)) return true;
+  return false;
+}
+
+function stripMediaFromValue(value: unknown, depth: number, inContentArray: boolean, aggressive: boolean): unknown {
+  if (typeof value === "string") return stripImageDataUris(value, aggressive);
+  if (value === null || typeof value !== "object") return value;
+  if (depth > 32) return value;
+
+  if (Array.isArray(value)) {
+    let changed = false;
+    const out = value.map((el) => {
+      const next = stripMediaFromValue(el, depth + 1, inContentArray, aggressive);
+      if (next !== el) changed = true;
+      return next;
+    });
+    return changed ? out : value;
+  }
+
+  const rec = value as Record<string, unknown>;
+  if (depth > 0 && isCompactionMediaObject(rec, inContentArray)) {
+    return inContentArray ? { type: "text", text: COMPACTION_IMAGE_PLACEHOLDER } : COMPACTION_IMAGE_PLACEHOLDER;
+  }
+
+  let changed = false;
+  const out: Record<string, unknown> = {};
+  for (const [k, val] of Object.entries(rec)) {
+    if (depth === 0 && (MEDIA_PAYLOAD_KEYS.has(k) || (k === "type" && typeof val === "string" && MEDIA_BLOCK_TYPES.has(val)))) {
+      if (k !== "url" && k !== "data" && k !== "file") {
+        changed = true;
+        continue;
+      }
+    }
+    if (k === "image_b64" && typeof val === "string" && val.length >= 16) {
+      out[k] = COMPACTION_IMAGE_PLACEHOLDER;
+      changed = true;
+      continue;
+    }
+    const childInContent = depth === 0 && k === "content";
+    const next = stripMediaFromValue(val, depth + 1, childInContent, aggressive);
+    if (next !== val) changed = true;
+    out[k] = next;
+  }
+  return changed ? out : value;
+}
+
+function stripImagesFromMessages<T>(messages: T[], aggressive = false): T[] {
+  let changed = false;
+  const next = messages.map((msg) => {
+    const cleaned = stripMediaFromValue(msg, 0, false, aggressive) as T;
+    if (cleaned !== msg) changed = true;
+    return cleaned;
+  });
+  return changed ? next : messages;
+}
+
+/** Returns a copy of `preparation` with inline images/media blocks replaced by concise text placeholders. */
+export function stripImagesFromPreparation(preparation: Preparation, aggressive = false): Preparation {
+  const messagesToSummarize = stripImagesFromMessages(preparation.messagesToSummarize, aggressive);
+  const turnPrefixMessages = stripImagesFromMessages(preparation.turnPrefixMessages, aggressive);
+  const previousSummary =
+    typeof preparation.previousSummary === "string"
+      ? stripImageDataUris(preparation.previousSummary, aggressive)
+      : preparation.previousSummary;
+  if (
+    messagesToSummarize === preparation.messagesToSummarize &&
+    turnPrefixMessages === preparation.turnPrefixMessages &&
+    previousSummary === preparation.previousSummary
+  ) {
+    return preparation;
+  }
+  return {
+    ...preparation,
+    messagesToSummarize,
+    turnPrefixMessages,
+    ...(previousSummary !== undefined ? { previousSummary } : {}),
+  };
+}
+
+/** Returns a copy of a summarization LLM context with inline images/media blocks stripped. */
+export function stripImagesFromContext<T>(context: T, aggressive = false): T {
+  if (!context || typeof context !== "object") return context;
+  const ctx = context as { systemPrompt?: unknown; messages?: unknown[] };
+  const nextSystem =
+    typeof ctx.systemPrompt === "string" ? stripImageDataUris(ctx.systemPrompt, aggressive) : ctx.systemPrompt;
+  const nextMessages = Array.isArray(ctx.messages) ? stripImagesFromMessages(ctx.messages, aggressive) : ctx.messages;
+  if (nextSystem === ctx.systemPrompt && nextMessages === ctx.messages) return context;
+  return {
+    ...context,
+    ...(nextSystem !== ctx.systemPrompt ? { systemPrompt: nextSystem } : {}),
+    ...(nextMessages !== ctx.messages ? { messages: nextMessages } : {}),
+  };
+}
+
+/** True when a compaction error represents a server image-input refusal (e.g. 403 image_input_not_allowed). */
+export function isImageInputRefusalError(message: string): boolean {
+  const env = parseCompactionEnvelope(message);
+  if (env) {
+    if (IMAGE_REFUSAL_CODES.has(env.code)) return true;
+    if (env.status === 403 && /image/i.test(env.message)) return true;
+  }
+  if (/image_input_not_allowed|image_input_disabled|image_unscreenable|image_rejected/i.test(message)) return true;
+  return /\b403\b[\s\S]*\bimage\b/i.test(message);
+}
+
+const COMPACTION_OUTER_PREFIX = /^(Auto-compaction failed|Context overflow recovery failed|Compaction failed):\s*/;
+const SUMMARIZATION_INNER_PREFIX = /^(?:Turn prefix )?[Ss]ummarization failed:\s*/;
+
+function extractJsonFailureMessage(statusNum: number | undefined, jsonStr: string): string | undefined {
+  try {
+    const body = JSON.parse(jsonStr) as {
+      message?: unknown;
+      code?: unknown;
+      detail?: unknown;
+      error_description?: unknown;
+      error?: unknown;
+    };
+    const errObj = body.error && typeof body.error === "object" ? (body.error as { message?: unknown; code?: unknown }) : undefined;
+    const text = [
+      body.message,
+      errObj?.message,
+      typeof body.error === "string" ? body.error : undefined,
+      body.detail,
+      body.error_description,
+    ].find((v): v is string => typeof v === "string" && v.trim() !== "");
+    if (text) return text.trim();
+    const code = typeof body.code === "string" ? body.code : typeof errObj?.code === "string" ? errObj.code : undefined;
+    if (code === "image_input_not_allowed") {
+      return "Image input is not available for this account, so compaction could not include images.";
+    }
+    if (code === "image_input_disabled") {
+      return "Image input is temporarily disabled across Freepi.";
+    }
+    return statusNum !== undefined ? friendlyStatus(statusNum, "user") : "Compaction failed due to an unexpected server error.";
+  } catch {
+    return statusNum !== undefined ? friendlyStatus(statusNum, "user") : undefined;
+  }
+}
+
+/**
+ * Formats any compaction/summarization error into a readable message, stripping raw JSON error bodies.
+ * Preserves an outer prefix (`Auto-compaction failed: `, etc.) when present.
+ */
+export function formatCompactionError(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "Compaction could not complete.";
+
+  const outerMatch = COMPACTION_OUTER_PREFIX.exec(trimmed);
+  const outerPrefix = outerMatch ? `${outerMatch[1]}: ` : "";
+  let cause = outerMatch ? trimmed.slice(outerMatch[0].length).trim() : trimmed;
+  cause = cause.replace(SUMMARIZATION_INNER_PREFIX, "").trim();
+
+  const statusJson = /^(\d{3})(?::)?\s*(\{[\s\S]*\})\s*$/.exec(cause) ?? /(\d{3})(?::)?\s*(\{[\s\S]*\})\s*$/.exec(cause);
+  if (statusJson) {
+    const status = Number(statusJson[1]);
+    const jsonStr = statusJson[2]!;
+    const readable = friendlyError(`${status}: ${jsonStr}`) ?? extractJsonFailureMessage(status, jsonStr)!;
+    return `${outerPrefix}${readable}`;
+  }
+
+  const bareJson = /(\{[\s\S]*\})\s*$/.exec(cause);
+  if (bareJson) {
+    const parsed = extractJsonFailureMessage(undefined, bareJson[1]!);
+    if (parsed !== undefined) return `${outerPrefix}${parsed}`;
+  }
+
+  const rawFriendly = friendlyRawText(cause);
+  if (rawFriendly) return `${outerPrefix}${rawFriendly}`;
+
+  return `${outerPrefix}${cause || "Compaction could not complete."}`;
 }
 
 /** Extra instruction on the retry: the same call that hit the cap gets a smaller target, not a bigger one. */
@@ -183,9 +449,10 @@ export function buildDeterministicCheckpoint(preparation: Preparation): Compacti
   };
 }
 
-function wrapStreamFnForPartialCapture(
+function wrapStreamFnForCompaction(
   baseStreamFn: StreamFn | undefined,
   onPartial: (text: string) => void,
+  isAggressive: () => boolean,
 ): StreamFn | undefined {
   if (!baseStreamFn) return undefined;
   return ((m: unknown, ctx: unknown, opts: unknown) => {
@@ -212,7 +479,8 @@ function wrapStreamFnForPartialCapture(
         },
       });
     };
-    const res = baseStreamFn(m as never, ctx as never, opts as never) as unknown;
+    const sanitizedCtx = stripImagesFromContext(ctx, isAggressive());
+    const res = baseStreamFn(m as never, sanitizedCtx as never, opts as never) as unknown;
     if (res && typeof (res as Promise<unknown>).then === "function") {
       return (res as Promise<any>).then(wrapStream) as never;
     }
@@ -224,6 +492,7 @@ interface AgentSessionCompactionInternal {
   agent: { streamFunction?: StreamFn };
   settingsManager: { getRetrySettings(): RetrySettings };
   _extensionRunner?: { uiContext?: { notify?: (message: string, level?: string) => void } };
+  _emit?(event: { type?: string; errorMessage?: unknown }): void;
   _getSummarizationRequestAuth(
     model: ModelRef,
     signal?: AbortSignal,
@@ -239,7 +508,8 @@ interface AgentSessionCompactionInternal {
 }
 
 /**
- * Installs bounded compaction recovery on AgentSession.prototype._runDefaultCompaction.
+ * Installs bounded compaction recovery on AgentSession.prototype._runDefaultCompaction
+ * (and formats any emitted compaction error events so raw JSON is never shown).
  * Safe and idempotent across repeated calls and test setups.
  */
 export function installCompactionRecovery(proto: object = AgentSession.prototype): void {
@@ -247,6 +517,21 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
   if (p[COMPACTION_RECOVERY_PATCHED]) return;
   if (typeof p._runDefaultCompaction !== "function") return;
   p[COMPACTION_RECOVERY_PATCHED] = true;
+
+  if (typeof p._emit === "function") {
+    const origEmit = p._emit;
+    p._emit = function (this: AgentSessionCompactionInternal, event: { type?: string; errorMessage?: unknown }) {
+      if (
+        event &&
+        (event.type === "compaction_end" || event.type === "summarization_retry_scheduled") &&
+        typeof event.errorMessage === "string" &&
+        event.errorMessage
+      ) {
+        return origEmit.call(this, { ...event, errorMessage: formatCompactionError(event.errorMessage) });
+      }
+      return origEmit.call(this, event);
+    };
+  }
 
   const origRun = p._runDefaultCompaction;
 
@@ -265,14 +550,19 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
       }
     };
 
+    let activePrep = stripImagesFromPreparation(preparation, false);
+    let activeInstructions =
+      typeof customInstructions === "string" ? stripImageDataUris(customInstructions, false) : customInstructions;
+    let aggressiveStrip = false;
+
     const origStreamFn = this.agent?.streamFunction;
-    const wrappedStreamFn = wrapStreamFnForPartialCapture(origStreamFn, recordPartial);
-    const runOrig = async (): Promise<CompactionResult> => {
+    const wrappedStreamFn = wrapStreamFnForCompaction(origStreamFn, recordPartial, () => aggressiveStrip);
+    const runOrig = async (prep: Preparation, instr: string | undefined): Promise<CompactionResult> => {
       if (this.agent && wrappedStreamFn) {
         this.agent.streamFunction = wrappedStreamFn;
       }
       try {
-        return await origRun.call(this, preparation, model, customInstructions, signal, reason);
+        return await origRun.call(this, prep, model, instr, signal, reason);
       } finally {
         if (this.agent && origStreamFn !== undefined) {
           this.agent.streamFunction = origStreamFn;
@@ -282,23 +572,46 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
 
     let primaryError: unknown;
     try {
-      const result = await runOrig();
+      const result = await runOrig(activePrep, activeInstructions);
       if (result.summary.trim().length > 0) return result;
       primaryError = new Error("Summarization returned an empty summary");
     } catch (err) {
       primaryError = err;
     }
 
-    const msg = primaryError instanceof Error ? primaryError.message : String(primaryError);
-    if (signal?.aborted || reason === "manual" || /cancel/i.test(msg)) {
+    let msg = primaryError instanceof Error ? primaryError.message : String(primaryError);
+    if (signal?.aborted || /cancel/i.test(msg)) {
       throw primaryError;
     }
+
+    // Safety net: if a server still refused the summary with image_input_not_allowed / 403 image error,
+    // retry once with aggressive image/media stripping across both preparation and outgoing context.
+    if (isImageInputRefusalError(msg)) {
+      aggressiveStrip = true;
+      activePrep = stripImagesFromPreparation(activePrep, true);
+      activeInstructions =
+        typeof activeInstructions === "string" ? stripImageDataUris(activeInstructions, true) : activeInstructions;
+      try {
+        const retryResult = await runOrig(activePrep, activeInstructions);
+        if (retryResult.summary.trim().length > 0) return retryResult;
+        primaryError = new Error("Summarization returned an empty summary");
+      } catch (retryErr) {
+        primaryError = retryErr;
+      }
+      msg = primaryError instanceof Error ? primaryError.message : String(primaryError);
+      if (signal?.aborted || /cancel/i.test(msg)) {
+        throw primaryError;
+      }
+    }
+
     const env = parseCompactionEnvelope(msg);
     if (env && COMPACT_LIMIT_CODES.has(env.code)) {
+      // Keep raw limit envelope on the thrown error so session_compact_failed can trigger free-model fallback;
+      // _emit still formats compaction_end.errorMessage for the user.
       throw primaryError;
     }
-    if (!isRecoverableCompactionFailure(msg)) {
-      throw primaryError;
+    if (reason === "manual" || !isRecoverableCompactionFailure(msg)) {
+      throw new Error(formatCompactionError(msg));
     }
 
     const notify = (message: string, level: "info" | "warning" = "info") => {
@@ -308,17 +621,17 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
     const retrySettings = this.settingsManager.getRetrySettings();
     const callbacks = this._summarizationRetryCallbacks({ source: "compaction", reason });
     const streamFn = wrappedStreamFn ?? origStreamFn;
-    const tightReserve = Math.min(preparation.settings.reserveTokens, TIGHT_RESERVE_TOKENS);
-    const briefCombined = [customInstructions, BRIEF_INSTRUCTIONS].filter(Boolean).join("\n\n");
-    const { readFiles, modifiedFiles } = fileLists(preparation.fileOps);
+    const tightReserve = Math.min(activePrep.settings.reserveTokens, TIGHT_RESERVE_TOKENS);
+    const briefCombined = [activeInstructions, BRIEF_INSTRUCTIONS].filter(Boolean).join("\n\n");
+    const { readFiles, modifiedFiles } = fileLists(activePrep.fileOps);
     const opsSuffix = formatFileOperations(readFiles, modifiedFiles);
 
     // Stage 1: Tighter budget + brevity instruction + thinking off (skipped if primary already overflowed input context).
     if (!CONTEXT_OVERFLOW_ERROR.test(msg)) {
       try {
         const tightPrep: Preparation = {
-          ...preparation,
-          settings: { ...preparation.settings, reserveTokens: tightReserve },
+          ...activePrep,
+          settings: { ...activePrep.settings, reserveTokens: tightReserve },
         };
         const res = await compact(
           tightPrep,
@@ -352,10 +665,10 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
     }
 
     // Stage 2: Bounded chunked summarization over dropped messages.
-    if (preparation.messagesToSummarize.length >= 2) {
-      const chunks = splitMessagesIntoChunks(preparation.messagesToSummarize, MAX_SUMMARY_CHUNKS);
+    if (activePrep.messagesToSummarize.length >= 2) {
+      const chunks = splitMessagesIntoChunks(activePrep.messagesToSummarize, MAX_SUMMARY_CHUNKS);
       if (chunks.length >= 2) {
-        let rollingSummary = preparation.previousSummary;
+        let rollingSummary = activePrep.previousSummary;
         let chunkedOk = true;
         for (const chunk of chunks) {
           try {
@@ -391,10 +704,10 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
         }
         if (chunkedOk && rollingSummary) {
           let finalSummary = rollingSummary;
-          if (preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0) {
+          if (activePrep.isSplitTurn && activePrep.turnPrefixMessages.length > 0) {
             try {
               const prefixRes = await generateSummaryWithUsage(
-                preparation.turnPrefixMessages,
+                activePrep.turnPrefixMessages,
                 request.model,
                 Math.min(tightReserve, 4096),
                 request.apiKey,
@@ -419,8 +732,8 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
           notify("Session compacted using a chunked summary.", "info");
           return {
             summary: finalSummary + opsSuffix,
-            firstKeptEntryId: preparation.firstKeptEntryId,
-            tokensBefore: preparation.tokensBefore,
+            firstKeptEntryId: activePrep.firstKeptEntryId,
+            tokensBefore: activePrep.tokensBefore,
             details: { readFiles, modifiedFiles },
           };
         }
@@ -433,14 +746,14 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
       notify("Session compacted with a partial summary (older messages were dropped to fit the context limit).", "warning");
       return {
         summary: `${cleaned}\n\n[Note: summary was truncated at the output limit; older messages were dropped to continue.]${opsSuffix}`,
-        firstKeptEntryId: preparation.firstKeptEntryId,
-        tokensBefore: preparation.tokensBefore,
+        firstKeptEntryId: activePrep.firstKeptEntryId,
+        tokensBefore: activePrep.tokensBefore,
         details: { readFiles, modifiedFiles },
       };
     }
 
     notify("Session compacted by dropping older messages after summarization hit the limit.", "warning");
-    return buildDeterministicCheckpoint(preparation);
+    return buildDeterministicCheckpoint(activePrep);
   };
 }
 

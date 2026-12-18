@@ -11,6 +11,7 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { registerToolView, shortPath } from "./tool-view";
+import { createWhatsNewCardComponent, type WhatsNewCardSpec } from "./whats-new";
 import { CLI_VERSION } from "./version";
 
 /** Structural subset of pi's `Theme` class actually used for styling. */
@@ -247,6 +248,8 @@ export interface CreateHeaderExtensionOptions {
   startupNotes?: string[];
   /** Framed What's New card shown prominently above startup notes until the first prompt. */
   whatsNewCard?: string;
+  /** Structured What's New card spec so the TUI widget re-layouts cleanly on terminal resize. */
+  whatsNewSpec?: WhatsNewCardSpec;
   /**
    * In-TUI pre-update What's New offer when a newer CLI version is available.
    * Shown once per release after the TUI loads (never before launch and never
@@ -255,6 +258,8 @@ export interface CreateHeaderExtensionOptions {
   updateOffer?: {
     latest: string;
     card: string;
+    /** Structured card spec for responsive terminal resize re-layout. */
+    spec?: WhatsNewCardSpec;
     /** Called when the offer is actually displayed inside the TUI (marks it seen). */
     onShown?: () => void;
     onAccept: () => void;
@@ -278,6 +283,7 @@ export function createHeaderExtension(opts: CreateHeaderExtensionOptions): Inlin
   // fire at most once per CLI launch.
   let notes = opts.startupNotes;
   let whatsNewCard = opts.whatsNewCard;
+  let whatsNewSpec = opts.whatsNewSpec;
   let updateOffer = opts.updateOffer;
   let deferredInitialMessage = opts.deferredInitialMessage;
   let bgUpdateAttached = false;
@@ -355,9 +361,11 @@ export function createHeaderExtension(opts: CreateHeaderExtensionOptions): Inlin
           updateOffer = undefined;
           deferredInitialMessage = undefined;
           whatsNewCard = undefined; // never show two What's New cards on the same launch
+          whatsNewSpec = undefined;
           offer.onShown?.();
-          const cardText = offer.card.replace(/^\n+|\n+$/g, "");
-          ctx.ui.setWidget(WHATS_NEW_WIDGET, (_tui: unknown, theme: ThemeLike) => new Text(theme.fg("accent", cardText), 1, 0));
+          ctx.ui.setWidget(WHATS_NEW_WIDGET, (_tui: unknown, theme: ThemeLike) =>
+            createWhatsNewCardComponent(offer.spec ?? offer.card, theme),
+          );
           const continueLabel = `Keep working on ${CLI_VERSION} (updates in background)`;
           const updateLabel = `Update to ${offer.latest} and start now`;
           const finishContinue = () => {
@@ -379,10 +387,13 @@ export function createHeaderExtension(opts: CreateHeaderExtensionOptions): Inlin
             .catch(() => {
               finishContinue();
             });
-        } else if (whatsNewCard) {
-          const cardText = whatsNewCard.replace(/^\n+|\n+$/g, "");
+        } else if (whatsNewSpec || whatsNewCard) {
+          const cardSource = whatsNewSpec ?? whatsNewCard!;
+          whatsNewSpec = undefined;
           whatsNewCard = undefined;
-          ctx.ui.setWidget(WHATS_NEW_WIDGET, (_tui: unknown, theme: ThemeLike) => new Text(theme.fg("accent", cardText), 1, 0));
+          ctx.ui.setWidget(WHATS_NEW_WIDGET, (_tui: unknown, theme: ThemeLike) =>
+            createWhatsNewCardComponent(cardSource, theme),
+          );
           clearWhatsNewEsc();
           if (typeof ctx.ui.onTerminalInput === "function") {
             unsubWhatsNewEsc = ctx.ui.onTerminalInput((data: string) => {

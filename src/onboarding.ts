@@ -42,6 +42,17 @@ export const FIRST_TASK_EXPERIMENT = "retain.first_task";
 
 const PROJECT_MARKERS = [".git", "package.json", "pyproject.toml", "Cargo.toml", "go.mod", "pom.xml", "Gemfile", "composer.json"];
 
+export type FolderKind = "project" | "empty" | "general";
+
+function samePath(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
+}
+
 /** True when `cwd` looks like an existing project (git repo or common manifest). The home directory never counts. */
 export function looksLikeProject(cwd: string, home: string = homedir()): boolean {
   try {
@@ -51,6 +62,18 @@ export function looksLikeProject(cwd: string, home: string = homedir()): boolean
   } catch {
     return false;
   }
+}
+
+/** Classify `cwd` by directory name and manifest presence only (never reads file contents). */
+export function classifyFolder(cwd: string = process.cwd(), home: string = homedir()): FolderKind {
+  if (looksLikeProject(cwd, home)) return "project";
+  if (samePath(cwd, home) || samePath(cwd, join(home, "Desktop")) || samePath(cwd, join(home, "Downloads"))) {
+    return "general";
+  }
+  try {
+    if (readdirSync(cwd).every((f) => f === ".DS_Store")) return "empty";
+  } catch {}
+  return "general";
 }
 
 export const FIRST_TASK_PROJECT_TEXT = `

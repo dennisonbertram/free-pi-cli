@@ -65,9 +65,10 @@ import { CLI_VERSION } from "./version";
 import {
   formatWhatsNewCard,
   markUpdateWhatsNewSeen,
-  maybeWhatsNew,
+  maybeWhatsNewSpec,
   shouldOfferUpdateWhatsNew,
   whatsNewForUpdate,
+  type WhatsNewCardSpec,
 } from "./whats-new";
 import {
   fetchRefillStats,
@@ -466,7 +467,7 @@ async function handleVersionAction(
 ): Promise<{
   code?: number;
   updateLatest?: string;
-  updateOfferSpec?: { latest: string; card: string };
+  updateOfferSpec?: { latest: string; card: string; spec: WhatsNewCardSpec };
   /** Deferred until startup finishes and the final account is known (avoids competing installs). */
   backgroundUpdateLatest?: string;
 }> {
@@ -479,17 +480,18 @@ async function handleVersionAction(
       shouldOfferUpdateWhatsNew(latest, deps.agentDir);
 
     if (shouldOffer) {
-      const card = formatWhatsNewCard({
+      const spec: WhatsNewCardSpec = {
         title: `What's new in Freepi ${latest}`,
         subtitle: `You're on ${CLI_VERSION} — update now or keep working.`,
         entries:
           offerEntries.length > 0
             ? offerEntries
             : [{ version: latest, highlights: [`Freepi ${latest} is available now.`] }],
-      });
+      };
+      const card = formatWhatsNewCard(spec);
       // Shown inside the TUI once it loads — never printed before launch.
       // Marked seen inside header.ts when actually presented so an aborted startup never consumes it.
-      return { updateLatest: latest, updateOfferSpec: { latest, card } };
+      return { updateLatest: latest, updateOfferSpec: { latest, card, spec } };
     }
 
     // Non-blocking path: defer staging until startup finishes and the final account is known.
@@ -647,7 +649,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   let versionCheck = await checkVersion(jwt);
   /** Set when a newer version exists and self-update fell back to notifying. */
   let updateLatest: string | undefined;
-  let updateOfferSpec: { latest: string; card: string } | undefined;
+  let updateOfferSpec: { latest: string; card: string; spec: WhatsNewCardSpec } | undefined;
   let backgroundUpdateLatest: string | undefined;
   let versionHandled = false;
   if (versionCheck.action === "block") {
@@ -1287,7 +1289,8 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   // After an update, show a framed what's-new card once inside the TUI (never
   // doubled with an in-TUI pre-update offer on the same launch, and only once
   // startup has passed all abortable prompts).
-  const whatsNewCard = updateOfferSpec ? undefined : maybeWhatsNew(CLI_VERSION, deps.agentDir);
+  const whatsNewSpec = updateOfferSpec ? undefined : maybeWhatsNewSpec(CLI_VERSION, deps.agentDir);
+  const whatsNewCard = whatsNewSpec ? formatWhatsNewCard(whatsNewSpec) : undefined;
 
   // Dispatch at most one background update once the final account and versionCheck are settled.
   const backgroundUpdate =
@@ -1316,10 +1319,12 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       updateLatest,
       serverWhatsNew: versionCheck.whatsNew,
       whatsNewCard,
+      whatsNewSpec,
       updateOffer: updateOfferSpec
         ? {
             latest: updateOfferSpec.latest,
             card: updateOfferSpec.card,
+            spec: updateOfferSpec.spec,
             onShown: () => markUpdateWhatsNewSeen(updateOfferSpec!.latest, deps.agentDir),
             onAccept: () => {
               userRequestedUpdateVersion = updateOfferSpec!.latest;

@@ -14,6 +14,7 @@ import {
   guardSecretShieldRuntime,
   SecretShield,
 } from "../src/secret-shield";
+import { createSecretShieldExtension, SECRET_SHIELD_STATUS_KEY } from "../src/secret-shield-ext";
 import { SecretVault } from "../src/secret-vault";
 
 function tmpDir(): string {
@@ -245,5 +246,44 @@ describe("cli-config secretShield & prompt key parser", () => {
     expect(choice).toBe("enable");
     expect(written.join("")).toContain("Secret Shield enabled");
     expect(written.join("").endsWith("\n\n")).toBe(true);
+  });
+
+  test("bare /secret-shield command toggles ON/OFF and updates footer badge", async () => {
+    const vault = new SecretVault(join(tmpDir(), "v.json"), { persist: false });
+    const shield = new SecretShield({ vault, enabled: true });
+    let handler: ((args: string, ctx: any) => Promise<void>) | undefined;
+    const ext = createSecretShieldExtension(shield);
+    const factory = typeof ext === "function" ? ext : ext.factory;
+    factory({
+      on() {},
+      registerCommand(name: string, def: { handler: (args: string, ctx: any) => Promise<void> }) {
+        if (name === "secret-shield") handler = def.handler;
+      },
+    } as any);
+
+    const statuses: Array<string | undefined> = [];
+    const notices: string[] = [];
+    const ctx = {
+      ui: {
+        setStatus: (key: string, text: string | undefined) => {
+          if (key === SECRET_SHIELD_STATUS_KEY) statuses.push(text);
+        },
+        notify: (msg: string) => notices.push(msg),
+      },
+    };
+
+    expect(handler).toBeDefined();
+    await handler!("", ctx);
+    expect(shield.isEnabled()).toBe(false);
+    expect(statuses.at(-1)).toBeUndefined();
+    expect(notices.at(-1)).toContain("Secret Shield OFF");
+
+    await handler!("", ctx);
+    expect(shield.isEnabled()).toBe(true);
+    expect(statuses.at(-1)).toBe("● shield");
+    expect(notices.at(-1)).toContain("Secret Shield ON");
+
+    await handler!("status", ctx);
+    expect(notices.at(-1)).toContain("Secret Shield: ON");
   });
 });

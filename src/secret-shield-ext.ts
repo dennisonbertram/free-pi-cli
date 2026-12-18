@@ -57,11 +57,23 @@ export function createSecretShieldExtension(shield?: SecretShield): InlineExtens
             return;
           }
           const sub = (args ?? "").trim().toLowerCase();
+          if (sub === "" || sub === "toggle") {
+            const next = !shield.isEnabled();
+            shield.setEnabled(next);
+            syncBadge(lastUi);
+            ctx.ui.notify(
+              next
+                ? "Secret Shield ON (best-effort local protection: strips API keys, private keys & seed phrases before leaving your machine)."
+                : "Secret Shield OFF for new messages. Existing placeholders still restore locally. Run /secret-shield to turn back on.",
+              "info",
+            );
+            return;
+          }
           if (sub === "on" || sub === "enable") {
             shield.setEnabled(true);
             syncBadge(lastUi);
             ctx.ui.notify(
-              "Secret Shield enabled (best-effort local protection: strips API keys, private keys & seed phrases before leaving your machine).",
+              "Secret Shield ON (best-effort local protection: strips API keys, private keys & seed phrases before leaving your machine).",
               "info",
             );
             return;
@@ -69,7 +81,7 @@ export function createSecretShieldExtension(shield?: SecretShield): InlineExtens
           if (sub === "off" || sub === "disable") {
             shield.setEnabled(false);
             syncBadge(lastUi);
-            ctx.ui.notify("Secret Shield disabled for new messages. Existing placeholders still restore locally.", "info");
+            ctx.ui.notify("Secret Shield OFF for new messages. Existing placeholders still restore locally.", "info");
             return;
           }
           if (sub === "clear" || sub === "reset") {
@@ -80,7 +92,7 @@ export function createSecretShieldExtension(shield?: SecretShield): InlineExtens
           const state = shield.isEnabled() ? "ON" : "OFF";
           const count = shield.vault.count();
           ctx.ui.notify(
-            `Secret Shield: ${state} · ${count} local ${count === 1 ? "secret" : "secrets"} vaulted · usage: /secret-shield [on|off|clear]`,
+            `Secret Shield: ${state} · ${count} local ${count === 1 ? "secret" : "secrets"} vaulted · usage: /secret-shield [on|off|status|clear]`,
             "info",
           );
         },

@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  createWhatsNewCardComponent,
   formatWhatsNewCard,
   markUpdateWhatsNewSeen,
   maybeWhatsNew,
@@ -118,5 +119,43 @@ describe("pre-update whats-new & offer helpers", () => {
     expect(parseUpdateOfferKey("n")).toBe("continue");
     expect(parseUpdateOfferKey("\x03")).toBe("aborted");
     expect(parseUpdateOfferKey("x")).toBeUndefined();
+  });
+
+  test("createWhatsNewCardComponent re-layouts cleanly across terminal resizes without breaking borders", () => {
+    const theme = { fg: (_c: string, text: string) => text };
+    const comp = createWhatsNewCardComponent(
+      {
+        title: "What's new in Freepi 0.6.40 (since 0.6.37)",
+        entries: [
+          {
+            version: "0.6.40",
+            highlights: [
+              "Client-side Secret Shield (/secret-shield): strips API keys and restores them locally.",
+              "VeryLongTokenWithoutSpaces https://freepi.ai/some/very/long/path/that/must/wrap/cleanly",
+            ],
+          },
+        ],
+        footer: "Press Esc to dismiss · /whats-new anytime",
+      },
+      theme,
+    );
+
+    for (const width of [100, 62, 44, 28, 120]) {
+      const lines = comp.render(width);
+      expect(lines.length).toBeGreaterThanOrEqual(5);
+      expect(lines[0]!.startsWith(" ╭─")).toBe(true);
+      expect(lines[0]!.endsWith("╮")).toBe(true);
+      expect(lines.at(-1)!.startsWith(" ╰")).toBe(true);
+      expect(lines.at(-1)!.endsWith("╯")).toBe(true);
+      const expectedLineWidth = lines[0]!.length;
+      for (const line of lines) {
+        expect(line.length).toBeLessThanOrEqual(width);
+        expect(line.length).toBe(expectedLineWidth);
+      }
+      for (const middle of lines.slice(1, -1)) {
+        expect(middle.startsWith(" │ ")).toBe(true);
+        expect(middle.endsWith(" │")).toBe(true);
+      }
+    }
   });
 });

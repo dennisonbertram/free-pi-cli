@@ -30,6 +30,7 @@ import { getConfigPath } from "./paths";
 import { createVisionToolExtension, VISION_TOOL_NAME } from "./vision-tool";
 import { createScreenshotToolExtension, SCREENSHOT_TOOL_NAME } from "./screenshot-tool";
 import { createPreview3dToolExtension, PREVIEW_3D_TOOL_NAME } from "./render-3d";
+import { createMobileDeviceToolExtension, MOBILE_DEVICE_TOOL_NAME } from "./mobile-tool";
 import { defaultPasteCacheDir } from "./image-paste";
 import { createSvgToolExtension, SVG_TOOL_NAME } from "./svg-tool";
 import { createTweetToolExtension, TWEET_TOOL_NAME } from "./tweet-tool";
@@ -66,7 +67,7 @@ import { installPastePolish } from "./paste-polish";
 import { stackSkillPaths } from "./stack-skills";
 import { createToolGuardExtension } from "./tool-guard";
 import { installBugHandler } from "./bug-report";
-import { installBottomPin, installCompactUserMessages, installEditorPlaceholder, installFooterRightAlign, installModelStatus, installWidthGuard } from "./footer-align";
+import { inputPlaceholderForFolder, installBottomPin, installCompactUserMessages, installEditorPlaceholder, installFooterRightAlign, installModelStatus, installWidthGuard } from "./footer-align";
 import { createGuestNotesExtension } from "./guest-handoff";
 import { createSourceQuestionExtension } from "./source-question";
 import { createFreePiCommandsExtension, createGuestLoginExtension, installImportHandler, installLoginHandler, installLogoutHandler } from "./commands";
@@ -76,6 +77,7 @@ import { getToolModePath } from "./paths";
 import { installModelPicker, orderPicker, setPickerEntries } from "./model-picker";
 import { createHeaderExtension, FREE_LABEL, freeModelBase } from "./header";
 import type { ChangelogEntry } from "./changelog";
+import type { WhatsNewCardSpec } from "./whats-new";
 import type { BackgroundUpdateStatus } from "./self-update";
 import { createYearRecapExtension } from "./year-recap";
 import { resolveFreePiScope } from "./provider-lock";
@@ -139,10 +141,13 @@ export interface LaunchOptions {
   serverWhatsNew?: ChangelogEntry[];
   /** Framed What's New card shown after upgrading until the first prompt. */
   whatsNewCard?: string;
+  /** Structured What's New card spec so the TUI widget re-layouts cleanly on terminal resize. */
+  whatsNewSpec?: WhatsNewCardSpec;
   /** In-TUI pre-update What's New offer when a newer CLI version is available. */
   updateOffer?: {
     latest: string;
     card: string;
+    spec?: WhatsNewCardSpec;
     onShown?: () => void;
     onAccept: () => void;
     onDecline: () => Promise<{ version: string; status: BackgroundUpdateStatus }> | undefined;
@@ -347,6 +352,7 @@ export const ALLOWED_TOOL_NAMES: readonly string[] = [
   VISION_TOOL_NAME,
   SCREENSHOT_TOOL_NAME,
   PREVIEW_3D_TOOL_NAME,
+  MOBILE_DEVICE_TOOL_NAME,
   SVG_TOOL_NAME,
   TWEET_TOOL_NAME,
   ARTIFACT_TOOL_NAME,
@@ -370,6 +376,7 @@ export const FREE_PI_SERVER_TOOLS: readonly string[] = [
   VISION_TOOL_NAME,
   SCREENSHOT_TOOL_NAME,
   PREVIEW_3D_TOOL_NAME,
+  MOBILE_DEVICE_TOOL_NAME,
   SVG_TOOL_NAME,
   // create_artifact is local-only since 2026-11-24, but stays: by owner rule (2026-11-17) our tools mean ads on a BYO turn.
   ARTIFACT_TOOL_NAME,
@@ -860,6 +867,7 @@ export function buildRuntimeOptions(
     updateLatest: opts.updateLatest,
     startupNotes: opts.startupNotes,
     whatsNewCard: opts.whatsNewCard,
+    whatsNewSpec: opts.whatsNewSpec,
     updateOffer: opts.updateOffer,
     deferredInitialMessage: opts.updateOffer ? opts.initialMessage : undefined,
     backgroundUpdate: opts.backgroundUpdate,
@@ -995,6 +1003,7 @@ export function buildRuntimeOptions(
     visionToolExtension,
     createScreenshotToolExtension(),
     createPreview3dToolExtension(),
+    createMobileDeviceToolExtension(),
     svgToolExtension,
     tweetToolExtension,
     stackToolExtension,
@@ -1399,8 +1408,15 @@ export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { mo
     return { name, free: freeModelBase(name) !== undefined };
   });
   // Only free-pi's own models get the "✓ Model set to <name>" wording; a BYO pick keeps its own notice (byo.ts).
-  installModelStatus(mode, (id) => pickerModelName(opts, id, runtime.session?.model?.provider));
-  installEditorPlaceholder(mode);
+  installModelStatus(
+    mode,
+    (id) => pickerModelName(opts, id, runtime.session?.model?.provider),
+    () => {
+      const s = runtime.session as { messages?: unknown[]; state?: { messages?: unknown[] } } | undefined;
+      return (s?.messages?.length ?? s?.state?.messages?.length ?? 0) > 0;
+    },
+  );
+  installEditorPlaceholder(mode, inputPlaceholderForFolder(cwd));
   installPastePolish(mode);
   installStartupNewlineGuard(mode);
   installCompactUserMessages(UserMessageComponent);

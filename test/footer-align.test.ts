@@ -1,7 +1,23 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { freeModelBase } from "../src/header";
-import { bottomPadding, installBottomPin, footerLines, shortModelName, installEditorPlaceholder, installFooterRightAlign, withPlaceholder } from "../src/footer-align";
+import {
+  bottomPadding,
+  installBottomPin,
+  footerLines,
+  shortModelName,
+  INPUT_PLACEHOLDER,
+  INPUT_PLACEHOLDER_EMPTY,
+  INPUT_PLACEHOLDER_GENERAL,
+  inputPlaceholderForFolder,
+  installEditorPlaceholder,
+  installFooterRightAlign,
+  STEER_PLACEHOLDER,
+  withPlaceholder,
+} from "../src/footer-align";
 
 const dim = (s: string) => `\x1b[2m${s}\x1b[22m`;
 const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
@@ -199,6 +215,48 @@ describe("input placeholder", () => {
     text = "hi";
     expect(m.defaultEditor.render(80)).toEqual(rows);
   });
+
+  test("inputPlaceholderForFolder tailors hint for project, empty, home, and general folders", () => {
+    const root = mkdtempSync(join(tmpdir(), "free-pi-placeholder-"));
+    try {
+      const home = join(root, "home");
+      const proj = join(root, "proj");
+      const empty = join(root, "empty");
+      const dsOnly = join(root, "ds-only");
+      const general = join(root, "general");
+      const desktop = join(home, "Desktop");
+      const downloads = join(home, "Downloads");
+      for (const dir of [home, proj, empty, dsOnly, general, desktop, downloads]) {
+        mkdirSync(dir, { recursive: true });
+      }
+      writeFileSync(join(proj, "package.json"), "{}");
+      writeFileSync(join(dsOnly, ".DS_Store"), "");
+      writeFileSync(join(general, "notes.txt"), "hi");
+      // Home never counts as a project even if a manifest exists there.
+      writeFileSync(join(home, "package.json"), "{}");
+
+      expect(inputPlaceholderForFolder(proj, home)).toBe('Try "explain this repo" · /help for commands');
+      expect(inputPlaceholderForFolder(empty, home)).toBe('Try "build a small web app" · /help for commands');
+      expect(inputPlaceholderForFolder(dsOnly, home)).toBe(INPUT_PLACEHOLDER_EMPTY);
+      expect(inputPlaceholderForFolder(home, home)).toBe('Try "check disk & memory" or "start a new project" · /help for commands');
+      expect(inputPlaceholderForFolder(desktop, home)).toBe(INPUT_PLACEHOLDER_GENERAL);
+      expect(inputPlaceholderForFolder(downloads, home)).toBe(INPUT_PLACEHOLDER_GENERAL);
+      expect(inputPlaceholderForFolder(general, home)).toBe(INPUT_PLACEHOLDER_GENERAL);
+      expect(inputPlaceholderForFolder("C:\\Users\\alice", "C:\\Users\\alice")).toBe(INPUT_PLACEHOLDER_GENERAL);
+      expect(INPUT_PLACEHOLDER).toBe('Try "explain this repo" · /help for commands');
+
+      const m = {
+        session: { isStreaming: false },
+        defaultEditor: { render: (_w: number) => ["───", "▌" + " ".repeat(60), "───"], getText: () => "" },
+      };
+      installEditorPlaceholder(m, inputPlaceholderForFolder(empty, home));
+      expect(strip(m.defaultEditor.render(80)[1]!)).toContain(INPUT_PLACEHOLDER_EMPTY);
+      m.session.isStreaming = true;
+      expect(strip(m.defaultEditor.render(80)[1]!)).toContain(STEER_PLACEHOLDER);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("model status", () => {
@@ -216,6 +274,14 @@ describe("model status", () => {
     installModelStatus(m, names);
     m.showStatus("Model: flash");
     expect(shown).toEqual(["✓ Model set to DeepSeek V4 Flash"]);
+
+    const mid: string[] = [];
+    const mMid = { showStatus: (s: string) => mid.push(s) };
+    installModelStatus(mMid, names, () => true);
+    mMid.showStatus("Model: flash");
+    expect(mid).toEqual([
+      "✓ Model set to DeepSeek V4 Flash · switching models reloads the prompt cache on your next message (/new starts fresh)",
+    ]);
   });
 });
 

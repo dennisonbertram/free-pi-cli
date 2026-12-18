@@ -123,7 +123,7 @@ describe("model-switch warnings", () => {
     await check(guard, flash, "s1", 30_000, a.select);
     expect(await check(guard, astra, "s1", 30_000, a.select)).toBe("send");
     expect(a.titles).toEqual([
-      "You switched to GPT-6.2 Astra. This first message sends the whole conversation again: about 7,000 credits. Send it?",
+      "You switched to GPT-6.2 Astra. This first message reloads the prompt cache and sends the whole conversation again: about 7,000 credits. Send it?",
     ]);
   });
 
@@ -169,7 +169,7 @@ describe("model-switch warnings", () => {
     await check(guard, astra, "s1", 5_000, a.select); // first model of the session (2,000 credits: no question)
     expect(await check(guard, flash, "s1", 30_000, a.select, notify)).toBe("send");
     expect(notes).toEqual([
-      "You switched to DeepSeek V4 Flash. This first message sends the whole conversation again (about 30,000 tokens), so it uses more of today's credits than usual. /new starts fresh.",
+      "You switched to DeepSeek V4 Flash. This first message reloads the prompt cache and sends the whole conversation again (about 30,000 tokens), so it uses more of today's credits than usual. /new starts fresh.",
     ]);
     expect(a.titles).toEqual([]); // a notice, never a question
     // Once per (session, model): even a later switch back to it does not repeat.
@@ -202,7 +202,7 @@ describe("model-switch warnings", () => {
     await check(guard, flash, "s1", 30_000, a.select);
     expect(await check(guard, astra, "s1", 65_000, a.select)).toBe("send");
     expect(a.titles).toHaveLength(2);
-    expect(a.titles[1]).toBe("You switched to GPT-6.2 Astra. This first message sends the whole conversation again: about 14,000 credits. Send it?");
+    expect(a.titles[1]).toBe("You switched to GPT-6.2 Astra. This first message reloads the prompt cache and sends the whole conversation again: about 14,000 credits. Send it?");
   });
 });
 

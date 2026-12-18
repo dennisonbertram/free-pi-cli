@@ -132,7 +132,7 @@ export function createBigTurnGuard(opts: { providerName: string; models: () => C
         const offerCompact = canCompact === true && inputTokens >= COMPACT_OFFER_MIN_TOKENS;
         const answer = await select(
           switchResend
-            ? `You switched to ${entry.display_name ?? entry.name}. This first message sends the whole conversation again: about ${estimate.toLocaleString("en-US")} credits. Send it?`
+            ? `You switched to ${entry.display_name ?? entry.name}. This first message reloads the prompt cache and sends the whole conversation again: about ${estimate.toLocaleString("en-US")} credits. Send it?`
             : `This message will use about ${estimate.toLocaleString("en-US")} credits (${Math.round((estimate * 100) / balance)}% of your premium balance). Send it?`,
           offerCompact ? [COMPACT, SEND, FRESH, CANCEL] : [SEND, FRESH, CANCEL],
         );
@@ -147,7 +147,7 @@ export function createBigTurnGuard(opts: { providerName: string; models: () => C
       if (entry?.access === "free" && afterSwitch && inputTokens >= SWITCH_MIN_TOKENS && !notified.has(key)) {
         notified.add(key);
         const n = (Math.round(inputTokens / 1_000) * 1_000).toLocaleString("en-US");
-        notify?.(`You switched to ${entry.display_name ?? entry.name}. This first message sends the whole conversation again (about ${n} tokens), so it uses more of today's credits than usual. /new starts fresh.`, "info");
+        notify?.(`You switched to ${entry.display_name ?? entry.name}. This first message reloads the prompt cache and sends the whole conversation again (about ${n} tokens), so it uses more of today's credits than usual. /new starts fresh.`, "info");
       } else {
         maybeWarnLongSession();
       }

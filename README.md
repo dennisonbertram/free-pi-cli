@@ -66,6 +66,10 @@ To sign out, run `npx free-pi-cli logout`. When it can reach the server that iss
 
 Ads shown in the terminal and a daily free allowance cover the cost of the models. When you use up the allowance you can wait for the next day or buy credits.
 
+### How do I buy credits over SSH?
+
+Run `/buy-credits` in your session. If a purchase URL appears, open it in a browser on your own device. Keep the link private. After checkout, use `/usage` to check your purchased balance before starting another payment.
+
 ### What models are available?
 
 The list changes. Run `/model` to see what you can use right now. Particle-1 is the default; other examples in the catalog include DeepSeek V4 Pro, DeepSeek V4.1 Flash, Claude Haiku 5.5, GPT-6 Luna, GPT-6.1 Terra, GPT-OSS 120B, GLM 5.3 Flash, Kimi K3.1 Pro, MiMo V2.6 Flash, Qwen3.5 35B, Solar Pro 4 and Muse Spark Open. Larger models use your daily allowance faster.

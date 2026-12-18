@@ -8,7 +8,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgentSessionFromServices, createAgentSessionServices, SessionManager } from "@earendil-works/pi-coding-agent";
-import { BRIEF_INSTRUCTIONS } from "../src/compact-fallback";
+import { BRIEF_INSTRUCTIONS, MAX_SUMMARY_CHUNKS, TIGHT_RESERVE_TOKENS, buildDeterministicCheckpoint, splitMessagesIntoChunks } from "../src/compact-fallback";
 import { buildRuntimeOptions, type LaunchOptions } from "../src/pi-launch";
 import { PROVIDER_NAME } from "../src/provider";
 
@@ -36,16 +36,32 @@ afterEach(() => {
   for (const c of cleanup.splice(0)) c();
 });
 
-/** Session with a long history; the stub answers each summary request with the scripted finish reasons in order. */
-async function setup(finishes: Array<"stop" | "length">) {
-  const requests: Array<{ raw: string; headers: Headers }> = [];
+function makeUiContext(notices: Array<{ message: string; level?: string }>) {
+  return {
+    notify: (message: string, level?: string) => notices.push({ message, level }),
+    setWidget: () => {},
+    setStatus: () => {},
+    setHeader: () => {},
+    setHiddenThinkingLabel: () => {},
+    onTerminalInput: () => () => {},
+  } as never;
+}
+
+/** Session with a long history; the stub answers each summary request with the scripted responses in order. */
+type ScriptedReply = "stop" | "length" | { finish: "stop" | "length"; text: string } | { status: number; body: unknown };
+async function setup(script: Array<ScriptedReply>) {
+  const requests: Array<{ raw: string; parsed: Record<string, unknown>; headers: Headers }> = [];
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
       if (new URL(req.url).pathname !== "/v1/chat/completions") return new Response("nf", { status: 404 });
       const raw = await req.text();
-      requests.push({ raw, headers: req.headers });
-      return reply(finishes[requests.length - 1] ?? "length", "SUMMARY TEXT");
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      requests.push({ raw, parsed, headers: req.headers });
+      const entry = script[requests.length - 1] ?? "length";
+      if (typeof entry === "string") return reply(entry, "SUMMARY TEXT");
+      if ("status" in entry) return Response.json(entry.body, { status: entry.status });
+      return reply(entry.finish, entry.text);
     },
   });
   cleanup.push(() => void server.stop(true));
@@ -58,7 +74,7 @@ async function setup(finishes: Array<"stop" | "length">) {
   const { session } = await createAgentSessionFromServices({ services, sessionManager, tools: [...tools], model });
   const notices: Array<{ message: string; level?: string }> = [];
   await session.bindExtensions({
-    uiContext: { notify: (message: string, level?: string) => notices.push({ message, level }) } as never,
+    uiContext: makeUiContext(notices),
   });
   cleanup.push(() => session.dispose());
   const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -86,24 +102,149 @@ describe("automatic compaction whose summary hits the output token cap", () => {
     expect(t.requests.length).toBe(2); // the capped attempt plus exactly one retry
     const retry = t.requests[1]!;
     expect(retry.raw).toContain(BRIEF_INSTRUCTIONS);
+    expect((retry.parsed.max_tokens as number | undefined) ?? 0).toBeLessThanOrEqual(Math.floor(0.8 * TIGHT_RESERVE_TOKENS));
+    expect(retry.parsed.reasoning).toBeUndefined();
     // pi's request path: the login credential and session headers are still attached.
     expect(retry.headers.get("authorization")).toBe("Bearer test-jwt");
     expect(retry.headers.get("x-session-id")).toBe("sess-1");
-    expect(t.notices.some((n) => /compacted with a shorter summary/i.test(n.message))).toBe(true);
+    expect(t.notices.some((n) => n.message === "Session compacted with a shorter summary.")).toBe(true);
   });
 
-  test("when the retry is capped too: stops after two calls and names the next step", async () => {
+  test("threshold compaction shorter-summary retry includes resend hint", async () => {
+    const t = await setup(["length", "stop"]);
+    await (t.session as any)._runAutoCompaction("threshold", false);
+    await t.waitFor(() => t.compactionEntries().length > 0);
+
+    expect(t.compactionEntries()).toHaveLength(1);
+    expect(t.notices.some((n) => n.message === "Session compacted with a shorter summary. Send your last message again to continue.")).toBe(true);
+  });
+
+  test("when the retry is capped too: recovers with usable partial summary instead of leaving the session stuck", async () => {
     const t = await setup(["length", "length", "length"]);
     await (t.session as any)._runAutoCompaction("overflow", false);
-    await t.waitFor(() => t.notices.some((n) => n.level === "warning"));
-    await Bun.sleep(300); // a loop would show up as a third request
+    await t.waitFor(() => t.compactionEntries().length > 0);
+    await Bun.sleep(150);
 
-    expect(t.requests.length).toBe(2);
-    expect(t.compactionEntries()).toHaveLength(0);
+    // Bounded calls (initial + tight retry + at most 1 failed chunk attempt) and session is compacted.
+    expect(t.requests.length).toBeLessThanOrEqual(3);
+    const entries = t.compactionEntries() as Array<{ summary: string }>;
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.summary).toContain("SUMMARY TEXT");
+    expect(entries[0]!.summary).toContain("truncated at the output limit");
     const warning = t.notices.filter((n) => n.level === "warning");
     expect(warning).toHaveLength(1);
-    expect(warning[0]!.message).toContain("/new");
-    expect(warning[0]!.message).toContain("/compact");
+    expect(warning[0]!.message).toContain("partial summary");
+  });
+
+  test("recovers via chunked summarization when single-shot retry fails with length and chunks succeed", async () => {
+    const t = await setup([
+      { finish: "length", text: "" },
+      { finish: "length", text: "" },
+      { finish: "stop", text: "CHUNK 1 SUMMARY" },
+      { finish: "stop", text: "CHUNK 2 SUMMARY" },
+      { finish: "stop", text: "CHUNK 3 SUMMARY" },
+    ]);
+    await (t.session as any)._runAutoCompaction("threshold", false);
+    await t.waitFor(() => t.compactionEntries().length > 0);
+
+    const entries = t.compactionEntries() as Array<{ summary: string }>;
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.summary).toContain("CHUNK 3 SUMMARY");
+    expect(t.requests.length).toBeLessThanOrEqual(2 + MAX_SUMMARY_CHUNKS);
+    expect(t.notices.some((n) => /chunked summary/i.test(n.message))).toBe(true);
+  });
+
+  test("falls back to deterministic checkpoint dropping oldest messages when all summary calls return empty", async () => {
+    const t = await setup([
+      { finish: "length", text: "" },
+      { finish: "length", text: "" },
+      { finish: "length", text: "" },
+    ]);
+    await (t.session as any)._runAutoCompaction("overflow", false);
+    await t.waitFor(() => t.compactionEntries().length > 0);
+
+    const entries = t.compactionEntries() as Array<{ summary: string }>;
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.summary).toContain("## Checkpoint");
+    expect(entries[0]!.summary).toContain("dropped");
+    expect(t.notices.some((n) => n.level === "warning" && /dropping older messages/i.test(n.message))).toBe(true);
+  });
+
+  test("full overflow recovery inside prompt() compacts via fallback and continues the interrupted turn", async () => {
+    const requests: Array<{ isSummary: boolean }> = [];
+    let call = 0;
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        if (new URL(req.url).pathname !== "/v1/chat/completions") return new Response("nf", { status: 404 });
+        const raw = await req.text();
+        const isSummary = raw.includes("conversation to summarize");
+        requests.push({ isSummary });
+        call++;
+        if (call === 1) {
+          return Response.json({ error: { message: "prompt is too long: 430000 tokens > 420000 maximum" } }, { status: 400 });
+        }
+        if (isSummary) {
+          // First summary hits length; retry with brevity instruction succeeds.
+          const isBrief = raw.includes(BRIEF_INSTRUCTIONS);
+          return reply(isBrief ? "stop" : "length", isBrief ? "SHORT RECOVERY SUMMARY" : "TOO LONG");
+        }
+        return reply("stop", "CONTINUED ANSWER AFTER COMPACT");
+      },
+    });
+    cleanup.push(() => void server.stop(true));
+
+    const opts: LaunchOptions = { baseUrl: server.url.toString().replace(/\/$/, ""), jwt: "test-jwt", agentDir: tmp("fp-cf-ov-agentdir-"), models: [{ id: "particle", name: "Particle" }] };
+    const cwd = tmp("fp-cf-ov-cwd-");
+    const { settingsManager, resourceLoaderOptions, tools } = buildRuntimeOptions(opts, "sess-ov");
+    const services = await createAgentSessionServices({ cwd, agentDir: opts.agentDir, settingsManager, resourceLoaderOptions });
+    const sessionManager = SessionManager.inMemory(cwd);
+    const model = services.modelRuntime.getModel(PROVIDER_NAME, "particle")!;
+    const { session } = await createAgentSessionFromServices({ services, sessionManager, tools: [...tools], model });
+    const notices: Array<{ message: string; level?: string }> = [];
+    await session.bindExtensions({ uiContext: makeUiContext(notices) });
+    cleanup.push(() => session.dispose());
+
+    const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+    const big = "word ".repeat(1_600);
+    for (let i = 0; i < 40; i++) {
+      sessionManager.appendMessage({ role: "user", content: [{ type: "text", text: `request ${i} ${big}` }], timestamp: Date.now() });
+      sessionManager.appendMessage({
+        role: "assistant", content: [{ type: "text", text: `answer ${i} ${big}` }], api: model.api, provider: model.provider, model: model.id, usage, stopReason: "stop", timestamp: Date.now(),
+      } as never);
+    }
+
+    await session.prompt("please finish the task");
+    const compactions = sessionManager.getEntries().filter((e) => e.type === "compaction");
+    expect(compactions).toHaveLength(1);
+    expect(session.getLastAssistantText()).toContain("CONTINUED ANSWER AFTER COMPACT");
+    expect(requests.filter((r) => r.isSummary)).toHaveLength(2);
+    expect(notices.some((n) => n.message === "Session compacted with a shorter summary.")).toBe(true);
+  }, 20_000);
+
+  test("splitMessagesIntoChunks and buildDeterministicCheckpoint helpers behave cleanly", () => {
+    const msgs = Array.from({ length: 7 }, (_, i) => ({
+      role: "user" as const,
+      content: [{ type: "text" as const, text: `prompt ${i}` }],
+      timestamp: i,
+    }));
+    const chunks = splitMessagesIntoChunks(msgs, 3);
+    expect(chunks.length).toBe(3);
+    expect(chunks.flat()).toHaveLength(7);
+
+    const cp = buildDeterministicCheckpoint({
+      firstKeptEntryId: "entry-9",
+      messagesToSummarize: msgs,
+      turnPrefixMessages: [],
+      isSplitTurn: false,
+      tokensBefore: 50_000,
+      fileOps: { read: new Set(["a.ts"]), edited: new Set(["b.ts"]), written: new Set() },
+      settings: { enabled: true, reserveTokens: 16384, keepRecentTokens: 20000 },
+    } as never);
+    expect(cp.firstKeptEntryId).toBe("entry-9");
+    expect(cp.summary).toContain("prompt 6");
+    expect(cp.summary).toContain("a.ts");
+    expect(cp.summary).toContain("b.ts");
   });
 });
 

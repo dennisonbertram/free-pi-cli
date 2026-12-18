@@ -58,6 +58,7 @@ import { createUpgradeNoticeExtension } from "./upgrade-notice";
 import { createOutputLimitExtension } from "./output-limit";
 import { createToolOutcomesExtension } from "./tool-outcomes";
 import { createCompactFallbackExtension } from "./compact-fallback";
+import { createReasoningStallExtension } from "./reasoning-stall";
 import { agentRulesFor } from "./agent-rules";
 import { compactionSettingsFor, createCostExperimentExtension, type CostArm } from "./cost-experiment";
 import { detectShell, shellPromptLine, type ShellKind } from "./windows-shell";
@@ -919,6 +920,7 @@ export function buildRuntimeOptions(
       // No error-notice in a child (no UI, no offers); only the non-retryable limit rewrite, so walls pi cannot
       // out-wait (hourly_ceiling, daily_cap, rolling_cap, cap_hit, concurrent_session) are not sent 4 times (#2100).
       createNoRetryLimitExtension(),
+      createReasoningStallExtension({ notify: false }),
       createLoopGuardExtension({ subagent: true, terminal: false }),
     ],
   });
@@ -961,6 +963,7 @@ export function buildRuntimeOptions(
     ...(choiceExtension ? [choiceExtension] : []),
     ...(videoToolExtension ? [videoToolExtension] : []),
     errorNoticeExtension,
+    createReasoningStallExtension(),
     createUpgradeNoticeExtension({ baseUrl: opts.baseUrl }),
     createOutputLimitExtension(),
     createToolOutcomesExtension(),

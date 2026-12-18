@@ -298,13 +298,22 @@ export function createHeaderExtension(opts: CreateHeaderExtensionOptions): Inlin
         unsubWhatsNewEsc = undefined;
         u();
       };
+      let shutdown = false;
       pi.on("session_compact", (event, ctx) => {
         // pi rebuilds the chat when compaction ends, which would erase a note printed now; print just after.
         if (event.reason === "manual") return;
         clearTimeout(noteTimer);
-        noteTimer = setTimeout(() => ctx.ui.notify(COMPACTION_NOTE, "info"), 250);
+        noteTimer = setTimeout(() => {
+          if (shutdown) return;
+          try {
+            ctx.ui.notify(COMPACTION_NOTE, "info");
+          } catch {
+            // Session was disposed before the deferred note fired.
+          }
+        }, 250);
       });
       pi.on("session_shutdown", () => {
+        shutdown = true;
         clearTimeout(noteTimer);
         clearWhatsNewEsc();
       });

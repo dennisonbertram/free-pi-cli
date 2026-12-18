@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AgentSession,
   AssistantMessageComponent,
   createAgentSessionFromServices,
   createAgentSessionRuntime,
@@ -136,6 +137,8 @@ describe("pi-coding-agent / pi-tui monkey-patch contract", () => {
     expect(typeof (AssistantMessageComponent.prototype as unknown as { setHideThinkingBlock?: unknown }).setHideThinkingBlock).toBe("function");
     expect(typeof (ModelSelectorComponent.prototype as unknown as { filterModels?: unknown }).filterModels).toBe("function");
     expect(typeof (ModelSelectorComponent.prototype as unknown as { updateList?: unknown }).updateList).toBe("function");
+    expect(typeof (AgentSession.prototype as unknown as { _runDefaultCompaction?: unknown })._runDefaultCompaction).toBe("function");
+    expect(typeof (AgentSession.prototype as unknown as { _getSummarizationRequestAuth?: unknown })._getSummarizationRequestAuth).toBe("function");
   });
 
   test("real InteractiveMode instance exposes all patched containers, footer, editor, safeUrlOpen, and renders within width", async () => {

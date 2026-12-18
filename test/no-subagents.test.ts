@@ -69,7 +69,7 @@ describe("closed extension list", () => {
     expect(opts.settingsManager.getThemeSetting()).toBe("light/dark");
   });
 
-  test("buildRuntimeOptions registers exactly the thirty-four known extensions — no more, no less", () => {
+  test("buildRuntimeOptions registers exactly the known extensions — no more, no less", () => {
     const opts = buildRuntimeOptions(baseOpts("http://example.test"), "session-a");
     // The closed set deliberately grew to six with free-pi-buy-tool;
     // 2026-09-01: to seven with free-pi-error-notice (one readable line on a
@@ -111,6 +111,7 @@ describe("closed extension list", () => {
         "free-pi-svg-tool",
         "free-pi-tweet-tool",
         "free-pi-output-limit",
+        "free-pi-reasoning-stall",
         "free-pi-tool-outcomes",
         "free-pi-provider",
         "free-pi-tool-aliases",

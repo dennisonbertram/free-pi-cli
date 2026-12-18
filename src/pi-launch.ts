@@ -539,6 +539,18 @@ export function freePiEndpoint(opts: Pick<LaunchOptions, "baseUrl">): { provider
   return { providers: [PROVIDER_NAME, DEFENSE_PROVIDER_NAME], baseUrl: completionsBaseUrl(opts.baseUrl) };
 }
 
+function loginOptions(opts: LaunchOptions, auth: SessionAuth, onLogin?: (token: string) => void) {
+  return {
+    baseUrl: opts.baseUrl,
+    getToken: () => auth.getJwt(),
+    credentialsPath: opts.credentialsPath,
+    agentDir: opts.agentDir,
+    isGuest: () => auth.isGuest(),
+    onLogin: onLogin ?? ((token: string) => auth.becomeSignedIn(token)),
+    variant: () => opts.guestHandoffVariant,
+  };
+}
+
 export function buildRuntimeOptions(
   opts: LaunchOptions,
   sessionId: string,
@@ -823,15 +835,9 @@ export function buildRuntimeOptions(
   // A dedicated extension rather than folding into usage-tool (which stays
   // read-only).
   const commandsExtension: InlineExtension = createFreePiCommandsExtension({
-    baseUrl: opts.baseUrl,
-    getToken: () => auth.getJwt(),
-    credentialsPath: opts.credentialsPath,
-    agentDir: opts.agentDir,
-    isGuest: () => auth.isGuest(),
+    ...loginOptions(opts, auth, onLogin),
     // /gift exists only when the server's /me called this account an owner account at startup (the server still checks every call).
     gift: (opts.startupMe?.me as MeResponse | undefined)?.owner_unlimited === true,
-    onLogin: onLogin ?? ((token) => auth.becomeSignedIn(token)),
-    variant: () => opts.guestHandoffVariant,
     byo: opts.byo,
     byoCommands: opts.byoCommands,
     bigTurn: opts.bigTurn,
@@ -852,15 +858,7 @@ export function buildRuntimeOptions(
       projectTrustForCwd(dir, { cwd: process.cwd(), trusted: opts.projectTrusted === true }, opts.agentDir),
   });
   const guestLoginExtension: InlineExtension | undefined = opts.guest
-    ? createGuestLoginExtension({
-        baseUrl: opts.baseUrl,
-        getToken: () => auth.getJwt(),
-        credentialsPath: opts.credentialsPath,
-        agentDir: opts.agentDir,
-        isGuest: () => auth.isGuest(),
-        onLogin: onLogin ?? ((token) => auth.becomeSignedIn(token)),
-        variant: () => opts.guestHandoffVariant,
-      })
+    ? createGuestLoginExtension(loginOptions(opts, auth, onLogin))
     : undefined;
 
   // U1/U2 (2026-09-03): free-pi's own startup header, replacing pi's
@@ -1387,15 +1385,7 @@ export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { mo
   installModelAndThinkingPersistence(mode, runtime as { session?: object }, opts.agentDir);
   p.bigTurn?.attach(mode as never);
   installBugHandler(mode, { baseUrl: opts.baseUrl, getToken: () => auth.getJwt() });
-  installLoginHandler(mode, {
-    baseUrl: opts.baseUrl,
-    getToken: () => auth.getJwt(),
-    credentialsPath: opts.credentialsPath,
-    agentDir: opts.agentDir,
-    isGuest: () => auth.isGuest(),
-    onLogin: p.onLogin,
-    variant: () => opts.guestHandoffVariant,
-  });
+  installLoginHandler(mode, loginOptions(opts, auth, p.onLogin));
   installImportHandler(mode, {
     baseUrl: opts.baseUrl,
     getToken: () => auth.getJwt(),

@@ -3,7 +3,7 @@
 // this file constructs a REAL InteractiveMode and ModelSelectorComponent (without calling
 // mode.run(), so no TTY is needed) and verifies every patched field/method still exists on
 // the real SDK classes and renders cleanly.
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +25,10 @@ import { CACHED_LIST_PICKER_NOTICE, installModelPicker, setPickerEntries } from 
 import { buildRuntimeOptions, installPiPatches, type LaunchOptions } from "../src/pi-launch";
 import { PROVIDER_NAME } from "../src/provider";
 import { createSessionAuth } from "../src/session-auth";
+import * as authFlow from "../src/auth-flow";
+import * as commands from "../src/commands";
+import * as loginUx from "../src/login-ux";
+import { loadCredentials } from "../src/credentials";
 
 const tmpDirs: string[] = [];
 function tempDir(prefix: string): string {
@@ -104,6 +108,114 @@ async function createRealInteractiveMode() {
 }
 
 describe("pi-coding-agent / pi-tui monkey-patch contract", () => {
+  test("login registrations share live auth and preserve credentials across cancellation and retry", async () => {
+    const { mode, runtime, opts, cwd, agentDir } = await createRealInteractiveMode();
+    const m = mode as unknown as Record<string, unknown>;
+    const origRowsDesc = Object.getOwnPropertyDescriptor(process.stdout, "rows");
+    const auth = createSessionAuth({ jwt: "fake-guest-jwt", guest: true });
+    const credentialsPath = join(agentDir, "test-credentials.json");
+    let callbackCalls = 0;
+    opts.guest = true;
+    opts.sessionAuth = auth;
+    opts.credentialsPath = credentialsPath;
+    opts.jwt = auth.getJwt();
+    const onLogin = (token: string) => {
+      callbackCalls += 1;
+      auth.becomeSignedIn(token);
+    };
+
+    const commandsSpy = spyOn(commands, "createFreePiCommandsExtension");
+    const guestSpy = spyOn(commands, "createGuestLoginExtension");
+    const loginSpy = spyOn(commands, "installLoginHandler");
+    const runLoginSpy = spyOn(loginUx, "runLoginAuto")
+      .mockRejectedValueOnce(new authFlow.LoginDeniedError())
+      .mockRejectedValueOnce(new Error("temporary login failure"))
+      .mockResolvedValueOnce("fake-signed-in-jwt");
+    const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({ handle: "fake-user" }),
+    );
+
+    try {
+      const guest = buildRuntimeOptions(opts, "login-registration-session", onLogin);
+      expect(guest.extensionNames).toContain("free-pi-guest-login");
+      const commandOptions = commandsSpy.mock.calls[0]![0];
+      const guestOptions = guestSpy.mock.calls[0]![0];
+      expect(commandOptions.gift).toBe(false);
+      expect(guestOptions.gift).toBeUndefined();
+      for (const options of [commandOptions, guestOptions]) {
+        expect(options.getToken()).toBe("fake-guest-jwt");
+        expect(options.isGuest!()).toBe(true);
+        expect(options.onLogin).toBe(onLogin);
+      }
+
+      installPiPatches(mode, {
+        opts,
+        auth,
+        cwd,
+        runtime,
+        onLogin,
+        getCredentialIssuer: () => undefined,
+      });
+      expect(loginSpy.mock.calls).toHaveLength(1);
+      const patchOptions = loginSpy.mock.calls[0]![1];
+      expect(patchOptions.getToken()).toBe("fake-guest-jwt");
+      expect(patchOptions.isGuest!()).toBe(true);
+      expect(patchOptions.onLogin).toBe(onLogin);
+
+      const loginMode = mode as unknown as { handleLoginCommand(args?: string): Promise<unknown> };
+      // Denial and a transient failure must both leave a guest able to retry.
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        await loginMode.handleLoginCommand("--device-login");
+        expect(runLoginSpy).toHaveBeenCalledTimes(attempt);
+        expect(auth.getJwt()).toBe("fake-guest-jwt");
+        expect(auth.isGuest()).toBe(true);
+        expect(callbackCalls).toBe(0);
+        expect(await loadCredentials(credentialsPath)).toBeNull();
+      }
+
+      await loginMode.handleLoginCommand("--device-login");
+      expect(callbackCalls).toBe(1);
+      expect(await loadCredentials(credentialsPath)).toEqual({
+        token: "fake-signed-in-jwt",
+        issuer: new URL(opts.baseUrl).origin,
+      });
+      for (const options of [commandOptions, guestOptions, patchOptions]) {
+        expect(options.getToken()).toBe("fake-signed-in-jwt");
+        expect(options.isGuest!()).toBe(false);
+      }
+
+      opts.guest = false;
+      opts.jwt = "fake-signed-in-jwt";
+      opts.startupMe = undefined;
+      const signedIn = buildRuntimeOptions(opts, "signed-in-login-session", onLogin);
+      expect(guestSpy.mock.calls).toHaveLength(1);
+      expect(signedIn.extensionNames).not.toContain("free-pi-guest-login");
+      expect(commandsSpy.mock.calls[1]![0].gift).toBe(false);
+
+      opts.startupMe = { me: { owner_unlimited: true }, jwt: opts.jwt, at: Date.now() };
+      const owner = buildRuntimeOptions(opts, "owner-session", onLogin);
+      expect(owner.extensionNames).not.toContain("free-pi-guest-login");
+      expect(commandsSpy.mock.calls[2]![0].gift).toBe(true);
+      expect(runLoginSpy).toHaveBeenCalledTimes(3);
+      expect(fetchSpy).toHaveBeenCalled();
+    } finally {
+      commandsSpy.mockRestore();
+      guestSpy.mockRestore();
+      loginSpy.mockRestore();
+      runLoginSpy.mockRestore();
+      fetchSpy.mockRestore();
+      if (origAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = origAgentDir;
+      if (origRowsDesc) Object.defineProperty(process.stdout, "rows", origRowsDesc);
+      else delete (process.stdout as { rows?: number }).rows;
+      try { (m.footer as { dispose?: () => void } | undefined)?.dispose?.(); } catch {}
+      try { (m.footerDataProvider as { dispose?: () => void } | undefined)?.dispose?.(); } catch {}
+      const ui = m.ui as { hideOverlay?: () => void } | undefined;
+      if (ui && typeof ui.hideOverlay !== "function") ui.hideOverlay = () => {};
+      await runtime.dispose().catch(() => {});
+    }
+  });
+
   test("SDK prototypes expose every method patched by free-pi", () => {
     const proto = InteractiveMode.prototype as unknown as Record<string, unknown>;
     for (const method of [

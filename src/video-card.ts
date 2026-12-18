@@ -4,6 +4,7 @@
 //   2. 24-bit truecolor half-block color preview on non-graphics truecolor terminals
 //   3. Clean framed metadata card when ffmpeg is unavailable or images are disabled
 // Clicking the card opens the vetted local video in the OS native player (disabled over SSH).
+import { sanitizeLabel } from "./media-label";
 import { execFileSync, spawn } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
@@ -272,10 +273,6 @@ export function extractVideoStoryboard(
   } catch {
     return null;
   }
-}
-
-function sanitizeLabel(s: string): string {
-  return s.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim();
 }
 
 function formatDuration(sec: number): string {

@@ -19,13 +19,13 @@ const tmp = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); dirs.push
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("rest")]);
 
-function setup(fetchImpl: typeof fetch) {
+function setup(fetchImpl: typeof fetch, allowedRoots?: string[]) {
   const cwd = tmp("vis-cwd-");
   const tools: Record<string, Tool> = {};
   const pi = new Proxy({}, {
     get: (_t, prop: string) => (prop === "registerTool" ? (t: Tool) => { tools[t.name] = t; } : () => undefined),
   }) as unknown as ExtensionAPI;
-  (createVisionToolExtension({ baseUrl: "https://api.test", getToken: () => "jwt", fetchImpl, cwd }) as { factory: (p: ExtensionAPI) => void }).factory(pi);
+  (createVisionToolExtension({ baseUrl: "https://api.test", getToken: () => "jwt", fetchImpl, cwd, allowedRoots }) as { factory: (p: ExtensionAPI) => void }).factory(pi);
   return { tool: tools[VISION_TOOL_NAME]!, cwd, tools };
 }
 
@@ -77,6 +77,21 @@ describe("look_at_image", () => {
     expect(r.details.ok).toBe(true);
   });
 
+  test("posts an image from an extra allowed root to /tools/vision", async () => {
+    const s = stub();
+    const extra = tmp("vis-extra-");
+    writeFileSync(join(extra, "shot.png"), PNG);
+    const { tool } = setup(s.f, [extra]);
+    const r = await run(tool, { path: join(extra, "shot.png"), question: "q" });
+    expect(r.details.ok).toBe(true);
+    expect(s.calls.map((c) => c.url)).toEqual(["https://api.test/tools/vision"]);
+    expect(JSON.parse(s.calls[0]!.init.body as string)).toEqual({
+      image_b64: PNG.toString("base64"),
+      media_type: "image/png",
+      question: "q",
+    });
+  });
+
   test("refuses outside, ../ escape and symlink-to-outside without fetching", async () => {
     const s = stub();
     const { tool, cwd } = setup(s.f);
@@ -97,7 +112,12 @@ describe("look_at_image", () => {
     const { tool, cwd } = setup(s.f);
     writeFileSync(join(cwd, "a.png"), "not an image at all");
     writeFileSync(join(cwd, "big.png"), Buffer.concat([PNG, Buffer.alloc(5 * 1024 * 1024)]));
-    expect((await run(tool, { path: "a.png", question: "q" })).content[0]!.text).toContain("not a PNG, JPEG or WebP");
+    // sniffImageMime accepts both of these; the upload signature check must not.
+    writeFileSync(join(cwd, "g.gif"), Buffer.from("GIF89a\x01\x00\x01\x00\x00\x00\x00", "latin1"));
+    writeFileSync(join(cwd, "a.bin"), Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("AVI ")]));
+    for (const path of ["a.png", "g.gif", "a.bin"]) {
+      expect((await run(tool, { path, question: "q" })).content[0]!.text).toContain("not a PNG, JPEG or WebP");
+    }
     expect((await run(tool, { path: "big.png", question: "q" })).content[0]!.text).toContain("larger than 5 MB");
     expect((await run(tool, { path: "nope.png", question: "q" })).content[0]!.text).toContain("No file at");
     expect(s.calls.length).toBe(0);

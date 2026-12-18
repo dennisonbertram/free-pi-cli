@@ -8,6 +8,7 @@ import { ALLOWED_TOOL_NAMES, FREE_PI_SERVER_TOOLS } from "../src/pi-launch";
 type Tool = {
   name: string;
   description: string;
+  parameters: { properties: { tool: { anyOf: Array<{ const: string }> } } };
   promptGuidelines?: string[];
   execute: (id: string, params: unknown, signal: AbortSignal | undefined, onUpdate: unknown, ctx: unknown) => Promise<{ content: Array<{ type: string; text: string }>; details: any; isError?: boolean }>;
 };
@@ -32,6 +33,19 @@ describe("freepi_stack", () => {
     expect(tool.promptGuidelines!.join(" ")).toContain("$0.10");
     expect(ALLOWED_TOOL_NAMES).toContain("freepi_stack");
     expect(FREE_PI_SERVER_TOOLS).toContain("freepi_stack");
+  });
+
+  test("advertises exactly the six registered stack sub-tools in its parameter schema", () => {
+    const { tool } = setup((async () => json(200, { text: "t", is_error: false })) as unknown as typeof fetch);
+    expect(tool.parameters.properties.tool.anyOf.map(({ const: name }) => name)).toEqual([
+      "top_tools",
+      "model_recommendations",
+      "track_product",
+      "list_tracked",
+      "untrack_product",
+      "product_report",
+    ]);
+    expect(tool.parameters.properties.tool.anyOf).toHaveLength(6);
   });
 
   test("posts tool, arguments and the call id as call_id with the bearer JWT", async () => {

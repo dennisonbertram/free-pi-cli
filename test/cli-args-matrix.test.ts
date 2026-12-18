@@ -10,6 +10,7 @@ import {
   parseRedeemFlag,
 } from "../src/cli-args";
 import { parseResumeFlags } from "../src/resume-on-launch";
+import { argvWithSession } from "../src/update-resume-on-426";
 
 describe("parseCliArgs — full command & flag matrix", () => {
   test.each<[string[], ReturnType<typeof parseCliArgs>]>([
@@ -106,6 +107,68 @@ describe("parseCliArgs <-> parseResumeFlags parity", () => {
     expect(parseCliArgs(flags)).toEqual({ kind: "run" });
     expect(parseResumeFlags(["node", "free-pi-cli", ...flags]).hasPrompt).toBe(false);
     expect(parseResumeFlags(flags).hasPrompt).toBe(false);
+  });
+});
+
+describe("launcher prefix parity for normal startup and update recovery", () => {
+  const cases: {
+    label: string;
+    original: string[];
+    flags: ReturnType<typeof parseResumeFlags>;
+    rewritten: string[];
+  }[] = [
+    {
+      label: "bare argv with --continue",
+      original: ["--session", "old", "--model", "flash", "--import", "claude", "--continue", "prompt"],
+      flags: { session: "old", sessionError: undefined, continueLast: true, startNew: false, hasPrompt: true },
+      rewritten: ["--model", "flash", "--import", "claude", "prompt", "--session", "resume-42"],
+    },
+    {
+      label: "Unix Node with --resume and inline values",
+      original: ["/usr/local/bin/node", "/opt/freepi/cli.js", "--session=old", "--model=flash", "--import=claude", "--resume", "prompt"],
+      flags: { session: "old", sessionError: undefined, continueLast: true, startNew: false, hasPrompt: true },
+      rewritten: ["--model=flash", "--import=claude", "prompt", "--session", "resume-42"],
+    },
+    {
+      label: "Unix Bun with --new and space values",
+      original: ["/opt/homebrew/bin/bun", "/opt/freepi/cli.js", "--session", "old", "--model", "flash", "--import", "codex", "--new", "prompt"],
+      flags: { session: "old", sessionError: undefined, continueLast: false, startNew: true, hasPrompt: true },
+      rewritten: ["--model", "flash", "--import", "codex", "prompt", "--session", "resume-42"],
+    },
+    {
+      label: "mixed-case Windows Node with inline session and --continue",
+      original: ["C:\\Tools\\NoDe.ExE", "C:\\Freepi\\cli.js", "--session=old", "--model=flash", "--import=opencode", "--continue", "prompt"],
+      flags: { session: "old", sessionError: undefined, continueLast: true, startNew: false, hasPrompt: true },
+      rewritten: ["--model=flash", "--import=opencode", "prompt", "--session", "resume-42"],
+    },
+    {
+      label: "mixed-case Windows Bun with -c and no prompt",
+      original: ["D:\\Tools\\BuN.eXe", "D:\\Freepi\\cli.js", "-c", "--model", "flash", "--import", "codex", "--session=old"],
+      flags: { session: "old", sessionError: undefined, continueLast: true, startNew: false, hasPrompt: false },
+      rewritten: ["--model", "flash", "--import", "codex", "--session", "resume-42"],
+    },
+  ];
+  test.each(cases)("parses and rewrites $label arguments consistently", ({ original, flags, rewritten }) => {
+    const originalSnapshot = original.slice();
+    expect(parseResumeFlags(original)).toEqual(flags);
+    expect(argvWithSession(original, "resume-42")).toEqual(rewritten);
+    expect(original).toEqual(originalSnapshot);
+  });
+
+  test("missing old session value leaves the following option available and replaces once", () => {
+    const original = ["node", "cli.js", "--session", "--new", "--model", "flash", "--import", "opencode"];
+    const originalSnapshot = original.slice();
+    expect(parseResumeFlags(original)).toEqual({
+      session: undefined,
+      sessionError: "Missing value for --session",
+      continueLast: false,
+      startNew: true,
+      hasPrompt: false,
+    });
+    expect(argvWithSession(original, "resume-42")).toEqual([
+      "--model", "flash", "--import", "opencode", "--session", "resume-42",
+    ]);
+    expect(original).toEqual(originalSnapshot);
   });
 });
 

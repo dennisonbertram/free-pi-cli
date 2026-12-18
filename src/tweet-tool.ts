@@ -3,10 +3,10 @@
 // Registered with `exposure: "deferred"` so it stays behind pi's `tool_search` tool
 // and does not pollute the default tool schema. Draft & rank only — never posts to X.
 
+import { formatTweetDraftsText, type ToolTweetDraft } from "@freepi/shared";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { friendlyStatus, friendlyThrown } from "./friendly-error";
-import { callMediaJob } from "./media-job";
+import { callMediaJob, mediaJobResult } from "./media-job";
 
 export const TWEET_TOOL_NAME = "draft_tweet";
 
@@ -35,34 +35,8 @@ const ERROR_TEXT: Record<string, string> = {
   invalid_request: "The server rejected this request. Provide a spark between 4 and 600 characters.",
 };
 
-interface TweetDraft {
-  text: string;
-  human_score: number;
-  gate_score: number;
-  violations: string[];
-  spark_faithful: boolean;
-  logic_ok: boolean | null;
-  logic_faithful: boolean | null;
-}
-
 const done = (text: string, details: unknown) => ({ content: [{ type: "text" as const, text }], details });
 const fail = (text: string) => done(text, { ok: false });
-
-function formatDrafts(drafts: TweetDraft[]): string {
-  return drafts
-    .map((d, i) => {
-      const pct = Math.round(d.human_score * 100);
-      const gate = d.gate_score >= 1.0 ? "clean" : `warn(${d.violations.join(", ") || "soft"})`;
-      const logic =
-        d.logic_ok === null
-          ? "unchecked"
-          : d.logic_ok && d.logic_faithful
-            ? "ok"
-            : "flagged";
-      return `Option ${i + 1} (human: ${pct}%, gate: ${gate}, logic: ${logic}):\n${d.text}`;
-    })
-    .join("\n\n---\n\n");
-}
 
 export function createTweetToolExtension(opts: CreateTweetToolOptions): InlineExtension {
   return {
@@ -106,9 +80,8 @@ export function createTweetToolExtension(opts: CreateTweetToolOptions): InlineEx
           ),
         }),
         async execute(_id, params, signal) {
-          let res: Response;
-          try {
-            res = await callMediaJob({
+          const result = await mediaJobResult(async () =>
+            callMediaJob({
               fetchImpl: opts.fetchImpl ?? fetch,
               baseUrl: opts.baseUrl,
               path: "/tools/tweet",
@@ -120,23 +93,12 @@ export function createTweetToolExtension(opts: CreateTweetToolOptions): InlineEx
                 ...(params.temperature !== undefined ? { temperature: params.temperature } : {}),
               },
               signal,
-            });
-          } catch (e) {
-            return fail(friendlyThrown(e));
-          }
-
-          if (!res.ok) {
-            const j = (await res.json().catch(() => ({}))) as {
-              code?: string;
-              message?: string;
-              error?: { code?: string; message?: string };
-            };
-            const code = j.error?.code ?? j.code ?? "";
-            return fail(ERROR_TEXT[code] ?? friendlyStatus(res.status, "model", j.error?.message ?? j.message));
-          }
+            }), ERROR_TEXT);
+          if (!result.ok) return fail(result.text);
+          const { res } = result;
 
           const data = (await res.json().catch(() => null)) as {
-            drafts?: TweetDraft[];
+            drafts?: ToolTweetDraft[];
             candidates_generated?: number;
             model?: string;
             elapsed_ms?: number;
@@ -145,7 +107,7 @@ export function createTweetToolExtension(opts: CreateTweetToolOptions): InlineEx
 
           if (!data?.drafts?.length) return fail("The server returned no tweet drafts.");
 
-          return done(formatDrafts(data.drafts), {
+          return done(formatTweetDraftsText(data.drafts), {
             ok: true,
             drafts: data.drafts,
             candidates_generated: data.candidates_generated,

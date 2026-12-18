@@ -18,6 +18,7 @@ import {
   updateResumeSkipReason,
   type UpdateResumeState,
 } from "../src/update-resume-on-426";
+import { runCliChild } from "./run-cli-child";
 
 const SERVER_426 =
   "your free-pi-cli 0.6.1 is below the required minimum (0.6.28); update with: npx free-pi-cli@latest (npx) or npm i -g free-pi-cli@latest (global install)";
@@ -454,34 +455,21 @@ describe("run() mid-session 426 relaunch handoff", () => {
     expect(readFileSync(credentialsPath, "utf8")).toContain("keep-jwt");
   });
 
-  test("InteractiveMode process.exit after accept still relaunches", async () => {
-    await withJwt(async (deps) => {
-      const relaunch: Array<{ latest?: string; extraEnv?: Record<string, string> }> = [];
-      const code = await run(
-        {
-          ...deps,
-          stdinIsTTY: true,
-          checkClientVersion: async () => ({
-            action: "ok",
-            experiments: { [UPDATE_RESUME_ON_426]: { variant: "treatment" } },
-          }),
-          launchPi: async (opts) => {
-            opts.updateResume!.latest = "0.9.1";
-            opts.updateResume!.requested = { sessionId: "sess-42" };
-            process.exit(0);
-            throw new Error("mode.run must not continue after shutdown exit");
-          },
-          relaunchLatest: async (latest, _onSkip, opts) => {
-            relaunch.push({ latest, extraEnv: opts?.extraEnv });
-            return 0;
-          },
-        },
-        ["node", "free-pi-cli"],
-      );
-      expect(code).toBe(0);
-      expect(relaunch).toEqual([{ latest: "0.9.1", extraEnv: { [UPDATE_RESUME_ATTEMPTED_ENV]: "1" } }]);
+  for (const [mode, code] of [["exit-after-accept", 0], ["signal-after-commit", 7]] as const) {
+    test(`HTTP 426 relaunches the same session once after process.exit (${mode})`, () => {
+      expect(runCliChild("update-exit-handoff.ts", mode, code)).toEqual({
+        code,
+        relaunches: [{
+          latest: "0.9.1",
+          argv: ["--session", "sess-42"],
+          extraEnv: { [UPDATE_RESUME_ATTEMPTED_ENV]: "1" },
+        }],
+        posts: [{ experiment: UPDATE_RESUME_ON_426, event: "relaunch_attempted" }],
+        handlersAtAccept: 1,
+        signalFired: mode === "signal-after-commit",
+      });
     });
-  });
+  }
 
   test("does not install a SIGTERM listener until the update is accepted", async () => {
     await withJwt(async (deps) => {
@@ -615,6 +603,9 @@ await run({
         expect(code).toBe(1);
         expect(relaunch).toBe(0);
         expect(posts).toContainEqual({ experiment: UPDATE_RESUME_ON_426, event: "relaunch_abort" });
+        expect(posts.filter((p) =>
+          p !== null && typeof p === "object" && "event" in p && p.event === "relaunch_abort",
+        )).toHaveLength(1);
       } finally {
         globalThis.fetch = origFetch;
       }

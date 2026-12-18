@@ -15,8 +15,6 @@ import { friendlyStatus, friendlyThrown } from "./friendly-error";
 
 export const STACK_TOOL_NAME = "freepi_stack";
 
-const SUB_TOOLS = ["top_tools", "model_recommendations", "track_product", "list_tracked", "untrack_product", "product_report"] as const;
-
 export interface CreateStackToolOptions {
   baseUrl: string;
   /** Reads the current JWT from the cli's credential store. May be async. */

@@ -8,6 +8,8 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { mp4DurationSeconds } from "../src/video-mp4";
+import { mp4DurationCases } from "./mp4-duration-cases";
 import {
   checkLinkUrl,
   cleanLinkTmp,
@@ -154,6 +156,12 @@ describe("checkLinkUrl", () => {
       expect(long.display.length).toBeLessThanOrEqual(80);
       expect(long.display.endsWith("…")).toBe(true);
     }
+  });
+});
+
+describe("MP4 parser contract", () => {
+  test.each(mp4DurationCases)("$name", ({ bytes, expected }) => {
+    expect(mp4DurationSeconds(bytes)).toEqual(expected);
   });
 });
 
@@ -634,19 +642,32 @@ describe("fetchLinkClip", () => {
     }
   });
 
-  test("a clip short by only a frame's rounding (≤ 0.25 s) still passes", async () => {
+  test.each([200, 250])("an encoded clip short by %i ms passes", async (shortMs) => {
     const bin = fakeBin();
     const workDir = tempDir("work-");
     const { spawnImpl } = spawnRecorder((cmd, args) => {
       if (args.includes("--download-sections")) {
         writeFileSync(args[args.indexOf("-o") + 1]!.replace("%(ext)s", "mp4"), mp4Fixture(1));
       } else {
-        writeFileSync(args[args.length - 1]!, mp4Fixture(Number(args[args.indexOf("-t") + 1]) - 0.2));
+        writeFileSync(args[args.length - 1]!, mp4Fixture(Number(args[args.indexOf("-t") + 1]) - shortMs / 1000));
       }
       return fakeChild({ code: 0 });
     });
     const r = await fetchLinkClip(LINK, workDir, "link-1", undefined, depsFor(bin, { spawnImpl }));
     expect(r.ok).toBe(true);
+  });
+
+  test("an encoded clip short by 251 ms is refused", async () => {
+    const bin = fakeBin();
+    const workDir = tempDir("work-");
+    const { spawnImpl } = spawnRecorder((cmd, args) => {
+      if (args.includes("--download-sections")) writeFileSync(args[args.indexOf("-o") + 1]!.replace("%(ext)s", "mp4"), mp4Fixture(1));
+      else writeFileSync(args[args.length - 1]!, mp4Fixture(Number(args[args.indexOf("-t") + 1]) - 0.251));
+      return fakeChild({ code: 0 });
+    });
+    const r = await fetchLinkClip(LINK, workDir, "link-1", undefined, depsFor(bin, { spawnImpl }));
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.text).toContain("shorter than the requested segment");
   });
 
   test("an encoded file whose duration cannot be parsed is refused", async () => {

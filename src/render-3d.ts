@@ -6,6 +6,7 @@
 //   `drag to turn` mouse rotation.
 // - Tier 2 (24-bit truecolor): framed half-block live-rotatable viewport.
 // - Tier 3 (16-color / NO_COLOR / narrow): framed geometry metadata fallback.
+import { sanitizeLabel } from "./media-label";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
@@ -577,10 +578,6 @@ export interface ThreeDCardOptions {
   theme: { fg: (color: "border" | "muted" | "toolOutput", text: string) => string };
   /** Optional click callback when clicked without dragging. */
   onOpen?: (realPath: string) => void;
-}
-
-function sanitizeLabel(s: string): string {
-  return s.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim();
 }
 
 /**

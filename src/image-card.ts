@@ -2,6 +2,7 @@
 // Renders an inline pi-tui Image (Kitty/Ghostty/WezTerm/Warp/iTerm2) inside a
 // clean box with a clickable caption bar; clicking opens the vetted local image
 // in the OS native viewer (or triggers an in-TUI overlay lightbox on Shift+click / SSH).
+import { sanitizeLabel } from "./media-label";
 import { spawn } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
@@ -176,10 +177,6 @@ function padLine(text: string, innerWidth: number): string {
   const w = visibleWidth(text);
   if (w >= innerWidth) return text;
   return `${text}${" ".repeat(innerWidth - w)}`;
-}
-
-function sanitizeLabel(s: string): string {
-  return s.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim();
 }
 
 /**

@@ -4,6 +4,27 @@
 // a plain 404 (not job_not_found) and we fall back once to the synchronous POST. The first non-202
 // reply is returned unchanged, so the caller keeps one response parser.
 
+import { friendlyStatus, friendlyThrown } from "./friendly-error";
+
+export async function mediaJobResult(request: () => Promise<Response>, messages: Record<string, string>) {
+  let res: Response;
+  try {
+    res = await request();
+  } catch (e) {
+    return { ok: false, text: friendlyThrown(e) } as const;
+  }
+  if (res.ok) return { ok: true, res } as const;
+
+  const body = (await res.json().catch(() => ({}))) as {
+    code?: string;
+    message?: string;
+    error?: { code?: string; message?: string };
+  };
+  const code = body.error?.code ?? body.code ?? "";
+  const text = messages[code] ?? friendlyStatus(res.status, "model", body.error?.message ?? body.message);
+  return { ok: false, text } as const;
+}
+
 export async function callMediaJob(opts: {
   fetchImpl: typeof fetch;
   baseUrl: string;

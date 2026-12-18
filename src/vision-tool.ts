@@ -4,7 +4,8 @@
 // must resolve (realpath) inside the project folder, the file must be a PNG,
 // JPEG or WebP by magic bytes, and at most 5 MiB. Errors come back as text,
 // never thrown. cost_usd stays in `details`, out of model context.
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { mediaType, readLocalMediaBytes } from "./local-media";
+import { closeSync, constants, fstatSync, openSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { getCapabilities, Text, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
@@ -59,13 +60,6 @@ const ERROR_TEXT: Record<string, string> = {
   attribution_unavailable: "Image reads are offline right now due to a temporary server outage (not an account restriction). You may retry once; otherwise continue without this tool.",
 };
 
-function mediaType(b: Buffer): string | undefined {
-  if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
-  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
-  if (b.length >= 12 && b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP") return "image/webp";
-  return undefined;
-}
-
 type Loaded = { ok: true; data: Buffer; type: string } | { ok: false; text: string };
 
 const realFs = { openSync, fstatSync, statSync, realpathSync };
@@ -112,16 +106,10 @@ export function load(cwd: string, path: string, fs: VisionFs = realFs, extraRoot
     // check; this second type check covers a swap to a non-regular file.
     if (!st.isFile()) return { ok: false, text: `${path} is not a file.` };
     if (st.size > MAX_BYTES) return { ok: false, text: `${path} is larger than 5 MB, so it cannot be sent. Resize or crop it first.` };
-    const data = Buffer.alloc(st.size);
-    let n = 0;
-    while (n < st.size) {
-      const r = readSync(fd, data, n, st.size - n, n);
-      if (r === 0) break;
-      n += r;
-    }
-    const type = mediaType(data.subarray(0, n));
+    const data = readLocalMediaBytes(fd, st.size);
+    const type = mediaType(data);
     if (!type) return { ok: false, text: `${path} is not a PNG, JPEG or WebP image.` };
-    return { ok: true, data: data.subarray(0, n), type };
+    return { ok: true, data, type };
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return { ok: false, text: `No file at ${path}.` };
     return { ok: false, text: `Could not read ${path}.` };

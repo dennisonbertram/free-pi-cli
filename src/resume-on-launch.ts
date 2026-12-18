@@ -2,6 +2,8 @@
 // when the server assigns treatment. Reuses SessionManager + --session;
 // no parallel store. User copy stays short and plain.
 
+import { userArgv } from "./run-flags";
+
 export const RESUME_ON_LAUNCH_EXPERIMENT = "resume_on_launch";
 export const DEFAULT_RESUME_RECENT_HOURS = 48;
 
@@ -21,12 +23,6 @@ export interface ResumeFlags {
   continueLast: boolean;
   startNew: boolean;
   hasPrompt: boolean;
-}
-
-function userArgv(argv: readonly string[]): readonly string[] {
-  // process.argv[0] is the runtime: node, node.exe, bun, with / or \\ separators.
-  if (/(^|[\\/])(node|bun)(\.exe)?$/i.test(argv[0] ?? "")) return argv.slice(2);
-  return argv;
 }
 
 /**

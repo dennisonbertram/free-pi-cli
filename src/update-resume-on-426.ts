@@ -2,6 +2,7 @@
 // continue this session. Control (and the flag off) keep today's server npx
 // message. Relaunch reuses relaunch.ts; reopen reuses --session.
 
+import { userArgv } from "./run-flags";
 import { EXACT_SEMVER } from "./npm-cli";
 
 export const UPDATE_RESUME_ON_426 = "update_resume_on_426";
@@ -74,8 +75,7 @@ export function persistableSessionId(id: string | undefined): string | undefined
  * `-c` / `--continue` / `--resume`, or `--new` so the child reopens this session.
  */
 export function argvWithSession(argv: readonly string[], sessionId: string): string[] {
-  let args = [...argv];
-  if (/(^|[\\/])(node|bun)(\.exe)?$/i.test(args[0] ?? "")) args = args.slice(2);
+  const args = userArgv(argv);
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;

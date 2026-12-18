@@ -257,18 +257,6 @@ export function parseUpdateOfferKey(raw: string): "update" | "continue" | "abort
   return undefined;
 }
 
-async function promptUpdateWhatsNewInteractive(opts: {
-  latest: string;
-  card: string;
-}): Promise<"update" | "continue" | "aborted"> {
-  let prompt = `\n${opts.card}\n\n  [U] Update to ${opts.latest} and start now   [Enter] Continue on ${CLI_VERSION} (updates in background)\n`;
-  for (;;) {
-    const choice = parseUpdateOfferKey(await readOneKeypress(prompt));
-    prompt = "";
-    if (choice) return choice;
-  }
-}
-
 async function promptGuestSigninInteractive(): Promise<"signin" | "guest" | "aborted"> {
   let prompt = `\n${GUEST_SIGNIN_PROMPT}\n`;
   for (;;) {
@@ -391,6 +379,22 @@ function reportUpdateResume(
   });
 }
 
+function startBackgroundUpdate(deps: RunDeps, version: string) {
+  return deps.startBackgroundSelfUpdate?.(version)
+    .then((status) => ({ version, status }))
+    .catch(() => ({ version, status: "failed" as const }));
+}
+
+async function tryRelaunch(
+  deps: RunDeps,
+  target: string | undefined,
+  options?: Parameters<NonNullable<RunDeps["relaunchLatest"]>>[2],
+) {
+  let skipMessage: string | undefined;
+  const relaunched = await deps.relaunchLatest?.(target, (message) => { skipMessage = message; }, options);
+  return { relaunched, skipMessage };
+}
+
 async function relaunchAfterUpgradeRequired(
   deps: RunDeps,
   jwt: string,
@@ -417,17 +421,10 @@ async function relaunchAfterUpgradeRequired(
     deps.log(manualFallback());
     return 1;
   }
-  let skipMessage: string | undefined;
-  const relaunched = await deps.relaunchLatest?.(
-    target,
-    (m) => {
-      skipMessage = m;
-    },
-    {
-      argv: argvWithSession(argv, sessionId),
-      extraEnv: { [UPDATE_RESUME_ATTEMPTED_ENV]: "1" },
-    },
-  );
+  const { relaunched, skipMessage } = await tryRelaunch(deps, target, {
+    argv: argvWithSession(argv, sessionId),
+    extraEnv: { [UPDATE_RESUME_ATTEMPTED_ENV]: "1" },
+  });
   if (relaunched !== undefined) return relaunched;
   reportUpdateResume(deps, jwt, "relaunch_fallback", skipMessage ? "npm_unhealthy" : "spawn_error");
   deps.log(manualFallback(skipMessage));
@@ -537,8 +534,7 @@ async function handleVersionAction(
     // exact semver version from the server. The original folder is passed
     // back in FREEPI_RELAUNCH_CWD. If any of that cannot be satisfied we fall
     // back to the manual message below.
-    let skipMessage: string | undefined;
-    const relaunched = await deps.relaunchLatest?.(versionCheck.latest, (m) => (skipMessage = m));
+    const { relaunched, skipMessage } = await tryRelaunch(deps, versionCheck.latest);
     if (relaunched !== undefined) return { code: relaunched };
     deps.log(skipMessage ?? manualMessage());
     return { code: 1 };
@@ -1294,12 +1290,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
 
   // Dispatch at most one background update once the final account and versionCheck are settled.
   const backgroundUpdate =
-    !updateOfferSpec && backgroundUpdateLatest && deps.startBackgroundSelfUpdate
-      ? deps
-          .startBackgroundSelfUpdate(backgroundUpdateLatest)
-          .then((status) => ({ version: backgroundUpdateLatest!, status }))
-          .catch(() => ({ version: backgroundUpdateLatest!, status: "failed" as const }))
-      : undefined;
+    !updateOfferSpec && backgroundUpdateLatest ? startBackgroundUpdate(deps, backgroundUpdateLatest) : undefined;
 
   let finalSessionId: string | void | undefined;
   let launchError: unknown | undefined;
@@ -1331,13 +1322,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
               attachSignalGuard();
               attachExitHijack();
             },
-            onDecline: () =>
-              deps.startBackgroundSelfUpdate
-                ? deps
-                    .startBackgroundSelfUpdate(updateOfferSpec!.latest)
-                    .then((status) => ({ version: updateOfferSpec!.latest, status }))
-                    .catch(() => ({ version: updateOfferSpec!.latest, status: "failed" as const }))
-                : undefined,
+            onDecline: () => startBackgroundUpdate(deps, updateOfferSpec!.latest),
           }
         : undefined,
       backgroundUpdate,
@@ -1375,8 +1360,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
     const target = userRequestedUpdateVersion;
     const outcome = await deps.maybeSelfUpdate("block", target);
     if (outcome === "updated-exit" || outcome === "blocked") {
-      let skipMessage: string | undefined;
-      const relaunched = await deps.relaunchLatest?.(target, (m) => (skipMessage = m));
+      const { relaunched, skipMessage } = await tryRelaunch(deps, target);
       if (relaunched !== undefined) return relaunched;
       deps.log(
         skipMessage ??

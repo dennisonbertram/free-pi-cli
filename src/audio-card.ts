@@ -6,6 +6,7 @@
 // - Non-graphics / 16-color / NO_COLOR / tmux / SSH: graceful fallback to a
 //   clean framed Unicode bar waveform ("▁▂▃▄▅▆▇█") card.
 // Clicking toggles local playback via OS native player (disabled over SSH).
+import { sanitizeLabel } from "./media-label";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
@@ -355,10 +356,6 @@ function fmtDuration(sec: number): string {
   const m = Math.floor(total / 60);
   const s = total % 60;
   return `${m}:${String(s).padStart(2, "0")}`;
-}
-
-function sanitizeLabel(s: string): string {
-  return s.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim();
 }
 
 function padLine(text: string, innerWidth: number): string {

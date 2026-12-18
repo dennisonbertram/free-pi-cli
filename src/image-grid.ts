@@ -3,6 +3,7 @@
 // multi-image rows (2-4 screenshots) are composited into a single PNG contact sheet.
 // Terminals with truecolor but no graphics protocol (VS Code, Windows Terminal, tmux,
 // Alacritty) get crisp 24-bit half-block color thumbnails (2 vertical pixels per cell).
+import { sanitizeLabel } from "./media-label";
 import {
   getCapabilities,
   Image,
@@ -164,9 +165,8 @@ export function createImageGridCard(opts: ImageGridCardOptions): Component {
     );
   }
 
-  const sanitize = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim();
-  const label = sanitize(opts.label || `${valid.length} images`) || "images";
-  const safePaths = opts.paths.map((p) => sanitize(p));
+  const label = sanitizeLabel(opts.label || `${valid.length} images`) || "images";
+  const safePaths = opts.paths.map((p) => sanitizeLabel(p));
   let lastTermKey = "";
   let renderedGridRect: { x: number; y: number; width: number; height: number } | undefined;
 
@@ -223,7 +223,7 @@ export function createImageGridCard(opts: ImageGridCardOptions): Component {
           bottom,
         ];
       }
-      const displayPaths = valid.length > 0 ? valid.map((v) => sanitize(v.path)) : safePaths;
+      const displayPaths = valid.length > 0 ? valid.map((v) => sanitizeLabel(v.path)) : safePaths;
       const summary = displayPaths.map((p, i) => `[${i + 1}] ${p}`).join("  ");
       const sumTrim = truncateToWidth(summary, innerW, "…").replace(/\x1b\[0m/g, "");
       renderedGridRect = { x: 2, y: 1, width: Math.max(1, visibleWidth(sumTrim)), height: 1 };

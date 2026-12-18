@@ -10,9 +10,8 @@ import { mkdir, open } from "node:fs/promises";
 import { basename, extname, join, resolve } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { friendlyStatus, friendlyThrown } from "./friendly-error";
 import { createClickableFileResult, maybeOpenGeneratedFile } from "./local-open";
-import { callMediaJob } from "./media-job";
+import { callMediaJob, mediaJobResult } from "./media-job";
 import { load as loadLocalImage, type VisionFs } from "./vision-tool";
 
 export const SVG_TOOL_NAME = "image_to_svg";
@@ -117,9 +116,8 @@ export function createSvgToolExtension(opts: CreateSvgToolOptions): InlineExtens
           const loaded = loadLocalImage(cwd, params.path, opts.fs);
           if (!loaded.ok) return fail(loaded.text);
 
-          let res: Response;
-          try {
-            res = await callMediaJob({
+          const result = await mediaJobResult(async () =>
+            callMediaJob({
               fetchImpl: opts.fetchImpl ?? fetch,
               baseUrl: opts.baseUrl,
               path: "/tools/svg",
@@ -131,20 +129,9 @@ export function createSvgToolExtension(opts: CreateSvgToolOptions): InlineExtens
                 ...(params.max_tokens !== undefined ? { max_tokens: params.max_tokens } : {}),
               },
               signal,
-            });
-          } catch (e) {
-            return fail(friendlyThrown(e));
-          }
-
-          if (!res.ok) {
-            const j = (await res.json().catch(() => ({}))) as {
-              code?: string;
-              message?: string;
-              error?: { code?: string; message?: string };
-            };
-            const code = j.error?.code ?? j.code ?? "";
-            return fail(ERROR_TEXT[code] ?? friendlyStatus(res.status, "model", j.error?.message ?? j.message));
-          }
+            }), ERROR_TEXT);
+          if (!result.ok) return fail(result.text);
+          const { res } = result;
 
           const data = (await res.json().catch(() => null)) as {
             svg?: string;

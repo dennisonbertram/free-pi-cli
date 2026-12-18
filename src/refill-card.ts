@@ -2,7 +2,9 @@
 // Compatible with the first-session recap (a different file).
 // Display-only — integer credits from the server, never a billed dollar.
 
-import { nextUtcMidnight } from "@freepi/shared";
+import { formatRefillLocal, nextUtcMidnight } from "@freepi/shared";
+
+export { formatRefillLocal };
 
 /** 20% remaining (integer): remaining * 5 <= allowance. */
 export const LOW_ALLOWANCE_NUMERATOR = 1;
@@ -25,21 +27,6 @@ export function sessionCreditsUsed(startRemaining: number, endRemaining: number)
 export function allowanceIsLow(remaining: number, allowance: number): boolean {
   if (!Number.isFinite(remaining) || !Number.isFinite(allowance) || allowance <= 0) return false;
   return remaining * LOW_ALLOWANCE_DENOMINATOR <= allowance * LOW_ALLOWANCE_NUMERATOR;
-}
-
-/**
- * 00:00 UTC as the user's local clock. `timeZone` is a test seam;
- * production omits it so Intl uses the host zone.
- */
-export function formatRefillLocal(refillAt: Date, timeZone?: string): string {
-  const opts: Intl.DateTimeFormatOptions = {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-    timeZoneName: "short",
-  };
-  if (timeZone) opts.timeZone = timeZone;
-  return new Intl.DateTimeFormat("en-US", opts).format(refillAt);
 }
 
 export function refillAtFromIso(iso?: string, now: Date = new Date()): Date {

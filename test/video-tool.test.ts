@@ -528,6 +528,17 @@ describe("create_video", () => {
     let r = await run(tool, spec({ start_image: "bad.png" }));
     expect(r.content[0]!.text).toContain("not a PNG, JPEG or WebP");
 
+    // GIF and non-WebP RIFF pass the preview sniffer but must be refused for upload.
+    writeFileSync(join(cwd, "g.gif"), Buffer.from("GIF89a\x01\x00\x01\x00\x00\x00\x00", "latin1"));
+    writeFileSync(join(cwd, "a.bin"), Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("AVI ")]));
+    for (const path of ["g.gif", "a.bin"]) {
+      r = await run(tool, spec({ start_image: path }));
+      expect(r.content[0]!.text).toContain("not a PNG, JPEG or WebP");
+    }
+
+    r = await run(tool, spec({ start_image: "nope.png" }));
+    expect(r.content[0]!.text).toContain("No file at");
+
     writeFileSync(join(cwd, "big.png"), Buffer.alloc(10 * 1024 * 1024 + 1));
     r = await run(tool, spec({ start_image: "big.png" }));
     expect(r.content[0]!.text).toContain("10 MB");

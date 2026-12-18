@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadJwt, saveJwt } from "../src/credentials";
@@ -11,6 +11,7 @@ import { checkClientVersion } from "../src/update-check";
 import { blockUpdateMessage } from "../src/update-message";
 import { CONSENT_TEXT, CONSENT_VERSION, REPROMPT_CONSENT_TEXT } from "../src/consent";
 import { run, type RunDeps } from "../src/run";
+import { getLastSeenUpdateOfferPath } from "../src/paths";
 import { parseCliArgs } from "../src/cli-args";
 import { pollForToken, startDeviceFlow } from "../src/auth-flow";
 import {
@@ -152,6 +153,28 @@ function baseDeps(overrides: Partial<RunDeps> & Pick<RunDeps, "baseUrl" | "agent
     maybeSelfUpdate: async (action) => (action === "notice" ? "notice" : "blocked"),
     ...overrides,
   });
+}
+
+type UpdateOffer = NonNullable<Parameters<RunDeps["launchPi"]>[0]["updateOffer"]>;
+
+async function runWithStub(
+  overrides: Partial<RunDeps> = {},
+): Promise<number> {
+  const stub = startStub();
+  const dir = tempDir();
+  try {
+    return await run(baseDeps({
+      baseUrl: stub.url,
+      agentDir: dir,
+      credentialsPath: join(dir, "credentials.json"),
+      stdinIsTTY: overrides.stdinIsTTY ?? true,
+      launchPi: async () => {},
+      ...overrides,
+    }), ["node", "free-pi-cli"]);
+  } finally {
+    stub.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 describe("first-run consent", () => {
@@ -487,6 +510,237 @@ describe("forced-update hard-stop", () => {
 });
 
 describe("self-update wiring in run.ts", () => {
+  test("background update starts once after startup and yields the selected version with its status", async () => {
+    let starts = 0;
+    let background: Promise<{ version: string; status: string }> | undefined;
+    const code = await runWithStub({
+      stdinIsTTY: false,
+      checkClientVersion: async () => ({ action: "notice", latest: "99.0.0" }),
+      startBackgroundSelfUpdate: async (latest) => {
+        starts++;
+        expect(latest).toBe("99.0.0");
+        return "updated";
+      },
+      launchPi: async (opts) => { background = opts.backgroundUpdate; },
+    });
+    expect(code).toBe(0);
+    expect(starts).toBe(1);
+    expect(await background).toEqual({ version: "99.0.0", status: "updated" });
+  });
+
+  test("automatic background update rejection is represented as failed", async () => {
+    let background: Promise<{ version: string; status: string }> | undefined;
+    const code = await runWithStub({
+      stdinIsTTY: false,
+      checkClientVersion: async () => ({ action: "notice", latest: "99.0.0" }),
+      startBackgroundSelfUpdate: async () => { throw new Error("stage failed"); },
+      launchPi: async (opts) => { background = opts.backgroundUpdate; },
+    });
+    expect(code).toBe(0);
+    await expect(background).resolves.toEqual({ version: "99.0.0", status: "failed" });
+  });
+
+  test("switching from a guest account clears its stale background update target", async () => {
+    const stub = startStub({ meConsentVersion: CONSENT_VERSION });
+    const dir = tempDir();
+    try {
+      const credentialsPath = join(dir, "credentials.json");
+      await saveJwt(credentialsPath, GUEST_TOKEN, { issuer: stub.url });
+      const versions = [
+        { action: "notice", latest: "99.0.0" } as const,
+        { action: "ok" } as const,
+      ];
+      let checks = 0;
+      let starts = 0;
+      const code = await run(baseDeps({
+        baseUrl: stub.url,
+        agentDir: dir,
+        credentialsPath,
+        stdinIsTTY: true,
+        promptGuestSignin: async () => "signin",
+        checkClientVersion: async () => versions[Math.min(checks++, versions.length - 1)]!,
+        startBackgroundSelfUpdate: async () => { starts++; return "updated"; },
+        launchPi: async () => {},
+      }), ["node", "free-pi-cli"]);
+      expect(code).toBe(0);
+      expect(checks).toBe(2);
+      expect(starts).toBe(0);
+    } finally {
+      stub.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an offered update starts only on decline; acceptance does not start that background path", async () => {
+    let starts = 0;
+    let declinedOffer: UpdateOffer | undefined;
+    const declineCode = await runWithStub({
+      checkClientVersion: async () => ({ action: "notice", latest: "99.0.0" }),
+      startBackgroundSelfUpdate: async () => { starts++; return "updated"; },
+      launchPi: async (opts) => { declinedOffer = opts.updateOffer; },
+    });
+    expect(declineCode).toBe(0);
+    expect(starts).toBe(0);
+    expect(declinedOffer).toBeDefined();
+    const declined = await declinedOffer?.onDecline?.();
+    expect(declined).toEqual({ version: "99.0.0", status: "updated" });
+    expect(starts).toBe(1);
+
+    let acceptedOffer: UpdateOffer | undefined;
+    const acceptCode = await runWithStub({
+      maybeSelfUpdate: async () => "updated-exit",
+      relaunchLatest: async () => 0,
+      checkClientVersion: async () => ({ action: "notice", latest: "99.0.0" }),
+      startBackgroundSelfUpdate: async () => { starts++; return "updated"; },
+      launchPi: async (opts) => {
+        acceptedOffer = opts.updateOffer;
+        opts.updateOffer?.onAccept?.();
+      },
+    });
+    expect(acceptCode).toBe(0);
+    expect(acceptedOffer).toBeDefined();
+    expect(starts).toBe(1);
+
+    let rejectingOffer: UpdateOffer | undefined;
+    const rejectedCode = await runWithStub({
+      checkClientVersion: async () => ({ action: "notice", latest: "99.0.0" }),
+      startBackgroundSelfUpdate: async () => { throw new Error("stage failed"); },
+      launchPi: async (opts) => { rejectingOffer = opts.updateOffer; },
+    });
+    expect(rejectedCode).toBe(0);
+    expect(rejectingOffer).toBeDefined();
+    await expect(rejectingOffer?.onDecline?.()).resolves.toEqual({ version: "99.0.0", status: "failed" });
+
+    let noDependencyOffer: UpdateOffer | undefined;
+    const noDependencyCode = await runWithStub({
+      checkClientVersion: async () => ({ action: "notice", latest: "99.0.0" }),
+      promptUpdateWhatsNew: async () => "continue",
+      launchPi: async (opts) => { noDependencyOffer = opts.updateOffer; },
+    });
+    expect(noDependencyCode).toBe(0);
+    expect(noDependencyOffer).toBeDefined();
+    expect(await noDependencyOffer?.onDecline?.()).toBeUndefined();
+  });
+
+  test("accepted update relaunch returns its child code; skipped spawn and backoff keep distinct fallbacks", async () => {
+    const manual = blockUpdateMessage({ running: CLI_VERSION, latest: "99.0.0", method: "unknown" });
+    for (const scenario of [
+      { outcome: "updated-exit" as const, child: 0, expected: 0 },
+      { outcome: "updated-exit" as const, child: 7, expected: 7 },
+      { outcome: "updated-exit" as const, child: undefined, expected: 0 },
+      { outcome: "backed-off" as const, child: undefined, expected: 1 },
+      { outcome: "blocked" as const, child: undefined, expected: 1 },
+    ]) {
+      let selfUpdates = 0;
+      let relaunches = 0;
+      const logs: string[] = [];
+      const code = await runWithStub({
+        log: (line) => logs.push(line),
+        env: {},
+        checkClientVersion: async () => ({ action: "notice", latest: "99.0.0" }),
+        startBackgroundSelfUpdate: async () => "updated",
+        maybeSelfUpdate: async (action, latest) => {
+          selfUpdates++;
+          expect(action).toBe("block");
+          expect(latest).toBe("99.0.0");
+          return scenario.outcome;
+        },
+        relaunchLatest: async (_latest, onSkip) => {
+          relaunches++;
+          if (scenario.outcome === "blocked") onSkip?.("test skip reason");
+          return scenario.child;
+        },
+        launchPi: async (opts) => { opts.updateOffer?.onAccept?.(); },
+      });
+      expect(code).toBe(scenario.expected);
+      expect(selfUpdates).toBe(1);
+      expect(relaunches).toBe(scenario.outcome === "updated-exit" || scenario.outcome === "blocked" ? 1 : 0);
+      if (scenario.outcome === "blocked") {
+        expect(logs).toContain("test skip reason");
+        expect(logs).not.toContain(manual);
+      } else if (scenario.child === undefined) {
+        expect(logs).toContain(manual);
+      } else {
+        expect(logs).not.toContain(manual);
+      }
+    }
+  });
+
+  test("signal during an accepted ordinary update stops self-update and relaunch", async () => {
+    let handler: (() => void) | undefined;
+    let signalFired = false;
+    let selfUpdates = 0;
+    let relaunches = 0;
+    const code = await runWithStub({
+      checkClientVersion: async () => ({ action: "notice", latest: "99.0.0" }),
+      startBackgroundSelfUpdate: async () => "updated",
+      observeTerminateSignals: (stop) => { handler = stop; return () => { handler = undefined; }; },
+      maybeSelfUpdate: async () => { selfUpdates++; return "updated-exit"; },
+      relaunchLatest: async () => { relaunches++; return 0; },
+      launchPi: async (opts) => {
+        opts.updateOffer?.onAccept?.();
+        expect(handler).toBeDefined();
+        handler?.();
+        signalFired = true;
+      },
+    });
+    expect(code).toBe(0);
+    expect(signalFired).toBe(true);
+    expect(selfUpdates).toBe(0);
+    expect(relaunches).toBe(0);
+  });
+
+  test("pre-update offer is deferred to launch and marked seen only after it is shown", async () => {
+    const stub = startStub();
+    const dir = tempDir();
+    try {
+      const launch = async (overrides: Partial<RunDeps> = {}) => {
+        let offer: UpdateOffer | undefined;
+        const code = await run(baseDeps({
+          baseUrl: stub.url,
+          agentDir: dir,
+          credentialsPath: join(dir, "credentials.json"),
+          stdinIsTTY: true,
+          checkClientVersion: async () => ({ action: "notice", latest: "99.0.0" }),
+          startBackgroundSelfUpdate: async () => "updated",
+          launchPi: async (opts) => { offer = opts.updateOffer; },
+          ...overrides,
+        }), ["node", "free-pi-cli"]);
+        expect(code).toBe(0);
+        return offer;
+      };
+      let prelaunchPrompts = 0;
+
+      // Startup consent can abort before the offer is shown or marked seen.
+      const aborted = await launch({
+        promptConsent: async () => false,
+        promptUpdateWhatsNew: async () => { prelaunchPrompts++; return "update"; },
+      });
+      expect(aborted).toBeUndefined();
+      expect(prelaunchPrompts).toBe(0);
+      expect(() => readFileSync(getLastSeenUpdateOfferPath(dir), "utf8")).toThrow();
+
+      const logs: string[] = [];
+      const firstOffer = await launch({
+        log: (line) => logs.push(line),
+        promptUpdateWhatsNew: async () => { prelaunchPrompts++; return "update"; },
+      });
+      expect(firstOffer?.latest).toBe("99.0.0");
+      expect(prelaunchPrompts).toBe(0);
+      expect(logs.some((line) => line.includes("What's new in Freepi 99.0.0"))).toBe(false);
+
+      const retryOffer = await launch();
+      expect(retryOffer).toBeDefined();
+      retryOffer?.onShown?.();
+
+      const subsequentOffer = await launch();
+      expect(subsequentOffer).toBeUndefined();
+    } finally {
+      stub.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("below-min + self-update succeeds -> the user's command runs through the hardened relaunch and its exit code wins (issue #1211)", async () => {
     const stub = startStub();
     const dir = tempDir();

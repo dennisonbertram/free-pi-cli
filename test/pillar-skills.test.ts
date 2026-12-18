@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 const SKILLS_DIR = join(import.meta.dir, "..", "skills");
@@ -55,5 +55,26 @@ describe("Freepi consolidated pillar skill library", () => {
     const raw = readFileSync(join(SKILLS_DIR, "desktop-and-live-browser", "SKILL.md"), "utf8");
     expect(raw).toContain("../browser/SKILL.md");
     expect(raw).not.toMatch(/npx\s+-y\s+agent-browser/);
+  });
+
+  test("every bundled SKILL.md has valid YAML frontmatter", () => {
+    const skillFiles: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (entry === "SKILL.md") skillFiles.push(full);
+      }
+    };
+    walk(SKILLS_DIR);
+    expect(skillFiles.length).toBeGreaterThan(0);
+    for (const file of skillFiles) {
+      const raw = readFileSync(file, "utf8");
+      const match = raw.match(/^---\n([\s\S]*?)\n---/);
+      expect(match, `${file} missing YAML frontmatter`).not.toBeNull();
+      const parsed = Bun.YAML.parse(match![1]!) as Record<string, unknown>;
+      expect(typeof parsed.name, `${file} frontmatter missing name`).toBe("string");
+      expect(typeof parsed.description, `${file} frontmatter missing description`).toBe("string");
+    }
   });
 });

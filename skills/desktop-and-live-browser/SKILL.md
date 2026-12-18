@@ -1,6 +1,6 @@
 ---
 name: desktop-and-live-browser
-description: Use when headless browsing is not enough: automating the user's real signed-in Chrome (Chrome MCP), operating native OS desktop GUIs (UI-TARS), or searching local screen/audio memory (screenpipe). Routes standard web tasks to browser and web_search.
+description: "Use when headless browsing is not enough: automating the user's real signed-in Chrome (Chrome MCP), operating native OS desktop GUIs (UI-TARS), or searching local screen/audio memory (screenpipe). Routes standard web tasks to browser and web_search."
 ---
 
 # Desktop and Live Browser

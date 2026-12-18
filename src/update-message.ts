@@ -41,20 +41,80 @@ export interface BlockedUpdate {
   platform?: NodeJS.Platform;
 }
 
+/**
+ * Copy-pasteable cache-clearing recovery commands when `npx` serves a stale
+ * or partially extracted cache (especially on Windows) or a global npm install
+ * fails to overwrite in place.
+ */
+export function cacheClearUpdateLines(
+  method: InstallMethod,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  if (method === "global") {
+    return [
+      "If it still fails, clear the npm cache and reinstall:",
+      "  npm cache clean --force && npm i -g free-pi-cli@latest",
+    ];
+  }
+  if (platform === "win32") {
+    return [
+      "If it still starts an old version, clear the npx cache and run it again:",
+      "  cmd:        npm cache clean --force && rmdir /s /q \"%LocalAppData%\\npm-cache\\_npx\" 2>nul && npx --yes free-pi-cli@latest",
+      "  PowerShell: npm cache clean --force; Remove-Item -Recurse -Force \"$env:LOCALAPPDATA\\npm-cache\\_npx\" -ErrorAction SilentlyContinue; npx --yes free-pi-cli@latest",
+    ];
+  }
+  return [
+    "If it still starts an old version, clear the npx cache and run it again:",
+    "  rm -rf ~/.npm/_npx && npm cache clean --force && npx --yes free-pi-cli@latest",
+  ];
+}
+
+/** Actionable recovery text when an externalized SDK or openai module is missing/corrupted. */
+export function brokenInstallMessage(
+  detail: string,
+  method: InstallMethod,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const cdHint = platform === "win32" ? "cd %USERPROFILE%" : "cd ~";
+  const head =
+    `Freepi's installation looks incomplete (${detail}). ` +
+    `This usually happens when an npx or npm install was interrupted or partially cached.`;
+  if (method === "global") {
+    return [
+      head,
+      `From a trusted folder (for example: ${cdHint}), reinstall:`,
+      "  npm i -g free-pi-cli@latest",
+      ...cacheClearUpdateLines("global", platform),
+    ].join("\n");
+  }
+  const lines = [
+    head,
+    `From a trusted folder (for example: ${cdHint}), clear the cache and re-run:`,
+    ...cacheClearUpdateLines("npx", platform).slice(1),
+  ];
+  if (method === "unknown") {
+    lines.push("or, for a global install: npm cache clean --force && npm i -g free-pi-cli@latest");
+  }
+  return lines.join("\n");
+}
+
 /** The exit-1 text when a required update could not update the CLI itself. */
 export function blockUpdateMessage(info: BlockedUpdate): string {
   const required = info.required ?? info.latest;
-  const cdHint = (info.platform ?? process.platform) === "win32" ? "cd %USERPROFILE%" : "cd ~";
+  const platform = info.platform ?? process.platform;
+  const cdHint = platform === "win32" ? "cd %USERPROFILE%" : "cd ~";
   const head =
     `free-pi-cli ${info.running} is below the required minimum${required ? ` (${required})` : ""}.` +
     (info.autoUpdatedTo ? ` The automatic update to ${info.autoUpdatedTo} did not take.` : "") +
     ` From a trusted folder (for example: ${cdHint}), run:`;
-  if (info.method === "global") return `${head}\n  npm i -g free-pi-cli@latest`;
-  if (info.method === "npx") {
-    return (
-      `${head}\n  npx --yes free-pi-cli@latest` +
-      "\nIf it still starts an old version, run `npm cache clean --force` and run it again."
-    );
+  if (info.method === "global") {
+    if (info.autoUpdatedTo) {
+      return `${head}\n  npm i -g free-pi-cli@latest\n${cacheClearUpdateLines("global", platform).join("\n")}`;
+    }
+    return `${head}\n  npm i -g free-pi-cli@latest`;
   }
-  return `${head}\n  npx --yes free-pi-cli@latest\nor, for a global install: npm i -g free-pi-cli@latest`;
+  if (info.method === "npx") {
+    return `${head}\n  npx --yes free-pi-cli@latest\n${cacheClearUpdateLines("npx", platform).join("\n")}`;
+  }
+  return `${head}\n  npx --yes free-pi-cli@latest\nor, for a global install: npm i -g free-pi-cli@latest\n${cacheClearUpdateLines("npx", platform).join("\n")}`;
 }

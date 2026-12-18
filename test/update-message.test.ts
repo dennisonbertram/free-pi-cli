@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { blockUpdateMessage, detectInstallMethod } from "../src/update-message";
+import { blockUpdateMessage, brokenInstallMessage, cacheClearUpdateLines, detectInstallMethod } from "../src/update-message";
 
 describe("detectInstallMethod", () => {
   test("npm_command=exec means an npx/npm exec run", () => {
@@ -78,5 +78,35 @@ describe("blockUpdateMessage", () => {
   test("uses cd %USERPROFILE% on win32 and cd ~ on POSIX", () => {
     expect(blockUpdateMessage({ ...base, method: "global", platform: "win32" })).toContain("cd %USERPROFILE%");
     expect(blockUpdateMessage({ ...base, method: "global", platform: "darwin" })).toContain("cd ~");
+  });
+
+  test("npx and unknown include platform-specific cache-clearing commands", () => {
+    const winNpx = blockUpdateMessage({ ...base, method: "npx", platform: "win32" });
+    expect(winNpx).toContain("npm cache clean --force");
+    expect(winNpx).toContain("npm-cache\\_npx");
+    expect(winNpx).toContain("npx --yes free-pi-cli@latest");
+
+    const posixUnknown = blockUpdateMessage({ ...base, method: "unknown", platform: "linux" });
+    expect(posixUnknown).toContain("rm -rf ~/.npm/_npx && npm cache clean --force && npx --yes free-pi-cli@latest");
+    expect(posixUnknown).toContain("npm i -g free-pi-cli@latest");
+
+    const globalFailed = blockUpdateMessage({ ...base, method: "global", autoUpdatedTo: "0.6.26", platform: "win32" });
+    expect(globalFailed).toContain("npm cache clean --force && npm i -g free-pi-cli@latest");
+  });
+});
+
+describe("cacheClearUpdateLines / brokenInstallMessage", () => {
+  test("brokenInstallMessage formats actionable recovery for Windows and POSIX", () => {
+    const win = brokenInstallMessage("missing openai/index.mjs", "npx", "win32");
+    expect(win).toContain("missing openai/index.mjs");
+    expect(win).toContain("cd %USERPROFILE%");
+    expect(win).toContain("npm cache clean --force");
+    expect(win).toContain("npm-cache\\_npx");
+
+    const posixGlobal = brokenInstallMessage("missing openai/internal/auth/x509.mjs", "global", "darwin");
+    expect(posixGlobal).toContain("cd ~");
+    expect(posixGlobal).toContain("npm i -g free-pi-cli@latest");
+    expect(posixGlobal).toContain("npm cache clean --force && npm i -g free-pi-cli@latest");
+    expect(cacheClearUpdateLines("npx", "darwin").join("\n")).toContain("~/.npm/_npx");
   });
 });

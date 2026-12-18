@@ -10,7 +10,7 @@ const result = await Bun.build({
   outdir: "dist",
   target: "node",
   splitting: true,
-  external: ["@earendil-works/pi-coding-agent"],
+  external: ["@earendil-works/pi-coding-agent", "@earendil-works/pi-tui", "@earendil-works/pi-ai"],
   banner: "#!/usr/bin/env node",
 });
 

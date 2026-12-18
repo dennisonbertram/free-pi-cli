@@ -18,6 +18,15 @@ export class UnauthorizedError extends Error {
   }
 }
 
+export class UpgradeRequiredError extends Error {
+  readonly serverMessage: string;
+  constructor(message: string) {
+    super(message);
+    this.name = "UpgradeRequiredError";
+    this.serverMessage = message;
+  }
+}
+
 /** Startup auth calls are bounded so a wedged connection cannot freeze first-run (same order as the 3 s /client-version check). */
 const AUTH_REQUEST_TIMEOUT_MS = 10_000;
 /** One token-poll request may run longer; a hang counts as a transient failure and the poll retries. */
@@ -124,12 +133,22 @@ async function readRefusal(res: Response): Promise<RefusalBody | undefined> {
   return (await res.json().catch(() => undefined)) as RefusalBody | undefined;
 }
 
+function throwIfUpgradeRequired(status: number, body: RefusalBody | undefined): void {
+  if (status === 426 || body?.code === "upgrade_required") {
+    throw new UpgradeRequiredError(
+      refusalMessage(status, body) ?? "Your free-pi-cli version is below the required minimum.",
+    );
+  }
+}
+
 export async function startDeviceFlow(baseUrl: string): Promise<GithubDeviceResponse> {
   // Opt in to the poll secret (#1209): the server answers with a poll_secret we echo back on
   // every /auth/token poll. An older server ignores the flag and returns no secret.
   const res = await postJsonRetry(baseUrl, "/auth/github/device", { poll_secret: true });
   if (!res.ok) {
-    throw new Error(failureText(res.status, await readRefusal(res)));
+    const body = await readRefusal(res);
+    throwIfUpgradeRequired(res.status, body);
+    throw new Error(failureText(res.status, body));
   }
   return parseReply(res, GithubDeviceResponseSchema);
 }
@@ -152,7 +171,11 @@ export async function startConnect(
     ...(attribution.signup_src ? { signup_src: attribution.signup_src } : {}),
     ...(attribution.referral_code ? { referral_code: attribution.referral_code } : {}),
   }, undefined, undefined, { [SIGNIN_EXP_HEADER]: "1" });
-  if (!res.ok) throw new Error(failureText(res.status, await readRefusal(res)));
+  if (!res.ok) {
+    const body = await readRefusal(res);
+    throwIfUpgradeRequired(res.status, body);
+    throw new Error(failureText(res.status, body));
+  }
   return parseReply(res, ConnectStartResponseSchema);
 }
 
@@ -169,7 +192,9 @@ export async function submitConsent(
     ...(attribution.referral_code ? { referral_code: attribution.referral_code } : {}),
   });
   if (!res.ok) {
-    throw new Error(failureText(res.status, await readRefusal(res)));
+    const body = await readRefusal(res);
+    throwIfUpgradeRequired(res.status, body);
+    throw new Error(failureText(res.status, body));
   }
 }
 
@@ -228,13 +253,20 @@ export async function startGuestSession(
     undefined,
     requestNeverProcessed,
   );
+  if (res.status === 426) {
+    throwIfUpgradeRequired(res.status, await readRefusal(res));
+  }
   if (res.status === 403) {
     const body = (await readRefusal(res)) as (RefusalBody & { reason?: string }) | undefined;
     // A sanctioned region is not "guest trial unavailable": say so and stop.
     if (body?.code === "region_unavailable") throw new Error(refusalMessage(res.status, body)!);
     throw new GuestUnavailableError(body?.reason ?? "disabled");
   }
-  if (!res.ok) throw new Error(failureText(res.status, await readRefusal(res)));
+  if (!res.ok) {
+    const body = await readRefusal(res);
+    throwIfUpgradeRequired(res.status, body);
+    throw new Error(failureText(res.status, body));
+  }
   const parsed = await parseReply(res, GuestStartResponseSchema);
   return {
     token: parsed.token,
@@ -403,6 +435,7 @@ export async function pollForToken(
     if (opts.signal?.aborted) throw new PollAbortedError();
     if (!res.ok) {
       const body = await readRefusal(res);
+      throwIfUpgradeRequired(res.status, body);
       if (res.status === 403 && body?.code === "consent_required") {
         throw new Error("consent_required: server did not record consent before polling");
       }
@@ -474,6 +507,7 @@ export async function checkToken(baseUrl: string, jwt: string): Promise<string |
     redirect: "error", // a redirect must surface as a transient failure, never a 401 or a forwarded token
   });
   if (res.status === 401) throw new UnauthorizedError();
+  if (res.status === 426) throwIfUpgradeRequired(res.status, await readRefusal(res));
   if (!res.ok) return undefined;
   const body = (await res.json().catch(() => undefined)) as { consent_version?: unknown } | undefined;
   const v = body?.consent_version;
@@ -521,6 +555,7 @@ export async function fetchMe(
     redirect: "error",
   });
   if (res.status === 401) throw new UnauthorizedError();
+  if (res.status === 426) throwIfUpgradeRequired(res.status, await readRefusal(res));
   if (!res.ok) return null;
   const body = (await res.json().catch(() => undefined)) as MeSnapshot | undefined;
   return body ?? null;
@@ -548,5 +583,6 @@ export async function submitUserConsent(baseUrl: string, jwt: string, consentVer
     redirect: "error",
   });
   if (res.status === 401) throw new UnauthorizedError();
+  if (res.status === 426) throwIfUpgradeRequired(res.status, await readRefusal(res));
   if (!res.ok) throw new Error(`consent submission failed: HTTP ${res.status}`);
 }

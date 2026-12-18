@@ -15,6 +15,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Spacer, visibleWidth } from "@earendil-works/pi-tui";
 import { BYO_PROVIDER_IDS, createAdsExtension, createTurnHeaderExtension, isByoProvider, isFreePiRequest } from "@freepi/pi-ads";
+import { realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { adOptOutHeaders, buildProviderConfig, webSearchAdHeaders, completionsBaseUrl, DEFENSE_PROVIDER_NAME, HTTP_IDLE_TIMEOUT_MS, MODEL_ID, PRIVATE_PROVIDER_NAME, PROVIDER_NAME, SAFE_TOOLS, splitCatalogModels, type CatalogModel } from "./provider";
@@ -51,6 +52,7 @@ import {
   type UpdateResumeState,
 } from "./update-resume-on-426";
 import { fetchExactLatestVersion } from "./update-check";
+import { blockUpdateMessage, detectInstallMethod } from "./update-message";
 import { createUpgradeNoticeExtension } from "./upgrade-notice";
 import { createOutputLimitExtension } from "./output-limit";
 import { createToolOutcomesExtension } from "./tool-outcomes";
@@ -706,6 +708,20 @@ export function buildRuntimeOptions(
     }
     if (!state.refreshLatest) {
       state.refreshLatest = () => fetchExactLatestVersion(opts.baseUrl, auth.getJwt());
+    }
+    if (!state.fallbackMessage) {
+      state.fallbackMessage = () => {
+        let realpath = "";
+        try {
+          realpath = realpathSync(process.argv[1] ?? "");
+        } catch {}
+        return blockUpdateMessage({
+          running: CLI_VERSION,
+          latest: state.latest,
+          method: detectInstallMethod(process.env, realpath),
+          autoUpdatedTo: process.env.FREEPI_AUTO_UPDATED,
+        });
+      };
     }
   }
   const limitTracker = createActiveLimitTracker();

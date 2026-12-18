@@ -7,6 +7,7 @@ import {
   startGuestSession,
   submitUserConsent,
   UnauthorizedError,
+  UpgradeRequiredError,
 } from "./auth-flow";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -390,10 +391,26 @@ async function relaunchAfterUpgradeRequired(
 ): Promise<number> {
   const sessionId = updateResume.requested?.sessionId;
   if (!sessionId) return 1;
+  const target = updateResume.latest ?? versionCheck.latest;
+  const manualFallback = (skipMessage?: string) =>
+    skipMessage ??
+    blockUpdateMessage({
+      running: CLI_VERSION,
+      required: versionCheck.min,
+      latest: target,
+      method: deps.installMethod?.() ?? "unknown",
+      autoUpdatedTo: (deps.env ?? process.env).FREEPI_AUTO_UPDATED,
+    });
   reportUpdateResume(deps, jwt, "relaunch_attempted");
+  const selfOutcome = await deps.maybeSelfUpdate("block", target);
+  if (selfOutcome === "backed-off") {
+    reportUpdateResume(deps, jwt, "relaunch_fallback", "npm_unhealthy");
+    deps.log(manualFallback());
+    return 1;
+  }
   let skipMessage: string | undefined;
   const relaunched = await deps.relaunchLatest?.(
-    updateResume.latest ?? versionCheck.latest,
+    target,
     (m) => {
       skipMessage = m;
     },
@@ -404,17 +421,25 @@ async function relaunchAfterUpgradeRequired(
   );
   if (relaunched !== undefined) return relaunched;
   reportUpdateResume(deps, jwt, "relaunch_fallback", skipMessage ? "npm_unhealthy" : "spawn_error");
-  deps.log(
-    skipMessage ??
-      blockUpdateMessage({
-        running: CLI_VERSION,
-        required: versionCheck.min,
-        latest: updateResume.latest ?? versionCheck.latest,
-        method: deps.installMethod?.() ?? "unknown",
-        autoUpdatedTo: (deps.env ?? process.env).FREEPI_AUTO_UPDATED,
-      }),
-  );
+  deps.log(manualFallback(skipMessage));
   return 1;
+}
+
+async function handleStartupUpgradeRequired(
+  deps: RunDeps,
+  jwt: string | null,
+  versionCheck: ClientVersionCheck,
+  canPrompt: boolean,
+): Promise<number> {
+  const refreshed = await deps.checkClientVersion(deps.baseUrl, CLI_VERSION, jwt).catch(() => versionCheck);
+  const blocked: ClientVersionCheck = {
+    ...refreshed,
+    action: "block",
+    latest: refreshed.latest ?? versionCheck.latest,
+    min: refreshed.min ?? versionCheck.min,
+  };
+  const handled = await handleVersionAction(deps, blocked, { canPrompt });
+  return handled.code ?? 1;
 }
 
 async function defaultFindLatestSession(cwd: string, agentDir: string): Promise<RecentSession | undefined> {
@@ -699,12 +724,15 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
         try {
           await submitUserConsent(deps.baseUrl, jwt, CONSENT_VERSION);
         } catch (err) {
-          // A dead JWT goes to the outer handler (clear + re-login); anything
-          // else just means it was not recorded and we ask again next startup.
-          if (err instanceof UnauthorizedError) throw err;
+          // A dead JWT goes to the outer handler (clear + re-login); 426 self-heals;
+          // anything else just means it was not recorded and we ask again next startup.
+          if (err instanceof UnauthorizedError || err instanceof UpgradeRequiredError) throw err;
         }
       }
     } catch (err) {
+      if (err instanceof UpgradeRequiredError) {
+        return handleStartupUpgradeRequired(deps, jwt, versionCheck, canPrompt);
+      }
       if (err instanceof UnauthorizedError) {
         rejectedKind = storedTokenKind(jwt);
         rejectedJwt = jwt;
@@ -762,6 +790,9 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
           signedInAfterExpiry = true; // consent is checked against the account below, once /me is read
         }
       } catch (err) {
+        if (err instanceof UpgradeRequiredError) {
+          return handleStartupUpgradeRequired(deps, null, versionCheck, canPrompt);
+        }
         if (err instanceof CredentialsChangedError) {
           deps.log(err.message);
           return 1;
@@ -816,6 +847,9 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       guestHandoffVariant = guest.guestHandoffVariant;
       showFirstTask = guest.firstTaskVariant === "treatment" && !resumeFlags.hasPrompt;
     } catch (err) {
+      if (err instanceof UpgradeRequiredError) {
+        return handleStartupUpgradeRequired(deps, null, versionCheck, canPrompt);
+      }
       if (err instanceof CredentialsChangedError) {
         deps.log(err.message);
         return 1;
@@ -827,6 +861,9 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
         credentialIssuer = startupOrigin;
         showIntro(deps.log);
       } catch (loginErr) {
+        if (loginErr instanceof UpgradeRequiredError) {
+          return handleStartupUpgradeRequired(deps, null, versionCheck, canPrompt);
+        }
         if (loginErr instanceof CredentialsChangedError) {
           deps.log(loginErr.message);
           return 1;
@@ -946,7 +983,10 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
           backgroundUpdateLatest = undefined;
         }
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof UpgradeRequiredError) {
+        return handleStartupUpgradeRequired(deps, jwt, versionCheck, canPrompt);
+      }
       deps.log("\nCouldn't finish sign-in. Continuing as a guest.\n");
     }
   }
@@ -1142,7 +1182,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   if (importHintNote) note(importHintNote);
 
   const updateResume: UpdateResumeState = {
-    variant: versionCheck.experiments?.[UPDATE_RESUME_ON_426]?.variant === "treatment" ? "treatment" : "control",
+    variant: versionCheck.experiments?.[UPDATE_RESUME_ON_426]?.variant === "control" ? "control" : "treatment",
     latest: versionCheck.latest ?? updateLatest,
   };
   const updateResumeAttempted = (deps.env ?? process.env)[UPDATE_RESUME_ATTEMPTED_ENV] === "1";

@@ -4,7 +4,7 @@
 // package without mutating packages/cli/dist/, and also verifies scripts/check-cli-bundle.ts
 // and split-chunk fast-path isolation.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELP_TEXT, versionLine } from "../src/cli-text";
@@ -30,7 +30,7 @@ beforeAll(async () => {
     outdir: BUILD_DIR,
     target: "node",
     splitting: true,
-    external: ["@earendil-works/pi-coding-agent", "@earendil-works/pi-tui"],
+    external: ["@earendil-works/pi-coding-agent", "@earendil-works/pi-tui", "@earendil-works/pi-ai"],
     naming: { chunk: "[name]-[hash].[ext]" },
     banner: "#!/usr/bin/env node",
   });
@@ -138,6 +138,33 @@ describe("built dist/index.js artifact under Node", () => {
       expect(res.code).toBe(0);
       expect(res.stdout.trim()).toBe(want);
     }
+  });
+
+  test("broken openai/index.mjs in dist install exits 1 with cache-clear recovery instead of raw stack trace", async () => {
+    const broken = tempDir("freepi-dist-broken-");
+    const distOut = join(broken, "dist");
+    cpSync(BUILD_DIR, distOut, { recursive: true });
+    for (const [rel, body] of [
+      ["node_modules/@earendil-works/pi-coding-agent/package.json", "{}"],
+      ["node_modules/@earendil-works/pi-coding-agent/dist/index.js", "export {};"],
+      ["node_modules/@earendil-works/pi-tui/package.json", "{}"],
+      ["node_modules/@earendil-works/pi-tui/dist/index.js", "export {};"],
+      ["node_modules/@earendil-works/pi-ai/package.json", "{}"],
+      ["node_modules/@earendil-works/pi-ai/dist/index.js", "export {};"],
+      ["node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js", "export {};"],
+      ["node_modules/@earendil-works/pi-ai/dist/api/openai-responses.js", "export {};"],
+      ["node_modules/openai/package.json", "{}"],
+    ]) {
+      const full = join(broken, ...rel.split("/"));
+      mkdirSync(join(full, ".."), { recursive: true });
+      writeFileSync(full, body);
+    }
+    const res = await runNode(join(distOut, "index.js"), ["--new"], cleanEnv({ npm_lifecycle_event: "npx" }));
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("missing openai/index.mjs");
+    expect(res.stderr).toContain("npm cache clean --force");
+    expect(res.stderr).toContain("npx --yes free-pi-cli@latest");
+    expect(res.stderr).not.toContain("ERR_MODULE_NOT_FOUND");
   });
 
   test("unknown argument exits 2 with helpful message on stderr", async () => {

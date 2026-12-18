@@ -41,6 +41,11 @@ export interface UpdateResumeState {
    * a later min bump needs the target the server requires now.
    */
   refreshLatest?: () => Promise<string | undefined>;
+  /**
+   * Optional platform/install-method-aware fallback copy (with cache-clearing
+   * commands) shown when auto-update + relaunch cannot run mid-session.
+   */
+  fallbackMessage?: () => string;
 }
 
 /**
@@ -113,11 +118,17 @@ export interface UpgradeRequiredCtx {
 
 const EARLY_SKIP = new Set<UpdateResumeFallbackReason>(["loop_guard", "auto_update_off", "non_tty"]);
 
+function notifyFallback(ctx: UpgradeRequiredCtx, state: UpdateResumeState): "handled" | "fallback" {
+  if (!state.fallbackMessage) return "fallback";
+  ctx.ui.notify(state.fallbackMessage(), "info");
+  return "handled";
+}
+
 /**
  * Treatment + relaunch possible: prompt, on Enter persist the session and
  * request TUI shutdown. InteractiveMode.shutdown process.exits; run.ts
  * intercepts that exit and relaunches. Otherwise return "fallback" and the
- * caller shows today's server npx message.
+ * caller shows today's server npx message (or `state.fallbackMessage()` when wired).
  */
 export async function handleMidSessionUpgradeRequired(opts: {
   ctx: UpgradeRequiredCtx;
@@ -126,35 +137,36 @@ export async function handleMidSessionUpgradeRequired(opts: {
 }): Promise<"handled" | "fallback"> {
   const { ctx, envelope, state } = opts;
   if (envelope.code !== "upgrade_required") return "fallback";
-  if (state.variant !== "treatment") return "fallback";
-  if (state.prompted) return "fallback";
+  if (state.variant !== "treatment") return notifyFallback(ctx, state);
+  if (state.prompted) return notifyFallback(ctx, state);
 
   const early = state.skipReason?.();
   if (early && EARLY_SKIP.has(early)) {
     state.prompted = true;
     state.report?.("relaunch_fallback", { reason: early });
-    return "fallback";
+    return notifyFallback(ctx, state);
   }
 
   if (state.refreshLatest) {
-    state.latest = await state.refreshLatest();
+    const refreshed = await state.refreshLatest();
+    if (refreshed) state.latest = refreshed;
   }
 
   const skip = state.skipReason?.();
   if (skip) {
     state.prompted = true;
     state.report?.("relaunch_fallback", { reason: skip });
-    return "fallback";
+    return notifyFallback(ctx, state);
   }
 
   if (ctx.mode !== "tui" || ctx.hasUI === false) {
     state.prompted = true;
     state.report?.("relaunch_fallback", { reason: "non_tty" });
-    return "fallback";
+    return notifyFallback(ctx, state);
   }
 
   const sessionId = persistableSessionId(ctx.sessionManager?.getSessionId?.());
-  if (!sessionId) return "fallback";
+  if (!sessionId) return notifyFallback(ctx, state);
 
   state.prompted = true;
   state.report?.("upgrade_required_prompt");
@@ -163,9 +175,9 @@ export async function handleMidSessionUpgradeRequired(opts: {
     accepted = await ctx.ui.confirm(UPDATE_RESUME_PROMPT, "");
   } catch {
     state.report?.("relaunch_abort");
-    return "fallback";
+    return notifyFallback(ctx, state);
   }
-  if (accepted !== true) return "fallback";
+  if (accepted !== true) return notifyFallback(ctx, state);
 
   state.report?.("upgrade_required_accepted");
   state.requested = { sessionId };

@@ -8,6 +8,7 @@ import { createSessionManager } from "../src/pi-launch";
 import { buildProviderConfig, MODEL_ID } from "../src/provider";
 import { CLI_VERSION } from "../src/version";
 import { checkClientVersion } from "../src/update-check";
+import { blockUpdateMessage } from "../src/update-message";
 import { CONSENT_TEXT, CONSENT_VERSION, REPROMPT_CONSENT_TEXT } from "../src/consent";
 import { run, type RunDeps } from "../src/run";
 import { parseCliArgs } from "../src/cli-args";
@@ -1262,8 +1263,12 @@ describe("consent re-prompt for existing users", () => {
 });
 
 describe("required-update relaunch wiring in run.ts", () => {
-  const UPDATE_MSG =
-    `free-pi-cli ${CLI_VERSION} is below the required minimum (0.9.0). From a trusted folder (for example: cd ~), run:\n  npx --yes free-pi-cli@latest\nor, for a global install: npm i -g free-pi-cli@latest`;
+  const UPDATE_MSG = blockUpdateMessage({
+    running: CLI_VERSION,
+    required: "0.9.0",
+    latest: "0.9.0",
+    method: "unknown",
+  });
 
   async function runBlocked(
     check?: Awaited<ReturnType<RunDeps["checkClientVersion"]>>,
@@ -1341,6 +1346,46 @@ describe("required-update relaunch wiring in run.ts", () => {
     expect(msg).toContain(`free-pi-cli ${CLI_VERSION} is below the required minimum (0.9.0)`);
     expect(msg).toContain("npm i -g free-pi-cli@latest");
     expect(msg).not.toContain("npx --yes");
+  });
+
+  test("startup HTTP 426 on /me self-heals via relaunch without losing credentials.json", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === "/client-version") {
+          return Response.json({ min: "0.0.1", latest: "0.9.5" });
+        }
+        if (url.pathname === "/me") {
+          return Response.json({ code: "upgrade_required", message: "update required" }, { status: 426 });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    const dir = tempDir();
+    const credPath = join(dir, "credentials.json");
+    const baseUrl = `http://127.0.0.1:${server.port}`;
+    await saveJwt(credPath, "keep-my-login", { issuer: baseUrl });
+    let relaunchedTo: string | undefined;
+    try {
+      const code = await run(
+        baseDeps({
+          baseUrl,
+          agentDir: dir,
+          credentialsPath: credPath,
+          checkClientVersion: async (u, v, j) => checkClientVersion(u, v, fetch, j),
+          relaunchLatest: async (latest) => {
+            relaunchedTo = latest;
+            return 0;
+          },
+        }),
+      );
+      expect(code).toBe(0);
+      expect(relaunchedTo).toBe("0.9.5");
+      expect(await loadJwt(credPath)).toBe("keep-my-login");
+    } finally {
+      server.stop(true);
+    }
   });
 
   test("below-min names the server minimum, not just latest", async () => {

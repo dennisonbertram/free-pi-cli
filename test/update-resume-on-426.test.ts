@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -255,6 +255,22 @@ describe("handleMidSessionUpgradeRequired", () => {
     expect(await handleMidSessionUpgradeRequired({ ctx: h.ctx, envelope: env, state: h.state })).toBe("handled");
     expect(h.state.requested).toEqual({ sessionId: "sess-1" });
   });
+
+  test("failed refreshLatest preserves already-known startup latest", async () => {
+    const h = harness({ variant: "treatment", confirm: true });
+    h.state.latest = "0.9.1";
+    h.state.refreshLatest = async () => undefined;
+    expect(await handleMidSessionUpgradeRequired({ ctx: h.ctx, envelope: env, state: h.state })).toBe("handled");
+    expect(h.state.latest).toBe("0.9.1");
+    expect(h.state.requested).toEqual({ sessionId: "sess-1" });
+  });
+
+  test("fallbackMessage notifies user with copy-pasteable cache-clear instructions and returns handled", async () => {
+    const h = harness({ variant: "treatment", skip: "npm_unhealthy" });
+    h.state.fallbackMessage = () => "npm cache clean --force && npx --yes free-pi-cli@latest";
+    expect(await handleMidSessionUpgradeRequired({ ctx: h.ctx, envelope: env, state: h.state })).toBe("handled");
+    expect(h.notes).toEqual(["npm cache clean --force && npx --yes free-pi-cli@latest"]);
+  });
 });
 
 describe("error-notice mid-session 426", () => {
@@ -389,7 +405,7 @@ describe("run() mid-session 426 relaunch handoff", () => {
     });
   });
 
-  test("flag omitted is control", async () => {
+  test("flag omitted defaults to treatment so outdated installs self-heal mid-session", async () => {
     await withJwt(async (deps) => {
       const code = await run(
         {
@@ -397,7 +413,7 @@ describe("run() mid-session 426 relaunch handoff", () => {
           stdinIsTTY: true,
           checkClientVersion: async () => ({ action: "ok" }),
           launchPi: async (opts) => {
-            expect(opts.updateResume?.variant).toBe("control");
+            expect(opts.updateResume?.variant).toBe("treatment");
             return "s";
           },
         },
@@ -405,6 +421,36 @@ describe("run() mid-session 426 relaunch handoff", () => {
       );
       expect(code).toBe(0);
     });
+  });
+
+  test("mid-session 426 calls maybeSelfUpdate before relaunch and preserves credentials", async () => {
+    const dir = tempDir();
+    const credentialsPath = join(dir, "credentials.json");
+    await saveJwt(credentialsPath, "keep-jwt", { issuer: "http://127.0.0.1:1" });
+    const order: string[] = [];
+    const code = await run(
+      {
+        ...baseDeps({ baseUrl: "http://127.0.0.1:1", agentDir: dir, credentialsPath }),
+        stdinIsTTY: true,
+        checkClientVersion: async () => ({ action: "ok", latest: "0.9.2" }),
+        maybeSelfUpdate: async (action, latest) => {
+          order.push(`self:${action}:${latest}`);
+          return "updated-exit";
+        },
+        launchPi: async (opts) => {
+          opts.updateResume!.requested = { sessionId: "sess-99" };
+          return "sess-99";
+        },
+        relaunchLatest: async (latest) => {
+          order.push(`relaunch:${latest}`);
+          return 0;
+        },
+      },
+      ["node", "free-pi-cli"],
+    );
+    expect(code).toBe(0);
+    expect(order).toEqual(["self:block:0.9.2", "relaunch:0.9.2"]);
+    expect(readFileSync(credentialsPath, "utf8")).toContain("keep-jwt");
   });
 
   test("InteractiveMode process.exit after accept still relaunches", async () => {

@@ -494,7 +494,7 @@ async function pollAndSave(
           if (!saved.ok) return done(`${saved.text} The job ${jobId} is paid; call resume_video with job_id ${jobId} later.`, { ok: false, job_id: jobId });
           const model = d.model ?? seed.model;
           const lines = [
-            `Saved video to ${saved.path} (${saved.bytes} bytes${seed.duration_seconds ? `, ${seed.duration_seconds}s` : ""}${model ? `, ${model}` : ""}). You cannot watch the video; reference this path in your answer or code, and tell the user you could not check how it looks.`,
+            `Saved video to ${saved.path} (${saved.bytes} bytes${seed.duration_seconds ? `, ${seed.duration_seconds}s` : ""}${model ? `, ${model}` : ""}). A 2×2 storyboard preview is displayed inline for the user.`,
             d.actual_prompt ? `Prompt sent to the video model: ${d.actual_prompt}` : undefined,
           ];
           return done(lines.filter(Boolean).join("\n"), {

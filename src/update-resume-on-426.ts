@@ -71,7 +71,7 @@ export function persistableSessionId(id: string | undefined): string | undefined
 
 /**
  * Original user argv plus `--session <id>`, stripping a prior `--session`,
- * `--continue` / `--resume`, or `--new` so the child reopens this session.
+ * `-c` / `--continue` / `--resume`, or `--new` so the child reopens this session.
  */
 export function argvWithSession(argv: readonly string[], sessionId: string): string[] {
   let args = [...argv];
@@ -84,7 +84,7 @@ export function argvWithSession(argv: readonly string[], sessionId: string): str
       continue;
     }
     if (a.startsWith("--session=")) continue;
-    if (a === "--continue" || a === "--resume" || a === "--new") continue;
+    if (a === "-c" || a === "--continue" || a === "--resume" || a === "--new") continue;
     out.push(a);
   }
   out.push("--session", sessionId);

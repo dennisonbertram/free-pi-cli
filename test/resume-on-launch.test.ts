@@ -9,11 +9,12 @@ import {
   recentHoursFromEnv,
 } from "../src/resume-on-launch";
 import { EventEmitter } from "node:events";
-import { findLatestSession } from "../src/pi-launch";
+import { findLatestSession, createSessionManager, getSessionDir } from "../src/pi-launch";
 import { HELP_TEXT, parseCliArgs } from "../src/cli-args";
 import { run, type RunDeps } from "../src/run";
 import { saveJwt } from "../src/credentials";
-import { mkdtempSync } from "node:fs";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { mkdtempSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -52,9 +53,10 @@ describe("parseResumeFlags", () => {
     expect(parseResumeFlags(["C:\\Program Files\\nodejs\\node.exe", "C:\\x\\cli.js", "hello"]).hasPrompt).toBe(true);
   });
 
-  test("--session / --continue / --resume / --new", () => {
+  test("--session / -c / --continue / --resume / --new", () => {
     expect(parseResumeFlags(["node", "free-pi-cli", "--session", "abc"]).session).toBe("abc");
     expect(parseResumeFlags(["--session"])).toMatchObject({ sessionError: "Missing value for --session" });
+    expect(parseResumeFlags(["-c"]).continueLast).toBe(true);
     expect(parseResumeFlags(["--continue"]).continueLast).toBe(true);
     expect(parseResumeFlags(["--resume"]).continueLast).toBe(true);
     expect(parseResumeFlags(["--new"]).startNew).toBe(true);
@@ -67,14 +69,17 @@ describe("parseResumeFlags", () => {
 });
 
 describe("parseCliArgs resume flags", () => {
-  test("--continue / --resume / --new are run flags", () => {
+  test("-c / --continue / --resume / --new are run flags", () => {
+    expect(parseCliArgs(["-c"])).toEqual({ kind: "run" });
     expect(parseCliArgs(["--continue"])).toEqual({ kind: "run" });
     expect(parseCliArgs(["--resume"])).toEqual({ kind: "run" });
     expect(parseCliArgs(["--new"])).toEqual({ kind: "run" });
     expect(parseCliArgs(["--new", "--continue"])).toEqual({ kind: "run" });
+    expect(parseCliArgs(["--new", "-c"])).toEqual({ kind: "run" });
   });
 
-  test("help lists --continue and --new", () => {
+  test("help lists -c, --continue and --new", () => {
+    expect(HELP_TEXT).toContain("-c, --continue");
     expect(HELP_TEXT).toContain("--continue");
     expect(HELP_TEXT).toContain("--new");
   });
@@ -384,6 +389,148 @@ describe("run() resume-on-launch", () => {
       expect(prompted).toBe(false);
       expect(launched).toBe("sess-recent");
     });
+  });
+
+  test("-c resumes the latest session without prompting", async () => {
+    await withJwt(async (deps) => {
+      let prompted = false;
+      let launched: string | undefined;
+      const code = await run(
+        {
+          ...deps,
+          stdinIsTTY: true,
+          findLatestSession: async () => recent,
+          promptResume: async () => {
+            prompted = true;
+            return false;
+          },
+          checkClientVersion: async () => ({ action: "ok" }),
+          launchPi: async (opts) => {
+            launched = opts.session;
+          },
+        },
+        ["node", "free-pi-cli", "-c"],
+      );
+      expect(code).toBe(0);
+      expect(prompted).toBe(false);
+      expect(launched).toBe("sess-recent");
+    });
+  });
+
+  test("-c with no previous session notes clearly and starts a new session", async () => {
+    await withJwt(async (deps) => {
+      let launched: string | undefined = "unexpected";
+      let notes: string[] | undefined;
+      const code = await run(
+        {
+          ...deps,
+          stdinIsTTY: true,
+          findLatestSession: async () => undefined,
+          checkClientVersion: async () => ({ action: "ok" }),
+          launchPi: async (opts) => {
+            launched = opts.session;
+            notes = opts.startupNotes;
+          },
+        },
+        ["node", "free-pi-cli", "-c"],
+      );
+      expect(code).toBe(0);
+      expect(launched).toBeUndefined();
+      expect(notes).toContain("No earlier session in this folder; starting a new one.");
+    });
+  });
+
+  test("flag conflicts: explicit --session <id> wins over -c, and --new wins over -c", async () => {
+    await withJwt(async (deps) => {
+      let launched: string | undefined;
+      let lookupCalls = 0;
+      const code = await run(
+        {
+          ...deps,
+          stdinIsTTY: true,
+          findLatestSession: async () => {
+            lookupCalls += 1;
+            return recent;
+          },
+          checkClientVersion: async () => ({ action: "ok" }),
+          launchPi: async (opts) => {
+            launched = opts.session;
+          },
+        },
+        ["node", "free-pi-cli", "-c", "--session", "explicit-1"],
+      );
+      expect(code).toBe(0);
+      expect(launched).toBe("explicit-1");
+      expect(lookupCalls).toBe(0);
+    });
+
+    await withJwt(async (deps) => {
+      let launched: string | undefined = "unexpected";
+      const code = await run(
+        {
+          ...deps,
+          stdinIsTTY: true,
+          findLatestSession: async () => recent,
+          checkClientVersion: async () => ({ action: "ok" }),
+          launchPi: async (opts) => {
+            launched = opts.session;
+          },
+        },
+        ["node", "free-pi-cli", "-c", "--new"],
+      );
+      expect(code).toBe(0);
+      expect(launched).toBeUndefined();
+    });
+  });
+
+  test("-c reopens the most recent SessionManager session for cwd with history restored, and handles empty cwd", async () => {
+    const agentDir = tempDir();
+    const cwd = tempDir();
+    const otherCwd = tempDir();
+    const sessionDir = getSessionDir(cwd, agentDir);
+    const otherSessionDir = getSessionDir(otherCwd, agentDir);
+
+    const older = SessionManager.create(cwd, sessionDir);
+    older.appendMessage({ role: "user", content: [{ type: "text", text: "older task" }], timestamp: 1000 });
+    const olderFile = older.getSessionFile()!;
+
+    const newer = SessionManager.create(cwd, sessionDir);
+    newer.appendMessage({ role: "user", content: [{ type: "text", text: "latest cwd prompt" }], timestamp: 2000 });
+    newer.appendMessage({
+      role: "assistant",
+      content: [{ type: "text", text: "latest cwd reply" }],
+      api: "openai-completions",
+      provider: "free-pi",
+      model: "savant-1.4",
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: "stop",
+      timestamp: 2001,
+    });
+    const newerFile = newer.getSessionFile()!;
+
+    const other = SessionManager.create(otherCwd, otherSessionDir);
+    other.appendMessage({ role: "user", content: [{ type: "text", text: "other dir prompt" }], timestamp: 3000 });
+
+    utimesSync(olderFile, new Date("2026-10-20T00:00:00Z"), new Date("2026-10-20T00:00:00Z"));
+    utimesSync(newerFile, new Date("2026-10-21T00:00:00Z"), new Date("2026-10-21T00:00:00Z"));
+
+    const found = await findLatestSession(cwd, sessionDir);
+    expect(found?.id).toBe(newer.getSessionId());
+
+    const reopened = await createSessionManager(cwd, sessionDir, found!.id);
+    expect(reopened.getSessionId()).toBe(newer.getSessionId());
+    const texts = reopened.buildSessionContext().messages.map((m) => {
+      if (!("content" in m)) return "";
+      if (typeof m.content === "string") return m.content;
+      return m.content.map((c) => ("text" in c ? c.text : "")).join("");
+    });
+    expect(texts).toEqual(["latest cwd prompt", "latest cwd reply"]);
+
+    const emptyCwd = tempDir();
+    const emptySessionDir = getSessionDir(emptyCwd, agentDir);
+    expect(await findLatestSession(emptyCwd, emptySessionDir)).toBeUndefined();
+    const created = await createSessionManager(emptyCwd, emptySessionDir, undefined);
+    expect(created.getSessionId()).toBeTruthy();
   });
 
   test("a stale session is not offered", async () => {

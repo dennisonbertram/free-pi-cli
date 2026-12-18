@@ -31,7 +31,7 @@ function userArgv(argv: readonly string[]): readonly string[] {
 
 /**
  * Startup flags that skip or force resume. `--session` is the existing
- * resume path; `--continue`/`--resume` take the latest session in this
+ * resume path; `-c`/`--continue`/`--resume` take the latest session in this
  * folder; `--new` starts fresh. A leftover positional is treated as a
  * prompt and skips the offer.
  */
@@ -61,7 +61,7 @@ export function parseResumeFlags(argv: readonly string[]): ResumeFlags {
       else session = value;
       continue;
     }
-    if (arg === "--continue" || arg === "--resume") {
+    if (arg === "-c" || arg === "--continue" || arg === "--resume") {
       continueLast = true;
       continue;
     }

@@ -22,6 +22,7 @@ describe("parseCliArgs — full command & flag matrix", () => {
     [["logout"], { kind: "logout" }],
     [["mcp"], { kind: "mcp", args: [] }],
     [["mcp", "add", "srv", "--", "npx", "foo"], { kind: "mcp", args: ["add", "srv", "--", "npx", "foo"] }],
+    [["-c"], { kind: "run" }],
     [["--continue"], { kind: "run" }],
     [["--resume"], { kind: "run" }],
     [["--new"], { kind: "run" }],
@@ -51,6 +52,9 @@ describe("parseCliArgs — full command & flag matrix", () => {
     [["--session", "-h"], { kind: "run" }],
     // Combined flags in mixed orders
     [["--new", "--model=savant-1.4", "--redeem", "FREEPI-1234", "--device-login"], { kind: "run" }],
+    [["-c", "--ref=Abcd1234", "--src", "campus"], { kind: "run" }],
+    [["-c", "--session", "s-123"], { kind: "run" }],
+    [["-c", "--new"], { kind: "run" }],
     [["--continue", "--ref=Abcd1234", "--src", "campus"], { kind: "run" }],
     [["--import", "opencode", "--model", "flash"], { kind: "run" }],
     // Unknown / rejected inputs
@@ -75,6 +79,7 @@ describe("parseCliArgs <-> parseResumeFlags parity", () => {
   // Every valid run-flag combination accepted by parseCliArgs must NEVER be misclassified
   // as a positional prompt by parseResumeFlags (both with node/script prefix and bare).
   test.each<[string[]]>([
+    [["-c"]],
     [["--continue"]],
     [["--resume"]],
     [["--new"]],

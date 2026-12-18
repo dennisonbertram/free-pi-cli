@@ -8,7 +8,7 @@ Freepi — free AI coding in your terminal; ads pay for the inference.
 Usage:
   free-pi-cli                 start the coding agent (first run: a short guest trial, then sign in on freepi.ai)
   free-pi-cli --session <id>  resume a previous session
-  free-pi-cli --continue      resume the last session in this folder
+  free-pi-cli -c, --continue  resume the last session in this folder
   free-pi-cli --new           start a new session
   free-pi-cli --import [claude|codex|opencode]
                               continue a Claude Code, Codex or OpenCode session from this folder

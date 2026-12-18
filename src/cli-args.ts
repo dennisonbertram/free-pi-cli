@@ -40,12 +40,12 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
   else if (first === "--version" || first === "-v") kind = "version";
   else if (first === "logout") kind = "logout";
   else {
-    // --session / --continue / --resume / --new / --ref / --src / --model are run flags.
+    // --session / -c / --continue / --resume / --new / --ref / --src / --model are run flags.
     // Anything else is unknown so a typo cannot start a token-burning session.
     let i = 0;
     while (i < argv.length) {
       const arg = argv[i] as string;
-      if (arg === "--continue" || arg === "--resume" || arg === "--new" || arg === "--device-login") {
+      if (arg === "-c" || arg === "--continue" || arg === "--resume" || arg === "--new" || arg === "--device-login") {
         i += 1;
         continue;
       }

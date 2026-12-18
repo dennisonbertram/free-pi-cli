@@ -1,18 +1,26 @@
 // Zero-dependency terminal audio waveform card + safe OS audio playback.
-// Parses standard PCM/float .wav files directly in TypeScript to compute a
-// peak waveform rendered with Unicode bars ("▁▂▃▄▅▆▇█") inside a framed card.
-// Works in every terminal (Kitty, Ghostty, VS Code, Windows Terminal, tmux, SSH).
+// - Graphics terminals (Kitty/Ghostty/WezTerm/iTerm2): rounded dark capsule PNG
+//   with circular play/stop button, symmetric peak-normalized waveform bars
+//   (mint played fill + muted grey unplayed), and crisp timestamp, under a
+//   unified `● path ━━━━━━━━ done` gradient header.
+// - Non-graphics / 16-color / NO_COLOR / tmux / SSH: graceful fallback to a
+//   clean framed Unicode bar waveform ("▁▂▃▄▅▆▇█") card.
 // Clicking toggles local playback via OS native player (disabled over SSH).
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
 import {
+  getCapabilities,
+  Image,
   MouseRegion,
   truncateToWidth,
   visibleWidth,
   type Component,
   type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
+
+import { formatMediaProgress } from "./cli-chrome";
+import { drawRoundedBorder, encodePngRgba, type RgbaImage } from "./image-pixels";
 
 const MAX_AUDIO_BYTES = 50 * 1024 * 1024;
 const BARS = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"] as const;
@@ -130,6 +138,7 @@ export function parseWav(buf: Buffer, maxBuckets = 256): ParsedWav | null {
     return Math.abs(buf.readInt32LE(byteOffset) / 2147483648);
   };
 
+  let maxPeak = 0;
   for (let b = 0; b < buckets; b++) {
     const f0 = Math.floor((b * totalFrames) / buckets);
     const f1 = Math.max(f0 + 1, Math.floor(((b + 1) * totalFrames) / buckets));
@@ -143,18 +152,15 @@ export function parseWav(buf: Buffer, maxBuckets = 256): ParsedWav | null {
         if (s > peak) peak = s;
       }
     }
-    envelope[b] = Math.min(1, peak);
+    const clamped = Math.min(1, peak);
+    envelope[b] = clamped;
+    if (clamped > maxPeak) maxPeak = clamped;
   }
-  // Peak-normalize so typical speech (-18 dBFS) renders a clear visible waveform instead of a flat line.
-  let maxPeak = 0;
-  for (let b = 0; b < buckets; b++) {
-    if (envelope[b]! > maxPeak) maxPeak = envelope[b]!;
-  }
+
+  // Peak-normalize quiet recordings (e.g. -18 dBFS voiceovers) so waveforms remain readable.
   if (maxPeak > 0.001 && maxPeak < 0.95) {
     const gain = 1 / maxPeak;
-    for (let b = 0; b < buckets; b++) {
-      envelope[b] = Math.min(1, envelope[b]! * gain);
-    }
+    for (let b = 0; b < buckets; b++) envelope[b] = Math.min(1, envelope[b]! * gain);
   }
 
   return {
@@ -164,6 +170,47 @@ export function parseWav(buf: Buffer, maxBuckets = 256): ParsedWav | null {
     durationSec: totalFrames / sampleRate,
     envelope,
   };
+}
+
+/** Optional ffmpeg fallback to compute a mono 8 kHz envelope for mp3/m4a/ogg/flac. */
+function decodeEnvelopeWithFfmpeg(realPath: string, maxBuckets = 128): ParsedWav | undefined {
+  try {
+    const pcm = execFileSync(
+      "ffmpeg",
+      ["-v", "error", "-i", realPath, "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
+      { timeout: 3000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] },
+    );
+    const totalFrames = Math.floor(pcm.length / 2);
+    if (totalFrames <= 0) return undefined;
+    const buckets = Math.max(8, Math.min(maxBuckets, totalFrames));
+    const envelope = new Float32Array(buckets);
+    let maxPeak = 0;
+    for (let b = 0; b < buckets; b++) {
+      const f0 = Math.floor((b * totalFrames) / buckets);
+      const f1 = Math.max(f0 + 1, Math.floor(((b + 1) * totalFrames) / buckets));
+      const step = Math.max(1, Math.floor((f1 - f0) / 128));
+      let peak = 0;
+      for (let f = f0; f < f1; f += step) {
+        const s = Math.abs(pcm.readInt16LE(f * 2) / 32768);
+        if (s > peak) peak = s;
+      }
+      envelope[b] = Math.min(1, peak);
+      if (envelope[b]! > maxPeak) maxPeak = envelope[b]!;
+    }
+    if (maxPeak > 0.005 && maxPeak < 0.85) {
+      const gain = 0.92 / maxPeak;
+      for (let b = 0; b < buckets; b++) envelope[b] = Math.min(1, envelope[b]! * gain);
+    }
+    return {
+      sampleRate: 8000,
+      channels: 1,
+      bitsPerSample: 16,
+      durationSec: totalFrames / 8000,
+      envelope,
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /** Renders an envelope into a single Unicode bar waveform string of exact column width `cols`. */
@@ -225,7 +272,9 @@ export function loadLocalAudio(cwd: string, filePath: string): ValidatedAudio {
     const slice = data.subarray(0, off);
     const format = sniffAudioFormat(slice);
     if (!format) return { ok: false, reason: "not_an_audio_file" };
-    const wav = format === "wav" ? (parseWav(slice) ?? undefined) : undefined;
+    const wav = format === "wav"
+      ? (parseWav(slice) ?? undefined)
+      : decodeEnvelopeWithFfmpeg(realPath);
     return { ok: true, realPath, format, bytes: slice.length, wav };
   } catch {
     return { ok: false, reason: "unreadable" };
@@ -317,6 +366,178 @@ function padLine(text: string, innerWidth: number): string {
   return w >= innerWidth ? text : `${text}${" ".repeat(innerWidth - w)}`;
 }
 
+// Compact 5x7 pixel font for crisp timestamps ("0:01 / 0:14") inside the audio capsule.
+const GLYPH_5X7: Record<string, readonly string[]> = {
+  "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
+  "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
+  "2": ["01110", "10001", "00001", "00110", "01000", "10000", "11111"],
+  "3": ["01110", "10001", "00001", "00110", "00001", "10001", "01110"],
+  "4": ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
+  "5": ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
+  "6": ["00110", "01000", "10000", "11110", "10001", "10001", "01110"],
+  "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
+  "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
+  "9": ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
+  ":": ["00000", "00100", "00100", "00000", "00100", "00100", "00000"],
+  "/": ["00001", "00010", "00010", "00100", "01000", "01000", "10000"],
+  " ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],
+};
+
+export interface AudioCapsuleOptions {
+  widthPx?: number;
+  heightPx?: number;
+  progress?: number;
+  playing?: boolean;
+  timeLabel?: string;
+}
+
+/**
+ * Pure-TS pixel renderer for the dark rounded Freepi audio capsule PNG:
+ * charcoal pill (#14141b) with 1px rounded border, crisp white circular play/stop
+ * button, symmetric rounded bars (mint played fill + muted grey unplayed), and
+ * right-aligned pixel timestamp. Zero external dependencies (<3ms per frame).
+ */
+export function renderAudioCapsulePng(envelope: Float32Array, opts: AudioCapsuleOptions = {}): Buffer {
+  const w = Math.max(240, Math.min(960, Math.floor(opts.widthPx ?? 560)));
+  const h = Math.max(56, Math.min(160, Math.floor(opts.heightPx ?? 76)));
+  const progress = Number.isFinite(opts.progress) ? Math.max(0, Math.min(1, opts.progress!)) : 0;
+  const playing = Boolean(opts.playing);
+  const timeLabel = (opts.timeLabel ?? "").replace(/[^0-9:/ ]/g, "").slice(0, 14);
+
+  const rgba = new Uint8Array(w * h * 4);
+  const BG = [20, 20, 27] as const; // #14141b
+  const MINT = [92, 225, 184] as const; // #5ce1b8
+  const BAR_IDLE = [74, 74, 92] as const; // #4a4a5c
+  const BTN_WHITE = [244, 244, 248] as const; // #f4f4f8
+  const LABEL_GREY = [154, 154, 176] as const; // #9a9ab0
+
+  for (let i = 0; i < w * h; i++) {
+    const o = i * 4;
+    rgba[o] = BG[0];
+    rgba[o + 1] = BG[1];
+    rgba[o + 2] = BG[2];
+    rgba[o + 3] = 255;
+  }
+
+  const blendPx = (px: number, py: number, rgb: readonly [number, number, number], alpha: number) => {
+    if (px < 0 || px >= w || py < 0 || py >= h || alpha <= 0) return;
+    const a = Math.min(1, alpha);
+    const o = (py * w + px) * 4;
+    rgba[o] = Math.round(rgb[0] * a + rgba[o]! * (1 - a));
+    rgba[o + 1] = Math.round(rgb[1] * a + rgba[o + 1]! * (1 - a));
+    rgba[o + 2] = Math.round(rgb[2] * a + rgba[o + 2]! * (1 - a));
+  };
+
+  // 1. Crisp anti-aliased white play/stop circle on the left
+  const cy = h / 2;
+  const btnR = Math.max(14, Math.min(22, Math.floor(h * 0.29)));
+  const btnCx = 18 + btnR;
+  const samples = [0.125, 0.375, 0.625, 0.875] as const;
+  for (let py = Math.floor(cy - btnR - 1); py <= Math.ceil(cy + btnR + 1); py++) {
+    for (let px = Math.floor(btnCx - btnR - 1); px <= Math.ceil(btnCx + btnR + 1); px++) {
+      let inside = 0;
+      for (const sy of samples) {
+        const dy = py + sy - cy;
+        for (const sx of samples) {
+          const dx = px + sx - btnCx;
+          if (dx * dx + dy * dy <= btnR * btnR) inside++;
+        }
+      }
+      if (inside > 0) blendPx(px, py, BTN_WHITE, inside / 16);
+    }
+  }
+
+  // Play triangle (▶) or Stop square (■) inside the white button
+  if (playing) {
+    const half = Math.max(4, Math.round(btnR * 0.34));
+    for (let py = Math.round(cy - half); py <= Math.round(cy + half); py++) {
+      for (let px = Math.round(btnCx - half); px <= Math.round(btnCx + half); px++) {
+        blendPx(px, py, BG, 1);
+      }
+    }
+  } else {
+    const triH = Math.max(6, Math.round(btnR * 0.44));
+    const triW = Math.max(8, Math.round(btnR * 0.56));
+    const leftX = btnCx - Math.round(triW * 0.36);
+    for (let py = Math.floor(cy - triH); py <= Math.ceil(cy + triH); py++) {
+      const frac = 1 - Math.abs(py - cy) / Math.max(1, triH);
+      const xEnd = leftX + triW * frac;
+      for (let px = Math.floor(leftX); px <= Math.ceil(xEnd); px++) {
+        const cov = px <= xEnd - 0.5 ? 1 : Math.max(0, xEnd - px + 0.5);
+        blendPx(px, py, BG, cov);
+      }
+    }
+  }
+
+  // 2. Right-aligned crisp bitmap timestamp ("0:01 / 0:14")
+  const scale = h >= 72 ? 2 : 1;
+  const charStep = 6 * scale;
+  const labelW = timeLabel ? timeLabel.length * charStep : 0;
+  const labelRightPad = 18;
+  const labelStartX = w - labelRightPad - labelW;
+  if (timeLabel) {
+    const topY = Math.round(cy - (7 * scale) / 2);
+    for (let ci = 0; ci < timeLabel.length; ci++) {
+      const glyph = GLYPH_5X7[timeLabel[ci]!] ?? GLYPH_5X7[" "]!;
+      const gx = labelStartX + ci * charStep;
+      for (let row = 0; row < 7; row++) {
+        const bits = glyph[row]!;
+        for (let col = 0; col < 5; col++) {
+          if (bits[col] !== "1") continue;
+          for (let sy = 0; sy < scale; sy++) {
+            for (let sx = 0; sx < scale; sx++) {
+              blendPx(gx + col * scale + sx, topY + row * scale + sy, LABEL_GREY, 1);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Symmetric rounded vertical waveform bars (mint played + muted grey unplayed)
+  const waveLeft = btnCx + btnR + 18;
+  const waveRight = timeLabel ? labelStartX - 18 : w - 20;
+  const waveW = Math.max(24, waveRight - waveLeft);
+  const barW = 4;
+  const gap = 3;
+  const step = barW + gap;
+  const barCount = Math.max(6, Math.floor(waveW / step));
+  const maxHalfH = Math.max(8, Math.floor(h * 0.34));
+  const minHalfH = 2;
+  const playedBars = Math.round(progress * barCount);
+
+  for (let i = 0; i < barCount; i++) {
+    const idx = envelope.length > 0
+      ? Math.min(envelope.length - 1, Math.floor((i * envelope.length) / barCount))
+      : 0;
+    const amp = Math.max(0, Math.min(1, envelope[idx] ?? 0));
+    const halfH = Math.max(minHalfH, Math.round(minHalfH + amp * (maxHalfH - minHalfH)));
+    const x0 = waveLeft + i * step;
+    const y0 = Math.round(cy - halfH);
+    const y1 = Math.round(cy + halfH);
+    const rgb = i < playedBars ? MINT : BAR_IDLE;
+    const capR = barW / 2;
+    for (let py = y0; py <= y1; py++) {
+      for (let px = x0; px < x0 + barW; px++) {
+        let cov = 1;
+        // Soft rounded top/bottom bar caps
+        if (py === y0 || py === y1) {
+          const dx = px + 0.5 - (x0 + capR);
+          if (Math.abs(dx) > capR * 0.6) cov = 0.45;
+        }
+        blendPx(px, py, rgb, cov);
+      }
+    }
+  }
+
+  const bordered = drawRoundedBorder(
+    { width: w, height: h, rgba } satisfies RgbaImage,
+    14,
+    [46, 46, 62, 255],
+  );
+  return encodePngRgba(bordered.width, bordered.height, bordered.rgba);
+}
+
 export interface AudioCardOptions {
   cwd: string;
   path: string;
@@ -324,9 +545,17 @@ export interface AudioCardOptions {
   theme: { fg: (color: "border" | "muted" | "toolOutput" | "accent", text: string) => string };
   onPlayToggle?: (playing: boolean, realPath: string) => void;
   playImpl?: typeof playLocalAudio;
+  /** Optional callback to trigger a TUI repaint during live playback progress ticks. */
+  requestRender?: () => void;
+  /** Test override for terminal graphics protocol detection. */
+  supportsImages?: boolean;
 }
 
-/** Framed terminal audio card with Unicode waveform and click-to-play/stop toggle. */
+/**
+ * Terminal audio card with click-to-play/stop toggle.
+ * - Kitty/Ghostty/WezTerm/iTerm2: borderless dark rounded capsule PNG with mint playhead.
+ * - Non-graphics / 16-color / NO_COLOR / SSH: graceful framed Unicode bar waveform fallback.
+ */
 export function createAudioCard(opts: AudioCardOptions): Component {
   const loaded = loadLocalAudio(opts.cwd, opts.path);
   const safePath = sanitizeLabel(opts.path);
@@ -336,6 +565,58 @@ export function createAudioCard(opts: AudioCardOptions): Component {
 
   let activeStop: (() => void) | undefined;
   let playing = false;
+  let playStartedAt = 0;
+  let progressTimer: ReturnType<typeof setInterval> | undefined;
+
+  let inlineImg: Image | undefined;
+  let lastRenderKey = "";
+  let lastTermKey = "";
+
+  const onProcExit = () => clearTimer();
+  const clearTimer = () => {
+    if (progressTimer) {
+      clearInterval(progressTimer);
+      progressTimer = undefined;
+      process.removeListener("exit", onProcExit);
+    }
+  };
+
+  const currentProgress = (): number => {
+    if (!playing) return 0;
+    const dur = loaded.ok && loaded.wav ? loaded.wav.durationSec : 0;
+    if (dur <= 0) return 0.15;
+    const elapsed = (Date.now() - playStartedAt) / 1000;
+    return Math.max(0.05, Math.min(1, elapsed / dur));
+  };
+
+  const currentTimeLabel = (): string => {
+    if (!loaded.ok || !loaded.wav) return "";
+    const dur = loaded.wav.durationSec;
+    const elapsed = playing ? Math.min(dur, (Date.now() - playStartedAt) / 1000) : 0;
+    return `${fmtDuration(elapsed)} / ${fmtDuration(dur)}`;
+  };
+
+  const stopPlaybackState = () => {
+    clearTimer();
+    activeStop = undefined;
+    playing = false;
+    inlineImg = undefined;
+    lastRenderKey = "";
+  };
+
+  const startTimer = () => {
+    clearTimer();
+    if (!opts.requestRender) return;
+    process.on("exit", onProcExit);
+    progressTimer = setInterval(() => {
+      if (!playing) {
+        clearTimer();
+        return;
+      }
+      opts.requestRender?.();
+    }, 250);
+    progressTimer.unref?.();
+  };
 
   const metaSuffix = loaded.ok && loaded.wav
     ? ` · ${fmtDuration(loaded.wav.durationSec)} · ${(loaded.wav.sampleRate / 1000).toFixed(1).replace(/\.0$/, "")}kHz ${loaded.wav.channels === 1 ? "mono" : `${loaded.wav.channels}ch`}`
@@ -368,17 +649,8 @@ export function createAudioCard(opts: AudioCardOptions): Component {
     render(width: number): string[] {
       if (width <= 0) return [];
       if (width < 8) return [truncateToWidth(name, width, "…")];
-      const boxW = Math.min(width, maxW + 4);
-      const innerW = Math.max(4, boxW - 4);
-      const border = (s: string) => opts.theme.fg("border", s);
+
       const dim = (s: string) => opts.theme.fg("muted", s);
-
-      const title = formatTitle(Math.max(1, innerW - 2));
-      const topFill = Math.max(0, boxW - 5 - visibleWidth(title));
-      // Color border segments separately so any \x1b[0m inserted by truncateToWidth never resets the trailing border.
-      const top = `${border("╭─ ")}${border(title)}${border(` ${"─".repeat(topFill)}╮`)}`;
-      const bottom = border(`╰${"─".repeat(Math.max(0, boxW - 2))}╯`);
-
       const ssh = Boolean(process.env.SSH_CONNECTION || process.env.SSH_TTY);
       const transport = !loaded.ok
         ? errorReason
@@ -387,10 +659,62 @@ export function createAudioCard(opts: AudioCardOptions): Component {
           : playing
             ? "■ Playing · Click to stop"
             : "▶ Click to play";
+
+      const hasImages = opts.supportsImages ?? Boolean(!process.env.NO_COLOR && getCapabilities().images);
+
+      // Tier 1: Kitty / Ghostty / WezTerm / iTerm2 — borderless rounded dark capsule PNG
+      if (loaded.ok && loaded.wav && hasImages && width >= 24) {
+        const imgCols = Math.max(20, Math.min(width - 2, maxW));
+        const prog = currentProgress();
+        const progBucket = Math.round(prog * 40);
+        const timeLabel = currentTimeLabel();
+        const renderKey = `${playing ? 1 : 0}:${progBucket}:${timeLabel}`;
+        const termKey = `${width}x${process.stdout.rows ?? 0}x${process.stdout.columns ?? 0}`;
+
+        if (!inlineImg || renderKey !== lastRenderKey) {
+          const png = renderAudioCapsulePng(loaded.wav.envelope, {
+            widthPx: 560,
+            heightPx: 76,
+            progress: prog,
+            playing,
+            timeLabel,
+          });
+          inlineImg = new Image(
+            png.toString("base64"),
+            "image/png",
+            { fallbackColor: (s) => dim(s) },
+            { maxWidthCells: imgCols },
+            { widthPx: 560, heightPx: 76 },
+          );
+          lastRenderKey = renderKey;
+          lastTermKey = termKey;
+        } else if (termKey !== lastTermKey) {
+          lastTermKey = termKey;
+          inlineImg.invalidate();
+        }
+
+        const header = formatMediaProgress(safePath, 1, "done", { maxWidth: width });
+        const imgLines = inlineImg.render(imgCols);
+        // Preserve pi-tui Kitty reserved-row invariant: indent row 0 only, keep imgLines.slice(1) empty "".
+        const placed = imgLines.map((line, i) => (i === 0 ? `  ${line}` : line));
+        const caption = `  ${dim(truncateToWidth(transport, Math.max(4, width - 2), "…"))}`;
+        return [header, ...placed, caption];
+      }
+
+      // Tier 2 & 3: Graceful framed Unicode waveform fallback (truecolor / 16-color / NO_COLOR / SSH / narrow)
+      const boxW = Math.min(width, maxW + 4);
+      const innerW = Math.max(4, boxW - 4);
+      const border = (s: string) => opts.theme.fg("border", s);
+
+      const title = formatTitle(Math.max(1, innerW - 2));
+      const topFill = Math.max(0, boxW - 5 - visibleWidth(title));
+      // Color border segments separately so any \x1b[0m inserted by truncateToWidth never resets the trailing border.
+      const top = `${border("╭─ ")}${border(title)}${border(` ${"─".repeat(topFill)}╮`)}`;
+      const bottom = border(`╰${"─".repeat(Math.max(0, boxW - 2))}╯`);
       const transportTrim = truncateToWidth(transport, innerW, "…");
 
       if (loaded.ok && loaded.wav) {
-        const wave = renderWaveformRow(loaded.wav.envelope, innerW, playing ? 1 : 0, {
+        const wave = renderWaveformRow(loaded.wav.envelope, innerW, playing ? Math.max(0.25, currentProgress()) : 0, {
           played: (s) => opts.theme.fg("accent", s),
           unplayed: (s) => opts.theme.fg("toolOutput", s),
         });
@@ -410,32 +734,41 @@ export function createAudioCard(opts: AudioCardOptions): Component {
         bottom,
       ];
     },
-    invalidate(): void {},
+    invalidate(): void {
+      inlineImg?.invalidate();
+    },
   };
 
   return new MouseRegion(inner, (event: TuiMouseEvent) => {
     if (event.type !== "click" || event.button !== "left" || !loaded.ok) return undefined;
     if (playing) {
       activeStop?.();
-      activeStop = undefined;
-      playing = false;
+      stopPlaybackState();
       opts.onPlayToggle?.(false, loaded.realPath);
       return { handled: true, render: true };
     }
     if (opts.onPlayToggle) {
       playing = true;
+      playStartedAt = Date.now();
+      inlineImg = undefined;
+      lastRenderKey = "";
+      startTimer();
       opts.onPlayToggle(true, loaded.realPath);
       return { handled: true, render: true };
     }
     const res = playFn(opts.cwd, opts.path, {
       onEnded: () => {
-        activeStop = undefined;
-        playing = false;
+        stopPlaybackState();
+        opts.requestRender?.();
       },
     });
     if (res.ok) {
       activeStop = res.stop;
       playing = true;
+      playStartedAt = Date.now();
+      inlineImg = undefined;
+      lastRenderKey = "";
+      startTimer();
       return { handled: true, render: true };
     }
     return { handled: true, render: false };

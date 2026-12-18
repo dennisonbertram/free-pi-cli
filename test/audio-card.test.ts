@@ -8,9 +8,11 @@ import {
   loadLocalAudio,
   parseWav,
   playLocalAudio,
+  renderAudioCapsulePng,
   renderWaveformRow,
   sniffAudioFormat,
 } from "../src/audio-card";
+import { decodePngSync } from "../src/image-pixels";
 
 const theme = { fg: (_c: "border" | "muted" | "toolOutput" | "accent", s: string) => s };
 
@@ -116,12 +118,13 @@ describe("audio-card (pure-TS WAV waveform & safe playback)", () => {
       .toEqual({ ok: false, reason: "extension_mismatch" });
   });
 
-  test("createAudioCard renders aligned Unicode waveform card and toggles playback on click", () => {
+  test("createAudioCard renders aligned Unicode waveform card in fallback mode and toggles playback on click", () => {
     const states: boolean[] = [];
     const card = createAudioCard({
       cwd: dir,
       path: "beep.wav",
       theme,
+      supportsImages: false,
       onPlayToggle: (p) => states.push(p),
     });
 
@@ -142,5 +145,47 @@ describe("audio-card (pure-TS WAV waveform & safe playback)", () => {
     for (const w of [6, 10]) {
       for (const l of card.render(w)) expect(visibleWidth(l)).toBeLessThanOrEqual(w);
     }
+  });
+
+  test("renderAudioCapsulePng draws rounded dark capsule with white button and mint played bars", () => {
+    const env = new Float32Array(48).fill(0.75);
+    const idlePng = renderAudioCapsulePng(env, { progress: 0, playing: false, timeLabel: "0:00 / 0:14" });
+    const playPng = renderAudioCapsulePng(env, { progress: 0.5, playing: true, timeLabel: "0:07 / 0:14" });
+    const idle = decodePngSync(idlePng);
+    const play = decodePngSync(playPng);
+    expect(idle).not.toBeNull();
+    expect(play).not.toBeNull();
+    // Rounded top-left corner is transparent (alpha = 0)
+    expect(idle!.rgba[3]).toBe(0);
+    // Mint pixels (#5ce1b8 = 92, 225, 184) appear when progress > 0, absent when progress === 0
+    const countMint = (rgba: Uint8Array) => {
+      let n = 0;
+      for (let i = 0; i < rgba.length; i += 4) {
+        if (rgba[i] === 92 && rgba[i + 1] === 225 && rgba[i + 2] === 184) n++;
+      }
+      return n;
+    };
+    expect(countMint(idle!.rgba)).toBe(0);
+    expect(countMint(play!.rgba)).toBeGreaterThan(100);
+  });
+
+  test("createAudioCard renders borderless capsule header in graphics mode and falls back on narrow width", () => {
+    const card = createAudioCard({
+      cwd: dir,
+      path: "beep.wav",
+      theme,
+      supportsImages: true,
+      onPlayToggle: () => {},
+    });
+
+    const lines = card.render(64);
+    expect(lines[0]).toContain("beep.wav");
+    expect(lines[0]).toContain("done");
+    expect(lines.join("\n")).not.toContain("╭─");
+    expect(lines[lines.length - 1]).toContain("▶ Click to play");
+
+    // Narrow terminal gracefully falls back without overflowing
+    const narrow = card.render(16);
+    for (const l of narrow) expect(visibleWidth(l)).toBeLessThanOrEqual(16);
   });
 });

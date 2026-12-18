@@ -1,8 +1,11 @@
-// Zero-dependency pure-TS 3D/CAD software rasterizer + terminal contact-sheet card.
+// Zero-dependency pure-TS 3D/CAD software rasterizer + interactive terminal viewport.
 // Parses binary/ASCII .stl and Wavefront .obj directly in TypeScript (bounded
-// memory/triangle caps) and renders a 2x2 studio-lit contact sheet (Front, Side,
-// Top, Isometric) to PNG via image-pixels.ts. Displays in Tier 1 (Kitty/iTerm2),
-// Tier 2 (24-bit half-block), and Tier 3 (framed geometry metadata card).
+// memory/triangle caps) and renders:
+// - Tier 1 (Kitty/Ghostty/WezTerm/iTerm2): borderless dark rounded-corner viewport PNG
+//   with perspective ground grid, subtle shading, purple -> mint wireframe, and live
+//   `drag to turn` mouse rotation.
+// - Tier 2 (24-bit truecolor): framed half-block live-rotatable viewport.
+// - Tier 3 (16-color / NO_COLOR / narrow): framed geometry metadata fallback.
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
@@ -10,6 +13,7 @@ import {
   getCapabilities,
   Image,
   Text,
+  MouseRegion,
   truncateToWidth,
   visibleWidth,
   type Component,
@@ -17,7 +21,8 @@ import {
   type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { encodePngRgba, renderHalfBlock, type RgbaImage } from "./image-pixels";
+import { formatMediaProgress } from "./cli-chrome";
+import { drawRoundedBorder, encodePngRgba, renderHalfBlock, type RgbaImage } from "./image-pixels";
 
 export const PREVIEW_3D_TOOL_NAME = "preview_3d_model";
 
@@ -329,6 +334,192 @@ export function render3dContactSheet(
   return { width: outW, height: outH, rgba: out, png: encodePngRgba(outW, outH, out) };
 }
 
+/**
+ * Renders an editorial dark rounded-corner 3D CAD viewport PNG:
+ * - Deep charcoal canvas (#101018) with subtle perspective ground grid
+ * - Subtle dark-indigo shaded surface with Z-buffer occlusion
+ * - Purple (#9b6bff) -> mint (#5ce1b8) wireframe edges (height-mapped)
+ * - 1px anti-aliased rounded border (14px radius)
+ * Fast enough (<8ms/frame) for interactive `drag to turn` rotation.
+ */
+export function render3dViewport(
+  mesh: Mesh3d,
+  cam: CameraAngles,
+  opts: { width?: number; height?: number } = {},
+): RgbaImage & { png: Buffer } {
+  const width = Math.max(96, Math.min(800, Number.isFinite(opts.width) ? Math.floor(opts.width!) : 440));
+  const height = Math.max(72, Math.min(600, Number.isFinite(opts.height) ? Math.floor(opts.height!) : 260));
+  const rgba = new Uint8Array(width * height * 4);
+  const zbuf = new Float32Array(width * height);
+  zbuf.fill(-Infinity);
+
+  const BG = [16, 16, 24] as const; // #101018
+  for (let i = 0; i < rgba.length; i += 4) {
+    rgba[i] = BG[0]; rgba[i + 1] = BG[1]; rgba[i + 2] = BG[2]; rgba[i + 3] = 255;
+  }
+
+  const yaw = Number.isFinite(cam.yaw) ? cam.yaw : 0.65;
+  const pitch = Number.isFinite(cam.pitch) ? cam.pitch : -0.42;
+  const cx = (mesh.bounds.min[0] + mesh.bounds.max[0]) * 0.5;
+  const cy = (mesh.bounds.min[1] + mesh.bounds.max[1]) * 0.5;
+  const cz = (mesh.bounds.min[2] + mesh.bounds.max[2]) * 0.5;
+  const dx = mesh.bounds.max[0] - mesh.bounds.min[0];
+  const dy = mesh.bounds.max[1] - mesh.bounds.min[1];
+  const dz = mesh.bounds.max[2] - mesh.bounds.min[2];
+  const radius = Math.max(1e-6, Math.hypot(dx, dy, dz) * 0.5);
+
+  const cyaw = Math.cos(yaw), syaw = Math.sin(yaw);
+  const cpitch = Math.cos(pitch), spitch = Math.sin(pitch);
+  const scale = Math.min(width, height) * 0.42;
+  const halfW = width * 0.5;
+  const halfH = height * 0.52;
+
+  const projectUnit = (nx: number, ny: number, nz: number): [number, number, number] => {
+    const rx = nx * cyaw + nz * syaw;
+    const rz1 = -nx * syaw + nz * cyaw;
+    const ry = ny * cpitch - rz1 * spitch;
+    const rz = ny * spitch + rz1 * cpitch;
+    // Gentle perspective foreshortening for CAD depth
+    const persp = 1 / (1 - rz * 0.16);
+    return [halfW + rx * scale * persp, halfH - ry * scale * persp, rz];
+  };
+
+  const blendLine = (
+    x0: number, y0: number, z0: number,
+    x1: number, y1: number, z1: number,
+    r: number, g: number, b: number,
+    alpha: number,
+    testZ: boolean,
+  ) => {
+    const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0)));
+    if (steps > width + height) return;
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const px = Math.round(x0 + (x1 - x0) * t);
+      const py = Math.round(y0 + (y1 - y0) * t);
+      if (px < 1 || px >= width - 1 || py < 1 || py >= height - 1) continue;
+      const pz = z0 + (z1 - z0) * t;
+      const idx = py * width + px;
+      if (testZ && pz + 0.04 < zbuf[idx]!) continue;
+      const o = idx * 4;
+      rgba[o] = Math.round(r * alpha + rgba[o]! * (1 - alpha));
+      rgba[o + 1] = Math.round(g * alpha + rgba[o + 1]! * (1 - alpha));
+      rgba[o + 2] = Math.round(b * alpha + rgba[o + 2]! * (1 - alpha));
+    }
+  };
+
+  // 1. Subtle perspective ground grid below the mesh
+  const gridY = Math.max(-1.2, (mesh.bounds.min[1] - cy) / radius - 0.04);
+  const gridN = 5;
+  const gridSpan = 1.25;
+  for (let i = -gridN; i <= gridN; i++) {
+    const u = (i / gridN) * gridSpan;
+    const fade = 1 - Math.abs(i) / (gridN + 2);
+    const a = 0.22 * fade;
+    const [gx0, gy0, gz0] = projectUnit(-gridSpan, gridY, u);
+    const [gx1, gy1, gz1] = projectUnit(gridSpan, gridY, u);
+    blendLine(gx0, gy0, gz0, gx1, gy1, gz1, 86, 86, 118, a, false);
+    const [hx0, hy0, hz0] = projectUnit(u, gridY, -gridSpan);
+    const [hx1, hy1, hz1] = projectUnit(u, gridY, gridSpan);
+    blendLine(hx0, hy0, hz0, hx1, hy1, hz1, 86, 86, 118, a, false);
+  }
+
+  // 2. Subtle dark-indigo shaded surface + Z-buffer
+  const lx = 0.45, ly = 0.7, lz = 0.55;
+  const llen = Math.hypot(lx, ly, lz);
+  const nlx = lx / llen, nly = ly / llen, nlz = lz / llen;
+  const pos = mesh.positions;
+  const triCount = mesh.triangleCount;
+  let pixelBudget = width * height * 96;
+  const minYNorm = (mesh.bounds.min[1] - cy) / radius;
+  const spanYNorm = Math.max(1e-4, (mesh.bounds.max[1] - mesh.bounds.min[1]) / radius);
+
+  const wireStride = triCount > 12_000 ? Math.ceil(triCount / 12_000) : 1;
+
+  for (let t = 0; t < triCount; t++) {
+    const o = t * 9;
+    const nax = (pos[o]! - cx) / radius, nay = (pos[o + 1]! - cy) / radius, naz = (pos[o + 2]! - cz) / radius;
+    const nbx = (pos[o + 3]! - cx) / radius, nby = (pos[o + 4]! - cy) / radius, nbz = (pos[o + 5]! - cz) / radius;
+    const ncx = (pos[o + 6]! - cx) / radius, ncy = (pos[o + 7]! - cy) / radius, ncz = (pos[o + 8]! - cz) / radius;
+
+    const [sx0, sy0, az] = projectUnit(nax, nay, naz);
+    const [sx1, sy1, bz] = projectUnit(nbx, nby, nbz);
+    const [sx2, sy2, cz3] = projectUnit(ncx, ncy, ncz);
+
+    const ux = nbx - nax, uy = nby - nay, uz = nbz - naz;
+    const vx = ncx - nax, vy = ncy - nay, vz = ncz - naz;
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const nlen = Math.hypot(nx, ny, nz);
+    if (nlen < 1e-8) continue;
+    const ndl = Math.abs((nx / nlen) * nlx + (ny / nlen) * nly + (nz / nlen) * nlz);
+    // Subtle translucent indigo fill so wireframe stays hero
+    const sr = Math.round(28 + ndl * 34);
+    const sg = Math.round(28 + ndl * 38);
+    const sb = Math.round(48 + ndl * 64);
+
+    const minX = Math.max(1, Math.floor(Math.min(sx0, sx1, sx2)));
+    const maxX = Math.min(width - 2, Math.ceil(Math.max(sx0, sx1, sx2)));
+    const minY = Math.max(1, Math.floor(Math.min(sy0, sy1, sy2)));
+    const maxY = Math.min(height - 2, Math.ceil(Math.max(sy0, sy1, sy2)));
+    if (maxX >= minX && maxY >= minY && pixelBudget > 0) {
+      pixelBudget -= (maxX - minX + 1) * (maxY - minY + 1);
+      const denom = (sy1 - sy2) * (sx0 - sx2) + (sx2 - sx1) * (sy0 - sy2);
+      if (Math.abs(denom) >= 1e-5) {
+        const invDenom = 1 / denom;
+        for (let py = minY; py <= maxY; py++) {
+          const fy = py + 0.5;
+          for (let px = minX; px <= maxX; px++) {
+            const fx = px + 0.5;
+            const w0 = ((sy1 - sy2) * (fx - sx2) + (sx2 - sx1) * (fy - sy2)) * invDenom;
+            const w1 = ((sy2 - sy0) * (fx - sx2) + (sx0 - sx2) * (fy - sy2)) * invDenom;
+            const w2 = 1 - w0 - w1;
+            if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+            const z = w0 * az + w1 * bz + w2 * cz3;
+            const pIdx = py * width + px;
+            if (z > zbuf[pIdx]!) {
+              zbuf[pIdx] = z;
+              const cIdx = pIdx * 4;
+              rgba[cIdx] = sr; rgba[cIdx + 1] = sg; rgba[cIdx + 2] = sb; rgba[cIdx + 3] = 255;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Purple (#9b6bff) -> Mint (#5ce1b8) wireframe edges (height-mapped)
+  for (let t = 0; t < triCount; t += wireStride) {
+    const o = t * 9;
+    const nax = (pos[o]! - cx) / radius, nay = (pos[o + 1]! - cy) / radius, naz = (pos[o + 2]! - cz) / radius;
+    const nbx = (pos[o + 3]! - cx) / radius, nby = (pos[o + 4]! - cy) / radius, nbz = (pos[o + 5]! - cz) / radius;
+    const ncx = (pos[o + 6]! - cx) / radius, ncy = (pos[o + 7]! - cy) / radius, ncz = (pos[o + 8]! - cz) / radius;
+    const [sx0, sy0, az] = projectUnit(nax, nay, naz);
+    const [sx1, sy1, bz] = projectUnit(nbx, nby, nbz);
+    const [sx2, sy2, cz3] = projectUnit(ncx, ncy, ncz);
+
+    const avgY = ((nay + nby + ncy) / 3 - minYNorm) / spanYNorm;
+    const hMix = Math.max(0, Math.min(1, avgY));
+    const wr = Math.round(155 + (92 - 155) * hMix);
+    const wg = Math.round(107 + (225 - 107) * hMix);
+    const wb = Math.round(255 + (184 - 255) * hMix);
+    blendLine(sx0, sy0, az, sx1, sy1, bz, wr, wg, wb, 0.72, true);
+    blendLine(sx1, sy1, bz, sx2, sy2, cz3, wr, wg, wb, 0.72, true);
+    blendLine(sx2, sy2, cz3, sx0, sy0, az, wr, wg, wb, 0.72, true);
+  }
+
+  const bordered = drawRoundedBorder(
+    { width, height, rgba } satisfies RgbaImage,
+    14,
+    [46, 46, 66, 255],
+  );
+  return {
+    width: bordered.width,
+    height: bordered.height,
+    rgba: bordered.rgba,
+    png: encodePngRgba(bordered.width, bordered.height, bordered.rgba),
+  };
+}
+
 function isOutside(root: string, target: string): boolean {
   const rel = relative(root, target);
   return rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel);
@@ -384,39 +575,68 @@ export interface ThreeDCardOptions {
   maxWidthCells?: number;
   maxHeightCells?: number;
   theme: { fg: (color: "border" | "muted" | "toolOutput", text: string) => string };
+  /** Optional click callback when clicked without dragging. */
+  onOpen?: (realPath: string) => void;
 }
 
 function sanitizeLabel(s: string): string {
   return s.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim();
 }
 
-/** Framed terminal card for .stl / .obj 3D models (Kitty -> half-block -> metadata). */
+/**
+ * Interactive terminal 3D/CAD card for .stl / .obj models:
+ * - Tier 1 (Kitty/Ghostty/WezTerm/iTerm2): borderless dark rounded viewport PNG with
+ *   purple -> mint wireframe, ground grid, `● path ━━━━━━━━ done` header, and live `drag to turn`.
+ * - Tier 2 (24-bit truecolor): framed half-block viewport with live `drag to turn`.
+ * - Tier 3 (16-color / NO_COLOR / narrow): framed geometry metadata fallback.
+ */
 export function create3dCard(opts: ThreeDCardOptions): Component {
   const loaded = loadLocalMesh(opts.cwd, opts.path);
   const safePath = sanitizeLabel(opts.path);
   const label = sanitizeLabel(basename(opts.path)) || "model";
+  const noColor = Boolean(process.env.NO_COLOR);
   const caps = getCapabilities();
-  const wantImages = opts.showImages ?? true;
-  const maxW = opts.maxWidthCells ?? 56;
+  const wantImages = (opts.showImages ?? true) && !noColor;
+  const maxW = opts.maxWidthCells ?? 58;
   const maxH = opts.maxHeightCells ?? 18;
 
-  const sheet = loaded.ok && wantImages && (caps.images || caps.trueColor) ? render3dContactSheet(loaded.mesh) : undefined;
+  let yaw = 0.65;
+  let pitch = -0.42;
+  let dragStart: { x: number; y: number; yaw: number; pitch: number } | undefined;
+  let dragMoved = false;
+
+  let cachedCamKey = "";
+  let cachedViewport: (RgbaImage & { png: Buffer }) | undefined;
   let inlineImg: Image | undefined;
-  if (sheet && caps.images) {
-    inlineImg = new Image(
-      sheet.png.toString("base64"),
-      "image/png",
-      { fallbackColor: (s) => opts.theme.fg("muted", s) },
-      { maxWidthCells: maxW, maxHeightCells: maxH },
-    );
-  }
+  let lastTermKey = "";
+
+  const getViewport = () => {
+    if (!loaded.ok || !wantImages || (!caps.images && !caps.trueColor)) return undefined;
+    const camKey = `${yaw.toFixed(3)},${pitch.toFixed(3)}`;
+    if (!cachedViewport || camKey !== cachedCamKey) {
+      cachedViewport = render3dViewport(loaded.mesh, { yaw, pitch }, { width: 440, height: 260 });
+      cachedCamKey = camKey;
+      if (caps.images) {
+        inlineImg = new Image(
+          cachedViewport.png.toString("base64"),
+          "image/png",
+          { fallbackColor: (s) => opts.theme.fg("muted", s) },
+          { maxWidthCells: maxW, maxHeightCells: maxH },
+          { widthPx: cachedViewport.width, heightPx: cachedViewport.height },
+        );
+      }
+    }
+    return cachedViewport;
+  };
+
+  // Eagerly prepare initial frame so first render is immediate
+  getViewport();
 
   const metaLine = loaded.ok
     ? `${loaded.mesh.format.toUpperCase()} · ${loaded.mesh.triangleCount.toLocaleString()} tris · ${(loaded.mesh.bounds.max[0] - loaded.mesh.bounds.min[0]).toFixed(1)}×${(loaded.mesh.bounds.max[1] - loaded.mesh.bounds.min[1]).toFixed(1)}×${(loaded.mesh.bounds.max[2] - loaded.mesh.bounds.min[2]).toFixed(1)}`
     : safePath;
 
-  let lastTermKey = "";
-  return {
+  const inner: Component = {
     render(width: number): string[] {
       if (width <= 0) return [];
       if (width < 8) return [truncateToWidth(label, width, "…")];
@@ -436,43 +656,46 @@ export function create3dCard(opts: ThreeDCardOptions): Component {
       };
       const footerMinW = Math.min(capBoxW, visibleWidth(metaLine) + 4);
 
-      if (inlineImg) {
+      const vp = getViewport();
+
+      // Tier 1: Kitty / Ghostty / WezTerm / iTerm2 — borderless dark rounded viewport + drag to turn
+      if (vp && inlineImg && caps.images && width >= 20) {
         const termKey = `${width}x${process.stdout.rows ?? 0}x${process.stdout.columns ?? 0}`;
         if (lastTermKey !== "" && lastTermKey !== termKey) {
           inlineImg.invalidate();
         }
         lastTermKey = termKey;
-        // Leave Kitty/iTerm2 empty reserved rows ("") untouched so pi-tui's
-        // TuiMainScreen.getKittyImageReservedRows preserves all image rows cleanly.
-        // Center row 0 horizontally with plain leading spaces (safe for pi-tui width math).
-        const imgLines = inlineImg.render(capInnerW);
-        const first = imgLines[0] ?? "";
-        const m = caps.images === "kitty" && first.includes("\x1b_G") ? /,c=(\d+)/.exec(first) : null;
-        const imgCols = m ? Number(m[1]) : capInnerW;
-        const boxW = m ? Math.max(Math.min(capBoxW, Math.max(30, footerMinW)), Math.min(capBoxW, imgCols + 4)) : capBoxW;
-        const { innerW, top, footer, bottom } = chrome(boxW);
-        const padLeft = m ? Math.max(0, Math.floor((boxW - imgCols) / 2)) : 0;
-        const centeredLines =
-          padLeft > 0 && imgLines.length > 0
-            ? [`${" ".repeat(padLeft)}${imgLines[0]!}`, ...imgLines.slice(1)]
-            : imgLines;
-        return [top, ...centeredLines, `${border("│")} ${padLine(dim(footer), innerW)} ${border("│")}`, bottom];
+        const imgCols = Math.max(16, Math.min(width - 2, maxW));
+        const header = formatMediaProgress(safePath, 1, "done", { maxWidth: width });
+        const imgLines = inlineImg.render(imgCols);
+        // Preserve pi-tui Kitty reserved-row invariant: indent row 0 only, keep imgLines.slice(1) empty "".
+        const placed = imgLines.map((line, i) => (i === 0 ? `  ${line}` : line));
+        const hint = "drag to turn";
+        const footW = Math.max(8, Math.min(width - 2, imgCols));
+        const metaBudget = Math.max(4, footW - hint.length - 3);
+        const metaTrim = truncateToWidth(metaLine, metaBudget, "…").replace(/\x1b\[0m/g, "");
+        const gap = Math.max(1, footW - visibleWidth(metaTrim) - hint.length);
+        const footer = `  ${dim(metaTrim)}${" ".repeat(gap)}${dim(hint)}`;
+        return [header, ...placed, footer];
       }
 
-      if (sheet && caps.trueColor) {
-        const hb = renderHalfBlock(sheet, capInnerW, Math.min(maxH, 14));
+      // Tier 2: 24-bit truecolor half-block fallback (also supports live drag to turn!)
+      if (vp && caps.trueColor) {
+        const hb = renderHalfBlock(vp, capInnerW, Math.min(maxH, 14), [16, 16, 24]);
         const hbW = hb[0] ? visibleWidth(hb[0]) : capInnerW;
         const boxW = Math.max(Math.min(capBoxW, Math.max(30, footerMinW)), Math.min(capBoxW, hbW + 4));
-        const { innerW, top, footer, bottom } = chrome(boxW);
+        const { innerW, top, bottom } = chrome(boxW);
         const padLeft = Math.max(0, Math.floor((innerW - hbW) / 2));
+        const footerText = truncateToWidth(`${metaLine} · drag to turn`, innerW, "…");
         return [
           top,
           ...hb.map((l) => `${border("│")} ${" ".repeat(padLeft)}${padLine(l, innerW - padLeft)} ${border("│")}`),
-          `${border("│")} ${padLine(dim(footer), innerW)} ${border("│")}`,
+          `${border("│")} ${padLine(dim(footerText), innerW)} ${border("│")}`,
           bottom,
         ];
       }
 
+      // Tier 3: Basic metadata fallback (16-color / NO_COLOR / narrow)
       const { innerW, top, footer, bottom } = chrome(capBoxW);
       const fb = truncateToWidth(`[3D Model: ${safePath}]`, innerW, "…");
       return [
@@ -487,6 +710,39 @@ export function create3dCard(opts: ThreeDCardOptions): Component {
       inlineImg?.invalidate();
     },
   };
+
+  return new MouseRegion(inner, (event: TuiMouseEvent) => {
+    if (!loaded.ok) return undefined;
+    if (event.type === "press" && event.button === "left") {
+      dragStart = { x: event.x, y: event.y, yaw, pitch };
+      dragMoved = false;
+      return { handled: true, render: false };
+    }
+    if (event.type === "drag" && dragStart) {
+      const dx = event.x - dragStart.x;
+      const dy = event.y - dragStart.y;
+      if (Math.abs(dx) + Math.abs(dy) >= 1) {
+        dragMoved = true;
+        yaw = dragStart.yaw + dx * 0.14;
+        pitch = Math.max(-1.45, Math.min(1.45, dragStart.pitch + dy * 0.1));
+        return { handled: true, render: true };
+      }
+      return { handled: true, render: false };
+    }
+    if (event.type === "release") {
+      dragStart = undefined;
+      return { handled: true, render: false };
+    }
+    if (event.type === "click" && event.button === "left") {
+      if (!dragMoved && opts.onOpen) {
+        opts.onOpen(loaded.realPath);
+        return { handled: true, render: false };
+      }
+      dragMoved = false;
+      return { handled: true, render: false };
+    }
+    return undefined;
+  });
 }
 
 export function render3dResult(

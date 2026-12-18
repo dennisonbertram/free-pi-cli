@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setCapabilities, visibleWidth } from "@earendil-works/pi-tui";
+import { setCapabilities, visibleWidth, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { decodePngSync } from "../src/image-pixels";
 import {
   create3dCard,
@@ -13,6 +13,7 @@ import {
   PREVIEW_3D_TOOL_NAME,
   render3dContactSheet,
   render3dResult,
+  render3dViewport,
 } from "../src/render-3d";
 
 const theme = { fg: (_c: "border" | "muted" | "toolOutput", s: string) => s };
@@ -126,6 +127,56 @@ endsolid tri
     for (const w of [6, 10]) {
       for (const l of tCard.render(w)) expect(visibleWidth(l)).toBeLessThanOrEqual(w);
     }
+  });
+
+  test("render3dViewport draws rounded dark CAD viewport with wireframe and rotates with camera", () => {
+    const mesh = parseObj(Buffer.from(UNIT_CUBE_OBJ))!;
+    const a = render3dViewport(mesh, { yaw: 0.4, pitch: -0.35 }, { width: 220, height: 140 });
+    const b = render3dViewport(mesh, { yaw: 1.4, pitch: -0.6 }, { width: 220, height: 140 });
+    const decA = decodePngSync(a.png);
+    const decB = decodePngSync(b.png);
+    expect(decA).not.toBeNull();
+    expect(decB).not.toBeNull();
+    // Top-left corner is transparent (rounded border mask)
+    expect(decA!.rgba[3]).toBe(0);
+    // Rotating camera changes pixels
+    expect(Buffer.compare(Buffer.from(decA!.rgba), Buffer.from(decB!.rgba))).not.toBe(0);
+  });
+
+  test("create3dCard supports live drag-to-turn rotation without firing onOpen", () => {
+    setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false });
+    const opened: string[] = [];
+    const card = create3dCard({
+      cwd: dir,
+      path: "cube.obj",
+      theme,
+      onOpen: (p) => opened.push(p),
+    });
+
+    const before = card.render(60).join("\n");
+    expect(before).toContain("cube.obj");
+    expect(before).toContain("done");
+    expect(before).toContain("drag to turn");
+    expect(before).not.toContain("╭─");
+
+    const mouseTarget = card as unknown as { handleMouse(e: TuiMouseEvent): { handled?: boolean; render?: boolean } | undefined };
+    const baseEv = { button: "left" as const, screenX: 10, screenY: 5, width: 60, height: 14, shift: false, alt: false, ctrl: false };
+
+    mouseTarget.handleMouse({ ...baseEv, type: "press", x: 10, y: 5 });
+    const dragRes = mouseTarget.handleMouse({ ...baseEv, type: "drag", x: 22, y: 8 });
+    expect(dragRes).toEqual({ handled: true, render: true });
+    mouseTarget.handleMouse({ ...baseEv, type: "release", x: 22, y: 8 });
+    mouseTarget.handleMouse({ ...baseEv, type: "click", x: 22, y: 8 });
+    expect(opened).toEqual([]);
+
+    const after = card.render(60).join("\n");
+    expect(after).not.toBe(before);
+
+    // Plain click without dragging triggers onOpen
+    mouseTarget.handleMouse({ ...baseEv, type: "press", x: 10, y: 5 });
+    mouseTarget.handleMouse({ ...baseEv, type: "release", x: 10, y: 5 });
+    mouseTarget.handleMouse({ ...baseEv, type: "click", x: 10, y: 5 });
+    expect(opened.length).toBe(1);
   });
 
   test("rejects NaN / Float32-overflow (1e40) coordinates cleanly", () => {

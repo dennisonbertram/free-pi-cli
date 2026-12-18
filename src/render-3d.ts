@@ -776,7 +776,7 @@ export function render3dResult(
 }
 
 const PREVIEW_3D_GUIDELINES = [
-  "When the user asks to create or inspect a 3D or CAD model, write a clean .obj or .stl mesh (e.g. using a short stdlib-only Python or Node script — no need to install heavy CAD packages unless the user explicitly asks for STEP/B-rep) and call preview_3d_model on the saved file so it renders a 2x2 studio-lit contact sheet (Front / Side / Top / Isometric) right inside the terminal.",
+  "Whenever the user asks to create, design, or show a 3D or CAD model, ALWAYS save a .obj or .stl mesh file (e.g. via a short stdlib-only Python or Node script — no heavy CAD packages needed unless STEP/B-rep is requested) and ALWAYS call preview_3d_model on that .obj/.stl file so the user gets an interactive drag-to-turn 3D viewport directly inside the terminal. Do NOT only build an HTML/browser viewer without calling preview_3d_model.",
 ];
 
 export function createPreview3dToolExtension(): InlineExtension {
@@ -787,8 +787,8 @@ export function createPreview3dToolExtension(): InlineExtension {
         name: PREVIEW_3D_TOOL_NAME,
         label: "Preview 3D Model",
         description:
-          "Render a local .stl or .obj 3D/CAD mesh inside the terminal as a 2x2 studio-lit contact sheet (Front, Side, Top, Isometric) with triangle count and bounding-box dimensions.",
-        promptSnippet: "Render a local .stl or .obj 3D/CAD model inline in the terminal (2x2 Front/Side/Top/Iso views)",
+          "Render a local .stl or .obj 3D/CAD mesh directly inside the terminal as an interactive drag-to-turn dark rounded 3D viewport with wireframe, ground grid, triangle count, and bounding-box dimensions.",
+        promptSnippet: "Render an interactive drag-to-turn .stl/.obj 3D model directly inside the terminal",
         promptGuidelines: PREVIEW_3D_GUIDELINES,
         parameters: Type.Object({
           path: Type.String({ minLength: 1, description: "Relative path to a .stl or .obj file inside the project" }),

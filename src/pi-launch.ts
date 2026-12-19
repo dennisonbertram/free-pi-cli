@@ -944,6 +944,7 @@ export function buildRuntimeOptions(
       }
       return false;
     },
+    isFreeUnlimited: (modelId) => !!modelId && models.some((m) => m.id === modelId && m.access === "free_unlimited"),
     subscribe: onAllowanceChange,
     // The same key store, origin guard and free-pi binding as the lead, never pi's default auth.json runtime.
     createModelRuntime: () =>

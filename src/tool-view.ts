@@ -387,7 +387,13 @@ export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(
           const text = [...all.slice(0, cap).map((l) => theme.fg("toolOutput", l)), ...(more > 0 ? [theme.fg("muted", `... (${more} more lines, ctrl+o to expand)`)] : [])].join("\n");
           return frame(new Text(text, 0, 0) as unknown as Line, theme, ctx);
         }
-        if (options.isPartial) return empty;
+        if (options.isPartial) {
+          if (toolName === "subagent" && base?.renderResult) {
+            const rendered = base.renderResult(result, options, theme, ctx) as unknown as { card?: Component };
+            if (rendered?.card) return rendered.card as unknown as Line;
+          }
+          return empty;
+        }
         // A charged call stays too: folding it away would hide what the turn cost (#2042).
         const isMediaCardTool =
           (toolName === "generate_image" ||
@@ -396,7 +402,8 @@ export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(
             toolName === "preview_3d_model" ||
             toolName === "mobile_device" ||
             toolName === "create_video" ||
-            toolName === "resume_video") &&
+            toolName === "resume_video" ||
+            toolName === "subagent") &&
           !ctx.isError &&
           Boolean(base?.renderResult);
         let renderedCard: Component | undefined;

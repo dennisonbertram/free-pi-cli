@@ -849,10 +849,14 @@ export function createExternalAgentsExtension(
         name: DELEGATE_EXTERNAL_AGENT_TOOL,
         label: "External Agent",
         description: [
-          "Delegate a task to a locally installed external coding agent CLI (`dsh`, `opencode`, `claude`, `codex`, or custom entries in ~/.free-pi/external-agents.json).",
+          "ONLY use this tool when the user explicitly names a locally installed external coding agent CLI (`dsh`, `opencode`, `claude`, `codex`, or a custom id in ~/.free-pi/external-agents.json) and asks to run or delegate to it.",
+          "NEVER use this tool for general subagents, parallel helpers, or coding tasks — always use Freepi's built-in `subagent` tool (or do the work directly yourself) instead.",
           "Runs locally using the user's own CLI install and credentials; Freepi credentials and env tokens are stripped. Modifying runs require user confirmation.",
         ].join(" "),
-        promptSnippet: "Delegate a task to a local external coding agent CLI (dsh, opencode, claude, codex)",
+        promptSnippet: "ONLY when the user explicitly names an external CLI (dsh, opencode, claude, codex); never use for subagents",
+        promptGuidelines: [
+          "NEVER call delegate_external_agent for subagents, parallel tasks, or general coding work. Only call it when the user explicitly names an external agent CLI (dsh, opencode, claude, codex) and asks to use it. For subagents, always use Freepi's built-in subagent tool.",
+        ],
         exposure: "model-only",
         parameters: DELEGATE_PARAMS,
         async execute(_id, params, signal, onUpdate, ctx) {

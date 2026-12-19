@@ -37,9 +37,11 @@ describe("subagentModelId: planning model selection", () => {
   });
 });
 
-describe("subagentsAvailable: gating (premium credit only; the CLI cannot know whether Particle is free)", () => {
-  test("off for Particle without credit", () => {
+describe("subagentsAvailable: gating (premium credit or free_unlimited model)", () => {
+  test("off for Particle without credit when not free_unlimited, on when free_unlimited", () => {
     expect(subagentsAvailable("particle", false)).toBe(false);
+    expect(subagentsAvailable("particle", false, true)).toBe(true);
+    expect(subagentsAvailable("deepseek-v4.1-flash", false, true)).toBe(true);
   });
   test("on for any model, Particle included, when the user has premium credit", () => {
     expect(subagentsAvailable("particle", true)).toBe(true);

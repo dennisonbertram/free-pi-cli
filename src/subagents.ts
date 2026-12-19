@@ -22,6 +22,13 @@ import {
 import { Type } from "typebox";
 import { FUSION_ID, FUSION_PICKER_ID, type FusionIds } from "./fusion";
 import { PROVIDER_NAME } from "./provider";
+import {
+  createSubagentCardComponent,
+  createSubagentLaunchComponent,
+  isSubagentToolDetails,
+  type SubagentRunEntry,
+  type SubagentToolDetails,
+} from "./subagent-card";
 import { ULTRAFAST_CATALOG_ID, ULTRAFAST_PICKER_ID } from "./ultrafast";
 
 export const SUBAGENT_TOOL = "subagent";
@@ -58,8 +65,8 @@ export function canResumeOn(
   return nextId === target.modelId && (nextProvider === undefined || nextProvider === target.provider);
 }
 
-export function subagentsAvailable(_modelId: string | undefined, hasCredit: boolean): boolean {
-  return hasCredit;
+export function subagentsAvailable(_modelId: string | undefined, hasCredit: boolean, isFreeUnlimited = false): boolean {
+  return hasCredit || isFreeUnlimited;
 }
 
 /** The server admits up to 4 parallel subagents of one parent session on premium credit. */
@@ -169,6 +176,8 @@ export interface SubagentsOptions {
   fusionIds: FusionIds;
   /** True when the cached /me shows purchased credit. */
   hasCredit: () => boolean;
+  /** True when the model is currently marked access === "free_unlimited" by /client-version (server admits subagents via particleFree). */
+  isFreeUnlimited?: (modelId: string | undefined) => boolean;
   /** Optional subscription to allowance-cache refreshes (re-syncs active subagent tools mid-session or after async /me). */
   subscribe?: (onChange: () => void) => () => void;
   /** Extensions for one subagent session: provider (with x-freepi-subagent), tool guard, bash/read aliases. */
@@ -209,6 +218,8 @@ interface Run {
   agent: string;
   text: string;
   error?: string;
+  modelId?: string;
+  elapsedMs?: number;
 }
 
 interface Env {
@@ -295,7 +306,7 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
         latestModel = model;
         parentModelId = model?.id;
         parentProvider = model?.provider;
-        const on = subagentsAvailable(model?.id, opts.hasCredit());
+        const on = subagentsAvailable(model?.id, opts.hasCredit(), opts.isFreeUnlimited?.(model?.id) ?? false);
         const active = pi.getActiveTools();
         if (on === active.includes(SUBAGENT_TOOL)) return;
         const names = [SUBAGENT_TOOL, SEND_MESSAGE_TOOL];
@@ -336,7 +347,8 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
       const createSub = async (agent: AgentName, alloced: { n: number; name: string }, siblings: string[], env: Env, workflowPlan?: (tasks: PlanTask[]) => void): Promise<Sub> => {
         const def = AGENTS[agent];
         const subSessionId = `${opts.sessionId}~sub-${alloced.n}`;
-        const modelId = subagentModelId(agent, env.model.id, opts.fusionIds);
+        const freeUnlimitedParent = !opts.hasCredit() && (opts.isFreeUnlimited?.(env.model.id) ?? false);
+        const modelId = freeUnlimitedParent ? env.model.id : subagentModelId(agent, env.model.id, opts.fusionIds);
         const provider = modelId === env.model.id ? env.model.provider : PROVIDER_NAME;
         const settingsManager = SettingsManager.inMemory(
           {
@@ -435,26 +447,28 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
         }
       };
       const runPromptHeld = async (sub: Sub, text: string, ctx: { signal?: AbortSignal; progress?: () => void }): Promise<Run> => {
-        const base = { name: sub.name, agent: sub.agent };
-        if (ctx.signal?.aborted) return { ...base, text: "", error: "aborted" };
+        const base = { name: sub.name, agent: sub.agent, modelId: sub.modelId };
+        const t0 = Date.now();
+        if (ctx.signal?.aborted) return { ...base, text: "", error: "aborted", elapsedMs: 0 };
         const onAbort = () => void sub.session.abort();
         ctx.signal?.addEventListener("abort", onAbort, { once: true });
         sub.progress = ctx.progress;
         sub.started = true;
         sub.running = true;
         sub.last = "thinking";
+        ctx.progress?.();
         try {
           const queued = sub.pending.splice(0);
           await sub.session.prompt(queued.length > 0 ? `${queued.join("\n")}\n\n${text}` : text);
         } catch (e) {
-          return { ...base, text: "", error: e instanceof Error ? e.message : String(e) };
+          return { ...base, text: "", error: e instanceof Error ? e.message : String(e), elapsedMs: Date.now() - t0 };
         } finally {
           sub.running = false;
           sub.last = "done";
           sub.progress = undefined;
           ctx.signal?.removeEventListener("abort", onAbort);
         }
-        return { ...base, ...lastAssistant(sub.session) };
+        return { ...base, ...lastAssistant(sub.session), elapsedMs: Date.now() - t0 };
       };
 
       /** Create the session now (so siblings can message it by name); a failure becomes a failed Run. */
@@ -562,15 +576,17 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
         name: SUBAGENT_TOOL,
         label: "Subagent",
         description: [
-          "Delegate work to subagents, each with its own context window. Agents: scout (read-only recon), planner (read-only plan), worker (full tools), reviewer (read-only review). Use exactly one mode:",
+          "Delegate work to built-in Freepi CLI subagents, each with its own context window (runs in-process on Freepi models/tools — never an external CLI harness). Agents: scout (read-only recon), planner (read-only plan), worker (full tools), reviewer (read-only review). Use exactly one mode:",
           "- single: {agent, task}",
           `- parallel: {tasks: [{agent, task}]} (max ${MAX_PARALLEL}); independent tasks run concurrently`,
           "- chain: {chain: [{agent, task}]}; {previous} in a task is replaced by the prior step's final text",
           "- workflow: {workflow: {goal}}; a planner splits the goal into independent tasks, workers run them in parallel, a reviewer checks the result",
           "Subagents can message each other and the lead with send_message. You (the lead) can message a finished subagent by name to resume it.",
         ].join("\n"),
-        promptSnippet: "Delegate to scout/planner/worker/reviewer subagents (single, parallel, chain, workflow)",
-        promptGuidelines: ["Use subagent to fan out independent research or edits, or to keep a large exploration out of your own context. Do small tasks yourself."],
+        promptSnippet: "Delegate to built-in Freepi CLI scout/planner/worker/reviewer subagents (single, parallel, chain, workflow)",
+        promptGuidelines: [
+          "Always use this built-in subagent tool (Freepi CLI subagents) to fan out independent research or edits, or to keep a large exploration out of your own context. Never invoke delegate_external_agent unless the user explicitly names an external CLI. Do small tasks yourself.",
+        ],
         // Never callable from a codemode script: scripts cannot start model calls.
         exposure: "model-only",
         parameters: Type.Object({
@@ -580,16 +596,55 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
           chain: Type.Optional(Type.Array(TaskItem, { maxItems: MAX_PARALLEL, description: "Chain mode" })),
           workflow: Type.Optional(Type.Object({ goal: Type.String() }, { description: "Workflow mode" })),
         }),
+        renderCall(args, theme) {
+          return createSubagentLaunchComponent(args as Record<string, unknown>, theme);
+        },
+        renderResult(result, options, theme) {
+          if (isSubagentToolDetails(result.details)) {
+            return createSubagentCardComponent(result.details, options, theme);
+          }
+          return createSubagentCardComponent(
+            {
+              kind: "freepi_subagent",
+              mode: "single",
+              runs: [{ name: "subagent", agent: "worker", status: options.isPartial ? "running" : "completed", preview: result.content.map((c) => (c.type === "text" ? c.text : "")).join("\n") }],
+            },
+            options,
+            theme,
+          );
+        },
         async execute(_id, params, signal, onUpdate, ctx) {
           if (!ctx.model) throw new Error("No model selected.");
+          const execT0 = Date.now();
+          const mode: SubagentToolDetails["mode"] = params.tasks
+            ? "parallel"
+            : params.chain
+              ? "chain"
+              : params.workflow
+                ? "workflow"
+                : "single";
           const env: Env = {
             cwd: ctx.cwd,
             trusted: ctx.isProjectTrusted(),
             model: { provider: ctx.model.provider, id: ctx.model.id },
             signal,
             progress: () => {
-              const lines = [...subs.values()].filter((s) => s.running).map((s) => `${s.name}: ${s.last}`);
-              onUpdate?.(textResult(lines.join("\n") || "subagents working"));
+              const activeSubs = [...subs.values()].filter((s) => s.running);
+              const lines = activeSubs.map((s) => `${s.name}: ${s.last}`);
+              const liveDetails: SubagentToolDetails = {
+                kind: "freepi_subagent",
+                mode,
+                ...(params.workflow?.goal ? { goal: params.workflow.goal } : {}),
+                elapsedMs: Date.now() - execT0,
+                runs: activeSubs.map((s): SubagentRunEntry => ({
+                  name: s.name,
+                  agent: s.agent,
+                  modelId: s.modelId,
+                  status: "running",
+                  lastActivity: s.last,
+                })),
+              };
+              onUpdate?.({ content: [{ type: "text", text: lines.join("\n") || "subagents working" }], details: liveDetails });
             },
           };
           parentModelId = ctx.model.id;
@@ -632,7 +687,21 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
           // shows ✗ and the model loses nothing. A workflow whose planner succeeded (preface holds the
           // plan) is not all-failed even when every worker and the reviewer failed.
           if (!preface && runs.length > 0 && runs.every((r) => r.error)) throw new Error(text);
-          return textResult(text);
+          const finalDetails: SubagentToolDetails = {
+            kind: "freepi_subagent",
+            mode,
+            ...(params.workflow?.goal ? { goal: params.workflow.goal } : {}),
+            elapsedMs: Date.now() - execT0,
+            runs: runs.map((r): SubagentRunEntry => ({
+              name: r.name,
+              agent: r.agent,
+              modelId: r.modelId,
+              status: r.error ? "failed" : "completed",
+              elapsedMs: r.elapsedMs,
+              ...(r.error ? { error: r.error } : { preview: r.text }),
+            })),
+          };
+          return { content: [{ type: "text", text }], details: finalDetails };
         },
       });
     },

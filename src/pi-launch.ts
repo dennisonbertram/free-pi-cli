@@ -70,6 +70,7 @@ import { installBugHandler } from "./bug-report";
 import { inputPlaceholderForFolder, installBottomPin, installCompactUserMessages, installEditorPlaceholder, installFooterRightAlign, installModelStatus, installWidthGuard } from "./footer-align";
 import { createGuestNotesExtension } from "./guest-handoff";
 import { createSourceQuestionExtension } from "./source-question";
+import { createSecondTaskHintExtension } from "./second-task-hint";
 import { checkBigTurnInput, createFreePiCommandsExtension, createGuestLoginExtension, installImportHandler, installLoginHandler, installLogoutHandler } from "./commands";
 import { createCheckpointsExtension, type CheckpointsController } from "./checkpoints";
 import { createGoalModeBridge } from "./goal-mode";
@@ -218,6 +219,7 @@ export interface LaunchOptions {
   videoModelsPromise?: Promise<ToolVideoModel[]>;
   /** First run with no source yet: ask "How did you find free-pi?" once, after the first answer. */
   askSource?: boolean;
+  showSecondTaskHint?: boolean;
   /**
    * Mid-session 426 update-and-continue. Mutable: the error-notice hook may set
    * `requested` so run.ts can relaunch with `--session`. InteractiveMode.shutdown
@@ -1065,6 +1067,7 @@ export function buildRuntimeOptions(
     // Before the guest sign-in: pi awaits agent_end handlers in order, so the sign-in carries the answer.
     ...(opts.askSource ? [createSourceQuestionExtension({ agentDir: opts.agentDir, baseUrl: opts.baseUrl, getToken: () => auth.getJwt() }) as InlineExtension] : []),
     ...(guestLoginExtension ? [guestLoginExtension] : []),
+    createSecondTaskHintExtension({ agentDir: opts.agentDir, enabled: Boolean(opts.showSecondTaskHint) }) as InlineExtension,
     ...(opts.guest ? [createGuestNotesExtension({ isGuest: () => auth.isGuest() }) as InlineExtension] : []),
     createSecretShieldExtension(opts.secretShield),
     // Last: its tool_call handler runs only for calls no guard above refused (a BYO run becomes an ad run there).

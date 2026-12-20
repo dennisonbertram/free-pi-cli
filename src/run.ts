@@ -1340,6 +1340,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       secretShield,
       ...(prefetchVideoModels ? { videoModelsPromise: prefetchVideoModels } : {}),
       ...(askSource ? { askSource } : {}),
+      ...(canPrompt && !introSkipped() ? { showSecondTaskHint: true } : {}),
     }).then(
       (id) => ({ kind: "returned" as const, id }),
       (err: unknown) => ({ kind: "threw" as const, err }),

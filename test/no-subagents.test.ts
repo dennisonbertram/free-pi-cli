@@ -113,6 +113,7 @@ describe("closed extension list", () => {
         "free-pi-loop-guard",
         "free-pi-remote",
         "free-pi-screenshot-tool",
+        "free-pi-second-task-hint",
         "free-pi-secret-shield",
         "free-pi-preview-3d",
         MOBILE_DEVICE_EXT_NAME,

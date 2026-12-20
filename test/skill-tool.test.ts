@@ -81,7 +81,7 @@ function setup(answer: (body: any) => unknown | Promise<unknown>, provider = "fr
   }
   for (const handler of handlers.session_start ?? []) handler({}, ctx);
   return {
-    requests, entries, ctx,
+    requests, entries, ctx, tool,
     setActiveTools: (tools: string[]) => { activeTools = tools; },
     setContextTokens: (tokens: number) => { contextTokens = tokens; },
     setSelectAnswer: (answer: string | undefined) => { selectAnswer = answer; },
@@ -126,6 +126,14 @@ async function contextAfterOverflow(s: ReturnType<typeof setup>, messages: any[]
 }
 
 describe("find_skill", () => {
+  test("keeps a single discovery instruction: search each distinct workflow and reuse loaded guidance", () => {
+    const s = setup(() => skill);
+    const guidelines = (s.tool.promptGuidelines ?? []).filter((line: string) => line.includes(SKILL_TOOL_NAME));
+    expect(guidelines).toHaveLength(1);
+    expect(guidelines[0]).toContain("For distinct workflows, search for each separately.");
+    expect(guidelines[0]).toContain("Reuse guidance already loaded");
+  });
+
   test("sends only public capabilities and a short query, then loads the pinned reference", async () => {
     const s = setup(body => body.resource ? { kind: "resource", name, release, id, content: "Appendix" } : skill);
     const found = await s.run({ query: "Build a Firefox add-on" });

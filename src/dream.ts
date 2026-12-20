@@ -29,8 +29,8 @@ import { completionsBaseUrl, MODEL_ID } from "./provider";
 import { CLI_VERSION } from "./version";
 
 export const DREAM_DESCRIPTION =
-  "Review recent sessions here to tighten AGENTS.md, global memory, and reusable skills (/dream --dry-run to preview).";
-export const DREAM_USAGE = "Usage: /dream [--dry-run | --reset]";
+  "Review recent sessions in the background to tighten AGENTS.md, global memory, and reusable skills (/dream [--dry-run | apply | discard | status | --reset]).";
+export const DREAM_USAGE = "Usage: /dream [--dry-run | apply | discard | status | --reset]";
 export const DREAM_BUSY_LINE = "Wait for the current turn to finish, then run /dream.";
 
 const DREAM_MAX_TOKENS = 6_000;
@@ -60,7 +60,7 @@ export interface DreamProposal {
 }
 
 export interface DreamCommandArgs {
-  kind: "run" | "dry-run" | "reset" | "usage";
+  kind: "run" | "dry-run" | "reset" | "apply" | "discard" | "status" | "usage";
 }
 
 export function parseDreamArgs(raw: string): DreamCommandArgs {
@@ -68,6 +68,9 @@ export function parseDreamArgs(raw: string): DreamCommandArgs {
   if (!arg) return { kind: "run" };
   if (arg === "--dry-run" || arg === "dry-run" || arg === "preview") return { kind: "dry-run" };
   if (arg === "--reset" || arg === "reset") return { kind: "reset" };
+  if (arg === "--apply" || arg === "apply") return { kind: "apply" };
+  if (arg === "--discard" || arg === "discard") return { kind: "discard" };
+  if (arg === "--status" || arg === "status") return { kind: "status" };
   return { kind: "usage" };
 }
 
@@ -354,6 +357,92 @@ export interface RunDreamOptions {
   /** Whether this folder is currently trusted for project skills (.agents/skills/). */
   isProjectTrusted?: boolean;
   now?: () => Date;
+  /** Run the LLM consolidation in the background without blocking the CLI prompt (default false for direct callers/tests; true in commands.ts). */
+  background?: boolean;
+}
+
+interface PendingDream {
+  cwd: string;
+  agentDir: string;
+  isProjectTrusted?: boolean;
+  now: Date;
+  beforeProject: HarnessTree;
+  beforeGlobal: HarnessTree;
+  afterProject: HarnessTree;
+  afterGlobal: HarnessTree;
+  planText: string;
+}
+
+const activeDreams = new Map<string, Promise<void>>();
+const pendingDreams = new Map<string, PendingDream>();
+
+/** Wait for an in-flight background /dream for `cwd` (test helper). */
+export function waitForBackgroundDream(cwd: string): Promise<void> {
+  return activeDreams.get(repoKey(cwd)) ?? Promise.resolve();
+}
+
+/** Clear background /dream state between tests. */
+export function resetDreamBackgroundForTests(): void {
+  activeDreams.clear();
+  pendingDreams.clear();
+}
+
+function writePendingDream(pending: PendingDream, ctx: DreamCommandContext): void {
+  const isGitRepo = existsSync(join(pending.cwd, ".git"));
+  const project = treeChanges(pending.cwd, pending.beforeProject, pending.afterProject);
+  const global = treeChanges(pending.agentDir, pending.beforeGlobal, pending.afterGlobal);
+  try {
+    saveHarnessChanges(pending.agentDir, [
+      { changes: project, backup: isGitRepo ? undefined : "project-" + repoKey(pending.cwd) },
+      { changes: global, backup: "global" },
+    ], pending.now);
+  } catch (error) {
+    ctx.ui.notify("Could not save /dream updates. " + (error as Error).message, "error");
+    return;
+  }
+  markDreamCompleted(pending.agentDir, pending.cwd, pending.now);
+
+  const doneParts: string[] = [];
+  for (const [label, changes] of [["Project", project], ["Global", global]] as const) {
+    if (!changes.length) continue;
+    const files = changes.map(({ rel, after }) => after === undefined ? "removed " + rel : rel);
+    doneParts.push(label + ": " + files.join(", "));
+  }
+  if (project.length && isGitRepo) doneParts.push("Inspect project changes with git diff and git status.");
+  if (global.some(c => c.before !== undefined) || (!isGitRepo && project.some(c => c.before !== undefined))) {
+    doneParts.push("Backups saved under ~/.free-pi/agent/dream-backups/.");
+  }
+  const result = doneParts.length ? "Saved /dream updates.\n" + doneParts.join("\n") : "No files changed.";
+
+  const addedProjectSkill = project.some(c => c.before === undefined && c.rel.endsWith("/SKILL.md"));
+  if (addedProjectSkill && pending.isProjectTrusted === false) {
+    ctx.ui.notify(
+      result + "\nNew project skill added under .agents/skills/. Run /trust and restart so Freepi loads project skills in this folder.",
+      "warning",
+    );
+  } else {
+    ctx.ui.notify(result, "info");
+  }
+}
+
+async function promptAndApplyPending(key: string, pending: PendingDream, ctx: DreamCommandContext): Promise<void> {
+  ctx.ui.notify(pending.planText, "info");
+  let approved = false;
+  if (ctx.ui.select) {
+    const pick = await ctx.ui.select("Apply these /dream changes?", [
+      "Yes — write these changes",
+      "No — discard",
+    ]);
+    approved = Boolean(pick && pick.startsWith("Yes"));
+  } else if (ctx.ui.confirm) {
+    approved = await ctx.ui.confirm("Apply /dream changes?", "Write the proposed project and/or global updates?");
+  }
+  pendingDreams.delete(key);
+  if (!approved) {
+    ctx.ui.notify("Discarded — nothing was written.", "info");
+    return;
+  }
+  writePendingDream(pending, ctx);
 }
 
 export async function runDreamCommand(
@@ -366,14 +455,59 @@ export async function runDreamCommand(
     ctx.ui.notify(DREAM_USAGE, "info");
     return;
   }
-  if (ctx.isIdle && !ctx.isIdle()) {
+  const key = repoKey(ctx.cwd);
+  if (parsed.kind === "status") {
+    if (activeDreams.has(key)) {
+      ctx.ui.notify("/dream is currently running in the background for this folder.", "info");
+    } else if (pendingDreams.has(key)) {
+      ctx.ui.notify("A /dream proposal is ready. Run /dream apply to write it or /dream discard to drop it.", "info");
+    } else {
+      ctx.ui.notify("No /dream job is running or waiting in this folder.", "info");
+    }
+    return;
+  }
+  if (parsed.kind === "apply") {
+    const pending = pendingDreams.get(key);
+    if (!pending) {
+      ctx.ui.notify(activeDreams.has(key) ? "/dream is still running in the background." : "No pending /dream proposal to apply.", "info");
+      return;
+    }
+    pendingDreams.delete(key);
+    writePendingDream(pending, ctx);
+    return;
+  }
+  if (parsed.kind === "discard") {
+    if (pendingDreams.delete(key)) {
+      ctx.ui.notify("Discarded pending /dream proposal — nothing was written.", "info");
+    } else {
+      ctx.ui.notify("No pending /dream proposal to discard.", "info");
+    }
+    return;
+  }
+  if (!opts.background && ctx.isIdle && !ctx.isIdle()) {
     ctx.ui.notify(DREAM_BUSY_LINE, "warning");
     return;
   }
   if (parsed.kind === "reset") {
+    pendingDreams.delete(key);
     resetRepoDreamState(opts.agentDir, ctx.cwd);
     ctx.ui.notify("Cleared /dream history for this folder. Run /dream to review recent sessions.", "info");
     return;
+  }
+  if (activeDreams.has(key)) {
+    ctx.ui.notify("/dream is already running in the background for this folder.", "info");
+    return;
+  }
+  if (parsed.kind === "run") {
+    const existing = pendingDreams.get(key);
+    if (existing) {
+      if (ctx.isIdle && !ctx.isIdle()) {
+        ctx.ui.notify(existing.planText + "\n\n/dream proposal ready. Run /dream apply to write these changes or /dream discard to drop them.", "info");
+      } else {
+        await promptAndApplyPending(key, existing, ctx);
+      }
+      return;
+    }
   }
 
   const now = (opts.now ?? (() => new Date()))();
@@ -395,11 +529,6 @@ export async function runDreamCommand(
     return;
   }
 
-  ctx.ui.notify(
-    `Dreaming over ${digests.length} recent session${digests.length === 1 ? "" : "s"} in this folder...`,
-    "info",
-  );
-
   let beforeProject: HarnessTree;
   let beforeGlobal: HarnessTree;
   try {
@@ -410,111 +539,105 @@ export async function runDreamCommand(
     return;
   }
 
-  let feedback: string | undefined;
-  let proposal: DreamProposal | undefined;
-  let validated: ReturnType<typeof applyAndValidateProposal> | undefined;
+  const runWork = async (): Promise<void> => {
+    let feedback: string | undefined;
+    let proposal: DreamProposal | undefined;
+    let validated: ReturnType<typeof applyAndValidateProposal> | undefined;
 
-  for (let attempt = 1; attempt <= MAX_VALIDATION_ATTEMPTS; attempt++) {
-    const userMsg = buildDreamUserMessage({
+    for (let attempt = 1; attempt <= MAX_VALIDATION_ATTEMPTS; attempt++) {
+      const userMsg = buildDreamUserMessage({
+        cwd: ctx.cwd,
+        projectTree: beforeProject,
+        globalTree: beforeGlobal,
+        digests,
+        validationFeedback: feedback,
+      });
+      const raw = await callDreamModel(userMsg, {
+        baseUrl: opts.baseUrl,
+        getToken: opts.getToken,
+        model: isByoProvider(ctx.model?.provider) ? opts.model : ctx.model?.id ?? opts.model,
+        fetchImpl: opts.fetchImpl,
+      });
+      if (!raw) {
+        ctx.ui.notify("Couldn't reach Freepi to run /dream — try again in a moment.", "error");
+        return;
+      }
+      const parsedProp = parseDreamProposal(raw);
+      if (!parsedProp) {
+        feedback = "Your reply was not valid JSON matching the requested schema.";
+        continue;
+      }
+      if (parsedProp.keepBase) {
+        if (parsed.kind !== "dry-run") markDreamCompleted(opts.agentDir, ctx.cwd, now);
+        ctx.ui.notify(parsedProp.summary || "Nothing worth changing.", "info");
+        return;
+      }
+      const check = applyAndValidateProposal(beforeProject, beforeGlobal, parsedProp);
+      if (check.ok) {
+        proposal = parsedProp;
+        validated = check;
+        break;
+      }
+      feedback = check.errors.map((e) => `- ${e}`).join("\n");
+    }
+
+    if (!proposal || !validated || !validated.ok) {
+      ctx.ui.notify(
+        `Couldn't produce a valid /dream update (${feedback ?? "validation failed"}). Nothing was changed.`,
+        "warning",
+      );
+      return;
+    }
+
+    const planText = formatDreamPlan(proposal, digests.length, validated.autotriggered);
+    if (parsed.kind === "dry-run") {
+      ctx.ui.notify(planText + "\n\nDry run — nothing was written. Run /dream to apply.", "info");
+      return;
+    }
+
+    const pending: PendingDream = {
       cwd: ctx.cwd,
-      projectTree: beforeProject,
-      globalTree: beforeGlobal,
-      digests,
-      validationFeedback: feedback,
-    });
-    const raw = await callDreamModel(userMsg, {
-      baseUrl: opts.baseUrl,
-      getToken: opts.getToken,
-      model: isByoProvider(ctx.model?.provider) ? opts.model : ctx.model?.id ?? opts.model,
-      fetchImpl: opts.fetchImpl,
-    });
-    if (!raw) {
-      ctx.ui.notify("Couldn't reach Freepi to run /dream — try again in a moment.", "error");
+      agentDir: opts.agentDir,
+      isProjectTrusted: opts.isProjectTrusted,
+      now,
+      beforeProject,
+      beforeGlobal,
+      afterProject: validated.afterProject,
+      afterGlobal: validated.afterGlobal,
+      planText,
+    };
+
+    if (opts.background && ctx.isIdle && !ctx.isIdle()) {
+      pendingDreams.set(key, pending);
+      ctx.ui.notify(
+        planText + "\n\n/dream ready — run /dream apply to write these changes or /dream discard to drop them.",
+        "info",
+      );
       return;
     }
-    const parsedProp = parseDreamProposal(raw);
-    if (!parsedProp) {
-      feedback = "Your reply was not valid JSON matching the requested schema.";
-      continue;
-    }
-    if (parsedProp.keepBase) {
-      if (parsed.kind !== "dry-run") markDreamCompleted(opts.agentDir, ctx.cwd, now);
-      ctx.ui.notify(parsedProp.summary || "Nothing worth changing.", "info");
-      return;
-    }
-    const check = applyAndValidateProposal(beforeProject, beforeGlobal, parsedProp);
-    if (check.ok) {
-      proposal = parsedProp;
-      validated = check;
-      break;
-    }
-    feedback = check.errors.map((e) => `- ${e}`).join("\n");
-  }
+    pendingDreams.set(key, pending);
+    await promptAndApplyPending(key, pending, ctx);
+  };
 
-  if (!proposal || !validated || !validated.ok) {
+  if (opts.background) {
     ctx.ui.notify(
-      `Couldn't produce a valid /dream update (${feedback ?? "validation failed"}). Nothing was changed.`,
-      "warning",
+      `Dreaming in the background over ${digests.length} recent session${digests.length === 1 ? "" : "s"} — keep working! Run /dream status to check progress.`,
+      "info",
     );
+    const task = runWork()
+      .catch((error) => {
+        ctx.ui.notify("/dream failed in background: " + (error instanceof Error ? error.message : String(error)), "error");
+      })
+      .finally(() => {
+        if (activeDreams.get(key) === task) activeDreams.delete(key);
+      });
+    activeDreams.set(key, task);
     return;
   }
 
-  const planText = formatDreamPlan(proposal, digests.length, validated.autotriggered);
-  if (parsed.kind === "dry-run") {
-    ctx.ui.notify(planText + "\n\nDry run — nothing was written. Run /dream to apply.", "info");
-    return;
-  }
-
-  ctx.ui.notify(planText, "info");
-  let approved = false;
-  if (ctx.ui.select) {
-    const pick = await ctx.ui.select("Apply these /dream changes?", [
-      "Yes — write these changes",
-      "No — discard",
-    ]);
-    approved = Boolean(pick && pick.startsWith("Yes"));
-  } else if (ctx.ui.confirm) {
-    approved = await ctx.ui.confirm("Apply /dream changes?", "Write the proposed project and/or global updates?");
-  }
-
-  if (!approved) {
-    ctx.ui.notify("Discarded — nothing was written.", "info");
-    return;
-  }
-
-  const isGitRepo = existsSync(join(ctx.cwd, ".git"));
-  const project = treeChanges(ctx.cwd, beforeProject, validated.afterProject);
-  const global = treeChanges(opts.agentDir, beforeGlobal, validated.afterGlobal);
-  try {
-    saveHarnessChanges(opts.agentDir, [
-      { changes: project, backup: isGitRepo ? undefined : "project-" + repoKey(ctx.cwd) },
-      { changes: global, backup: "global" },
-    ], now);
-  } catch (error) {
-    ctx.ui.notify("Could not save /dream updates. " + (error as Error).message, "error");
-    return;
-  }
-  markDreamCompleted(opts.agentDir, ctx.cwd, now);
-
-  const doneParts: string[] = [];
-  for (const [label, changes] of [["Project", project], ["Global", global]] as const) {
-    if (!changes.length) continue;
-    const files = changes.map(({ rel, after }) => after === undefined ? "removed " + rel : rel);
-    doneParts.push(label + ": " + files.join(", "));
-  }
-  if (project.length && isGitRepo) doneParts.push("Inspect project changes with git diff and git status.");
-  if (global.some(c => c.before !== undefined) || (!isGitRepo && project.some(c => c.before !== undefined))) {
-    doneParts.push("Backups saved under ~/.free-pi/agent/dream-backups/.");
-  }
-  const result = doneParts.length ? "Saved /dream updates.\n" + doneParts.join("\n") : "No files changed.";
-
-  const addedProjectSkill = project.some(c => c.before === undefined && c.rel.endsWith("/SKILL.md"));
-  if (addedProjectSkill && opts.isProjectTrusted === false) {
-    ctx.ui.notify(
-      result + "\nNew project skill added under .agents/skills/. Run /trust and restart so Freepi loads project skills in this folder.",
-      "warning",
-    );
-  } else {
-    ctx.ui.notify(result, "info");
-  }
+  ctx.ui.notify(
+    `Dreaming over ${digests.length} recent session${digests.length === 1 ? "" : "s"} in this folder...`,
+    "info",
+  );
+  await runWork();
 }

@@ -1318,6 +1318,7 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
             model: opts.model,
             fetchImpl: opts.fetchImpl,
             isProjectTrusted: opts.isProjectTrusted?.(ctx.cwd),
+            background: true,
           });
         },
       });

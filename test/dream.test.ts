@@ -18,7 +18,7 @@ import {
   shouldNudgeDream,
 } from "../src/dream-state";
 import { readHarnessTree, saveHarnessChanges, treeChanges } from "../src/dream-files";
-import { formatDreamPlan, parseDreamArgs, parseDreamProposal, runDreamCommand } from "../src/dream";
+import { formatDreamPlan, parseDreamArgs, parseDreamProposal, resetDreamBackgroundForTests, runDreamCommand, waitForBackgroundDream } from "../src/dream";
 import { maybeTip } from "../src/tips";
 
 const dirs: string[] = [];
@@ -467,4 +467,75 @@ test("linked directories cannot redirect harness reads or writes", () => {
   const changes = treeChanges(root, {}, { ".agents/skills/check/SKILL.md": "skill" });
   expect(() => saveHarnessChanges(root, [{ changes }], new Date())).toThrow("link");
   expect(existsSync(join(other, "skills"))).toBe(false);
+});
+
+describe("background /dream mode", () => {
+  test("returns immediately without blocking the prompt, prevents overlapping runs, and defers apply when busy", async () => {
+    resetDreamBackgroundForTests();
+    const cwd = makeTemp("fp-dream-bg-");
+    const agentDir = makeTemp("fp-dream-bg-agent-");
+    const sessionDir = join(agentDir, "sessions", "proj");
+    writeSampleSession(sessionDir, "s1", { messages: 6 });
+
+    const modelReply = JSON.stringify({
+      keepBase: false,
+      summary: "Captured build rule.",
+      changes: [{ scope: "project", path: "AGENTS.md", action: "add", summary: "Add build rule.", reason: "Session s1." }],
+      edits: [{ scope: "project", path: "AGENTS.md", action: "write", content: "# Project\n- Run build.\n" }],
+    });
+
+    let resolveFetch!: (res: Response) => void;
+    const fetchMock = (() => new Promise<Response>((r) => { resolveFetch = r; })) as unknown as typeof fetch;
+
+    const notices: string[] = [];
+    let selectCalled = false;
+    const ctx = {
+      cwd,
+      isIdle: () => false,
+      ui: {
+        notify: (msg: string) => notices.push(msg),
+        select: async () => {
+          selectCalled = true;
+          return "Yes — write these changes";
+        },
+      },
+    };
+    const opts = {
+      baseUrl: "https://api.freepi.ai",
+      getToken: () => "test-jwt",
+      agentDir,
+      sessionDir,
+      fetchImpl: fetchMock,
+      background: true,
+    };
+
+    // 1. Starts in background and returns BEFORE fetch resolves
+    await runDreamCommand("", ctx, opts);
+    expect(notices.some((m) => m.includes("Dreaming in the background"))).toBe(true);
+
+    // 2. Duplicate /dream while running is rejected cleanly; /dream status reports running
+    await runDreamCommand("", ctx, opts);
+    expect(notices.some((m) => m.includes("already running in the background"))).toBe(true);
+    await runDreamCommand("status", ctx, opts);
+    expect(notices.some((m) => m.includes("currently running in the background"))).toBe(true);
+
+    // 3. Resolve model call while user is still busy — must NOT hijack prompt with select()
+    resolveFetch(new Response(JSON.stringify({ choices: [{ message: { content: modelReply } }] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+    await waitForBackgroundDream(cwd);
+    expect(selectCalled).toBe(false);
+    expect(existsSync(join(cwd, "AGENTS.md"))).toBe(false);
+    expect(notices.some((m) => m.includes("/dream apply"))).toBe(true);
+
+    // 4. /dream status reports ready; /dream apply writes files cleanly
+    await runDreamCommand("status", ctx, opts);
+    expect(notices.some((m) => m.includes("proposal is ready"))).toBe(true);
+
+    await runDreamCommand("apply", ctx, opts);
+    expect(existsSync(join(cwd, "AGENTS.md"))).toBe(true);
+    expect(readFileSync(join(cwd, "AGENTS.md"), "utf8")).toContain("Run build.");
+    resetDreamBackgroundForTests();
+  });
 });

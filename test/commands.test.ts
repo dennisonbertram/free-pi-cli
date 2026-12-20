@@ -811,50 +811,6 @@ describe("pi built-in name collisions", () => {
     });
     expect(names.filter((n) => builtin.has(n))).toEqual([]);
   });
-  test("bundled skill is named freepi-security-audit (no clash with Cloudflare's)", async () => {
-    const { readFileSync, existsSync } = await import("node:fs");
-    const { fileURLToPath } = await import("node:url");
-    const { join } = await import("node:path");
-    // fileURLToPath + join: URL.pathname is "/C:/..." on Windows; \r? covers CRLF checkouts.
-    const dir = fileURLToPath(new URL("../skills/", import.meta.url));
-    expect(existsSync(join(dir, "security-audit"))).toBe(false);
-    expect(readFileSync(join(dir, "freepi-security-audit", "SKILL.md"), "utf8")).toMatch(/^name: freepi-security-audit\r?$/m);
-  });
-  test("every bundled skill has SKILL.md frontmatter matching its folder (incl. ux-paths, ux-flow)", async () => {
-    const { readFileSync, readdirSync } = await import("node:fs");
-    const { fileURLToPath } = await import("node:url");
-    const { join } = await import("node:path");
-    const dir = fileURLToPath(new URL("../skills/", import.meta.url));
-    const names = readdirSync(dir);
-    expect(names).toContain("ux-paths");
-    expect(names).toContain("ux-flow");
-    for (const n of names) {
-      const fm = readFileSync(join(dir, n, "SKILL.md"), "utf8").split(/\r?\n/);
-      expect(fm[0]).toBe("---");
-      expect(fm).toContain(`name: ${n}`);
-      const d = fm.find((l) => l.startsWith("description: "));
-      expect(d).toBeTruthy();
-      expect(d!.length - "description: ".length).toBeLessThanOrEqual(1024); // pi limit
-    }
-  });
-  test("every gated skill has SKILL.md frontmatter matching its folder (incl. create-video)", async () => {
-    const { readFileSync, readdirSync } = await import("node:fs");
-    const { fileURLToPath } = await import("node:url");
-    const { join } = await import("node:path");
-    // skills-gated/ ships in the package but is loaded per-account, not for everyone
-    // (pi-launch.ts adds a folder only when its feature is enabled).
-    const dir = fileURLToPath(new URL("../skills-gated/", import.meta.url));
-    const names = readdirSync(dir);
-    expect(names).toContain("create-video");
-    for (const n of names) {
-      const fm = readFileSync(join(dir, n, "SKILL.md"), "utf8").split(/\r?\n/);
-      expect(fm[0]).toBe("---");
-      expect(fm).toContain(`name: ${n}`);
-      const d = fm.find((l) => l.startsWith("description: "));
-      expect(d).toBeTruthy();
-      expect(d!.length - "description: ".length).toBeLessThanOrEqual(1024); // pi limit
-    }
-  });
 });
 
 describe("installLogoutHandler (/logout)", () => {

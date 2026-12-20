@@ -3,7 +3,7 @@
 // 0.2.12: /buy-credits (opens the buy page). One inline extension
 // (free-pi-commands) registers all four. Grouped here rather than in
 // usage-tool, which stays read-only.
-import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { compareVersions, MeReferralResponseSchema, ReferralStatusResponseSchema, SessionResetResponseSchema } from "@freepi/shared";
 import { getAttributionPath, loadAttribution } from "./attribution";
 import {
@@ -113,6 +113,8 @@ export interface CreateCommandsOptions {
   bigTurn?: BigTurnGuard;
   /** Free models from the catalog, best first. Used by bigTurn to compact on a free model before sending. */
   freeModels?: () => Array<{ provider: string; id: string }>;
+  /** The skill extension runs the large-turn check after previewing expansion. */
+  deferSkillBigTurn?: boolean;
   /** Asks before a message would spend the bought-or-given credits (saved-credits.ts). Absent = no gate and no /spend-bonus-credits. */
   savedCredits?: SavedCreditsGuard;
   /** Owner accounts only (the startup /me says owner_unlimited): register /gift. Everyone else never sees it. */
@@ -127,6 +129,79 @@ export interface CreateCommandsOptions {
   getSessionDir?: (cwd: string) => string;
   /** Whether project resources (.agents/skills/) are trusted for a working directory. */
   isProjectTrusted?: (cwd: string) => boolean;
+}
+
+/** Runs the existing large-turn decision for one input, while keeping the text
+ * shown in the editor separate from the text measured by the guard. */
+export async function checkBigTurnInput(
+  guard: BigTurnGuard,
+  freeModels: (() => Array<{ provider: string; id: string }>) | undefined,
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  measuredText: string,
+  restoreText = measuredText,
+): Promise<boolean> {
+  let context: number;
+  try {
+    // pi has no estimate right after a compaction; count only the new text then.
+    context = ctx.getContextUsage()?.tokens ?? 0;
+  } catch {
+    context = 0;
+  }
+  const freeRef = freeModels?.().find(f => !(ctx.model && ctx.model.provider === f.provider && ctx.model.id === f.id));
+  const freeModel = freeRef ? ctx.modelRegistry.find(freeRef.provider, freeRef.id) : undefined;
+  const choice = await guard.check({
+    model: ctx.model,
+    sessionId: ctx.sessionManager.getSessionId(),
+    inputTokens: context + roughTokens(measuredText),
+    canCompact: freeModel !== undefined && ctx.isIdle() && context >= COMPACT_OFFER_MIN_TOKENS,
+    select: (title, options) => ctx.ui.select(title, options),
+    notify: (m, level) => ctx.ui.notify(m, level ?? "info"),
+  });
+  if (choice === "send") return false;
+  if (choice === "compact" && freeModel) {
+    const originalModel = ctx.model;
+    ctx.ui.setEditorText(restoreText);
+    const switched = await withoutModelPersistence(() => pi.setModel(freeModel)).catch(() => false);
+    if (!switched) {
+      ctx.ui.notify("Could not switch to the free model to compact. Your message is back in the editor.", "warning");
+      return true;
+    }
+    const restore = async () => {
+      if (originalModel && ctx.model?.provider === freeModel.provider && ctx.model?.id === freeModel.id) {
+        try { await withoutModelPersistence(() => pi.setModel(originalModel)); } catch { /* best-effort restore */ }
+      }
+    };
+    if (!ctx.isIdle()) {
+      await restore();
+      ctx.ui.notify("Could not compact while a turn is running. Your message is back in the editor.", "warning");
+      return true;
+    }
+    ctx.compact({
+      onComplete: () => {
+        void restore().finally(() => {
+          ctx.ui.notify(`Session compacted with ${freeModel.id}. Press Enter to send your message.`, "info");
+        });
+      },
+      onError: (error) => {
+        void restore().finally(() => {
+          if (/cancel/i.test(error.message)) return;
+          ctx.ui.notify("Could not compact the session. Your message is back in the editor.", "warning");
+        });
+      },
+    });
+    return true;
+  }
+  if (choice === "fresh") {
+    const ui = ctx.ui;
+    setTimeout(() => {
+      guard.startFresh().then(() => ui.setEditorText(restoreText)).catch(() => ui.setEditorText(restoreText));
+    }, 0);
+  } else {
+    ctx.ui.setEditorText(restoreText);
+    ctx.ui.notify("Not sent. Your message is back in the editor.", "info");
+  }
+  return true;
 }
 
 /** Command context for /feedback: the notify surface plus the session id and model that go with the report. */
@@ -1211,81 +1286,15 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
           guard.resetLongContext?.(ctx.sessionManager.getSessionId());
         });
         pi.on("input", async (event, ctx) => {
-          const e = event as { source?: string; text?: string };
+          const e = event as { source?: string; text?: string; streamingBehavior?: string };
           const text = e.text ?? "";
-          if (e.source === "extension" || !text.trim() || (text.trimStart().startsWith("/") && !text.trimStart().startsWith("/skill:"))) return { action: "continue" as const };
-          let context: number;
-          try {
-            // pi has no estimate right after a compaction; count only the new text then (under-warns rather than pricing discarded history).
-            context = ctx.getContextUsage()?.tokens ?? 0;
-          } catch {
-            context = 0;
+          if (e.source === "extension" || !text.trim()) return { action: "continue" as const };
+          const skillInput = text.trimStart().startsWith("/skill:");
+          if (text.trimStart().startsWith("/")) {
+            if (!skillInput || (opts.deferSkillBigTurn && !e.streamingBehavior)) return { action: "continue" as const };
           }
-          const freeRef = opts.freeModels?.().find((f) => !(ctx.model && ctx.model.provider === f.provider && ctx.model.id === f.id));
-          const freeModel = freeRef ? ctx.modelRegistry.find(freeRef.provider, freeRef.id) : undefined;
-          const choice = await guard.check({
-            model: ctx.model,
-            sessionId: ctx.sessionManager.getSessionId(),
-            inputTokens: context + roughTokens(text),
-            // ctx.compact() aborts a running turn, and an empty history has nothing to compact.
-            canCompact: freeModel !== undefined && ctx.isIdle() && context >= COMPACT_OFFER_MIN_TOKENS,
-            select: (title, options) => ctx.ui.select(title, options),
-            notify: (m, level) => ctx.ui.notify(m, level ?? "info"),
-          });
-          if (choice === "send") return { action: "continue" as const };
-          if (choice === "compact" && freeModel) {
-            const originalModel = ctx.model;
-            ctx.ui.setEditorText(text);
-            const switched = await withoutModelPersistence(() => pi.setModel(freeModel)).catch(() => false);
-            if (!switched) {
-              ctx.ui.notify("Could not switch to the free model to compact. Your message is back in the editor.", "warning");
-              return { action: "handled" as const };
-            }
-            const restore = async () => {
-              // Leave a model the user picked during the compaction alone.
-              if (originalModel && ctx.model?.provider === freeModel.provider && ctx.model?.id === freeModel.id) {
-                try {
-                  await withoutModelPersistence(() => pi.setModel(originalModel));
-                } catch {
-                  /* best-effort restore */
-                }
-              }
-            };
-            if (!ctx.isIdle()) {
-              // A turn started while the model switched: compacting now would abort it.
-              await restore();
-              ctx.ui.notify("Could not compact while a turn is running. Your message is back in the editor.", "warning");
-              return { action: "handled" as const };
-            }
-            ctx.compact({
-              onComplete: () => {
-                void restore().finally(() => {
-                  ctx.ui.notify(`Session compacted with ${freeModel.id}. Press Enter to send your message.`, "info");
-                });
-              },
-              onError: (error) => {
-                void restore().finally(() => {
-                  if (/cancel/i.test(error.message)) return;
-                  ctx.ui.notify("Could not compact the session. Your message is back in the editor.", "warning");
-                });
-              },
-            });
-            return { action: "handled" as const };
-          }
-          if (choice === "fresh") {
-            // pi is still inside this prompt: replacing the session now crashes it. Start the new session once the prompt has returned.
-            const ui = ctx.ui;
-            setTimeout(() => {
-              guard
-                .startFresh()
-                .then(() => ui.setEditorText(text))
-                .catch(() => ui.setEditorText(text));
-            }, 0);
-          } else {
-            ctx.ui.setEditorText(text);
-            ctx.ui.notify("Not sent. Your message is back in the editor.", "info");
-          }
-          return { action: "handled" as const };
+          const handled = await checkBigTurnInput(guard, opts.freeModels, pi, ctx, text);
+          return { action: handled ? "handled" as const : "continue" as const };
         });
       }
       if (opts.byo && opts.byoCommands) {

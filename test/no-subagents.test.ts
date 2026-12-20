@@ -60,6 +60,16 @@ function baseOpts(baseUrl: string): LaunchOptions {
 }
 
 describe("closed extension list", () => {
+  test("a user can decline a /skill: command before lookup and get the original input back", () => {
+    // Pi runs input handlers in registration order. Credit, BYO and large-turn
+    // confirmations restore the text they receive when the user declines.
+    const { extensionNames } = buildRuntimeOptions(baseOpts("http://example.test"), "decline-skill");
+    const commands = extensionNames.indexOf("free-pi-commands");
+    const expand = extensionNames.indexOf("free-pi-skill-tool");
+    expect(commands).toBeGreaterThanOrEqual(0);
+    expect(expand).toBeGreaterThan(commands);
+  });
+
   test("pi's install telemetry (pi.dev/api/report-install) is disabled", () => {
     const opts = buildRuntimeOptions(baseOpts("http://example.test"), "session-a");
     expect(opts.settingsManager.getEnableInstallTelemetry()).toBe(false);
@@ -125,6 +135,7 @@ describe("closed extension list", () => {
         "free-pi-usage-tool",
         "free-pi-vision-tool",
         "free-pi-web-tools",
+        "free-pi-skill-tool",
         "pi-codemode",
         "pi-mcp",
         "pi-tool-search",
@@ -157,6 +168,7 @@ describe("closed extension list", () => {
         STACK_TOOL_NAME,
         WEB_SEARCH_TOOL_NAME,
         DOCS_LOOKUP_TOOL_NAME,
+        "find_skill",
         IMAGE_TOOL_NAME,
         VISION_TOOL_NAME,
         SCREENSHOT_TOOL_NAME,
@@ -223,7 +235,7 @@ describe("closed extension list", () => {
   });
 
   test("codemode and tool_search are the only new non-MCP names beyond the 2026-10-13 todo tool", () => {
-    const known = [...SAFE_TOOLS, ...BG_TOOL_NAMES, USAGE_TOOL_NAME, BUY_TOOL_NAME, DOCS_TOOL_NAME, STACK_TOOL_NAME, WEB_SEARCH_TOOL_NAME, DOCS_LOOKUP_TOOL_NAME, IMAGE_TOOL_NAME, VISION_TOOL_NAME, SCREENSHOT_TOOL_NAME, PREVIEW_3D_TOOL_NAME, MOBILE_DEVICE_TOOL_NAME, SVG_TOOL_NAME, TWEET_TOOL_NAME, ARTIFACT_TOOL_NAME, CREATE_WEBSITE_TOOL_NAME, MANAGE_WEBSITES_TOOL_NAME, ...AGENT_DRIVE_TOOL_NAMES, TODO_TOOL_NAME, FUSION_PLAN_TOOL, SUBAGENT_TOOL, SEND_MESSAGE_TOOL, DELEGATE_EXTERNAL_AGENT_TOOL];
+    const known = [...SAFE_TOOLS, ...BG_TOOL_NAMES, USAGE_TOOL_NAME, BUY_TOOL_NAME, DOCS_TOOL_NAME, STACK_TOOL_NAME, WEB_SEARCH_TOOL_NAME, DOCS_LOOKUP_TOOL_NAME, "find_skill", IMAGE_TOOL_NAME, VISION_TOOL_NAME, SCREENSHOT_TOOL_NAME, PREVIEW_3D_TOOL_NAME, MOBILE_DEVICE_TOOL_NAME, SVG_TOOL_NAME, TWEET_TOOL_NAME, ARTIFACT_TOOL_NAME, CREATE_WEBSITE_TOOL_NAME, MANAGE_WEBSITES_TOOL_NAME, ...AGENT_DRIVE_TOOL_NAMES, TODO_TOOL_NAME, FUSION_PLAN_TOOL, SUBAGENT_TOOL, SEND_MESSAGE_TOOL, DELEGATE_EXTERNAL_AGENT_TOOL];
     expect(ALLOWED_TOOL_NAMES.filter((n) => !known.includes(n)).sort()).toEqual(["codemode", "tool_search"]);
     expect(ALLOWED_TOOL_NAMES.some((n) => n.startsWith("mcp__"))).toBe(false);
   });

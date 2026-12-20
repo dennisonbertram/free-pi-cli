@@ -3,7 +3,7 @@
 // OpenAI-compatible SSE provider, and a fake WebSocket standing in for the relay.
 // The model never leaves this process.
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -113,6 +113,11 @@ async function startHiveSession(script: (n: number, body: Json) => string, sandb
   cleanups.push(() => stub.stop(true));
 
   const agentDir = mkdtempSync(join(tmpdir(), "hive-session-agent-"));
+  // A personal skill still expands for the host. Guests cannot invoke either
+  // the native expansion or the remote lookup hook via injected text.
+  mkdirSync(join(agentDir, "skills", "long-jobs"), { recursive: true });
+  writeFileSync(join(agentDir, "skills", "long-jobs", "SKILL.md"),
+    "---\nname: long-jobs\ndescription: Test personal skill\n---\nPersonal long job instructions.");
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "hive-session-cwd-")));
   writeFileSync(join(cwd, "note.txt"), "project note");
   writeFileSync(join(dirname(cwd), "outside.txt"), "OUTSIDE-CONTENT");
@@ -203,6 +208,7 @@ describe("hive with a real pi runtime", () => {
     await h.session.prompt("/skill:long-jobs please run");
     expect(lastUserText(h.requests[before]!)).not.toBe("/skill:long-jobs please run");
     expect(lastUserText(h.requests[before]!)).toContain("<skill");
+    expect(lastUserText(h.requests[before]!)).toContain("Personal long job instructions.");
   }, 30_000);
 
   test("a codemode script's nested read reaches the host's dialog, and a refusal comes back as an error", async () => {

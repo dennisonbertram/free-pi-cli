@@ -5,6 +5,11 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.42] - 2026-12-20
+
+### Changed
+- Added built-in task guides on demand. The model can call `find_skill` with a brief task description and the technology to get a relevant guide from the Freepi server. Personal and project skills stay local and take precedence, and a failed lookup does not stop the work. Use `/skill:long-jobs` with a task to ask for a specific guide.
+
 ## [0.6.41] - 2026-12-18
 
 ### Added

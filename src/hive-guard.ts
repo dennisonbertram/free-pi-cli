@@ -67,7 +67,7 @@ const SAFE_TOOLS = [TODO_TOOL_NAME, USAGE_TOOL_NAME, DOCS_TOOL_NAME, ASK_USER_TO
 const SAFE_READ_TOOLS = ["read", "grep", "find", "ls"];
 // web tools are not SAFE: a guest could spend the host's allowance and send session text out in a query.
 // freepi_stack is not SAFE either: report calls spend the host's premium credits ($0.10 each).
-const ALWAYS_ASK = ["codemode", "tool_search", FUSION_PLAN_TOOL, WEB_SEARCH_TOOL_NAME, DOCS_LOOKUP_TOOL_NAME, STACK_TOOL_NAME, ...BG_TOOL_NAMES];
+const ALWAYS_ASK = ["codemode", "tool_search", "find_skill", FUSION_PLAN_TOOL, WEB_SEARCH_TOOL_NAME, DOCS_LOOKUP_TOOL_NAME, STACK_TOOL_NAME, ...BG_TOOL_NAMES];
 const CLASSIFIED = ["bash", "write", "edit"] as const;
 
 // The same names the shell sandbox masks, case-insensitive: macOS and Windows volumes are.

@@ -1,4 +1,4 @@
-// Fast top-level project stack detection for auto-loaded gated builder skills.
+// Only stack labels may leave the project during skill lookup.
 // Never walks subdirectories recursively; adds zero tokens to non-matching repos.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -43,7 +43,7 @@ function hasBrowserExtensionMarker(cwd: string): boolean {
 }
 
 /**
- * Detects which bundled builder stack skills apply to `cwd`.
+ * Detects which stack-specific instructions apply to `cwd`.
  * Fast, synchronous, and strictly top-level (no recursive directory traversal).
  */
 export function detectStackSkills(
@@ -70,15 +70,4 @@ export function detectStackSkills(
   }
 
   return found;
-}
-
-/** Resolves detected stack skills to existing directories under `gatedDir`. */
-export function stackSkillPaths(
-  cwd: string,
-  gatedDir: string,
-  platform: NodeJS.Platform = process.platform,
-): string[] {
-  return detectStackSkills(cwd, platform)
-    .map((name) => join(gatedDir, name))
-    .filter((dir) => existsSync(dir));
 }

@@ -136,7 +136,7 @@ export function createSitesToolExtension(opts: CreateSitesToolOptions): InlineEx
         name: CREATE_WEBSITE_TOOL_NAME,
         label: "Create Website",
         description:
-          "Build and publish a real website or web app that other people can visit: a landing page, portfolio, event page, small-business site, or a small app that saves what visitors enter (contact form, sign-up list, RSVP, guestbook, booking requests). It publishes a folder with index.html to a lasting public address with a built-in database (window.freepi.db). Publishing again with the same name updates the site at the same address. Use it when the user wants something to share with the public or a real working app. For a page only the user will look at, use create_artifact. Load the freepi-sites skill before the first publish.",
+          "Build and publish a real website or web app that other people can visit: a landing page, portfolio, event page, small-business site, or a small app that saves what visitors enter (contact form, sign-up list, RSVP, guestbook, booking requests). It publishes a folder with index.html to a lasting public address with a built-in database (window.freepi.db). Publishing again with the same name updates the site at the same address. Use it when the user wants something to share with the public or a real working app. For a page only the user will look at, use create_artifact. Load the freepi-sites skill with find_skill({id:'freepi-sites'}) before the first publish.",
         promptSnippet: "Publish a real public website or small web app (with a visitor database) from a project folder",
         promptGuidelines: CREATE_WEBSITE_GUIDELINES,
         parameters: CREATE_PARAMS,

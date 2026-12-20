@@ -82,7 +82,7 @@ const SUBMIT_MAYBE_SENT =
 
 export const VIDEO_GUIDELINES = [
   "Use create_video only when the user asks for a video, clip or animation, or to turn an image into video. Every call spends the user's premium credits.",
-  "Follow the create-video skill before calling: it collects the eight sections the schema requires. A cheap model at its lowest resolution first is the normal order.",
+  "Load the create-video skill with find_skill({id:'create-video'}) before calling: it collects the eight sections the schema requires. A cheap model at its lowest resolution first is the normal order.",
   "The tool saves an mp4 under videos/ and renders a 2×2 storyboard preview card inline for the user; refer to the saved path in your answer.",
   "If waiting is interrupted, the render keeps going and stays paid; call resume_video with the returned job_id to pick it up instead of submitting a new one.",
   "A camera move can also come from a video page the user links to (YouTube etc.): reference_video_links downloads just the given seconds with yt-dlp + ffmpeg and attaches them like a local clip.",

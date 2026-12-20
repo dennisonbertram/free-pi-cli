@@ -11,6 +11,12 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.42",
+    highlights: [
+      "Freepi can now fetch a built-in task guide from the Freepi server before it starts specialized work.",
+    ],
+  },
+  {
     version: "0.6.41",
     highlights: [
       "New /dream command (--dry-run, --reset) reviews recent sessions to tighten project AGENTS.md, global memory, and reusable skills.",

@@ -105,6 +105,15 @@ export class SecretVault {
     return this.placeholderToSecret.get(placeholder);
   }
 
+  /** Checks text against the local vault without returning any stored value. */
+  containsSecret(text: string): boolean {
+    if (!text) return false;
+    for (const secret of this.placeholderToSecret.values()) {
+      if (secret && text.includes(secret)) return true;
+    }
+    return false;
+  }
+
   hasEntries(): boolean {
     return this.placeholderToSecret.size > 0;
   }

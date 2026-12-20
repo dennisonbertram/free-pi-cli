@@ -9,6 +9,20 @@ const out = (t: string) => ({ content: [{ type: "text", text: t }] });
 const lines = (n: number) => Array.from({ length: n }, (_, i) => `l${i}`).join("\n");
 
 describe("toolLines (compact rows)", () => {
+  test("find_skill shows the query, the skill id, or the file with its skill, never the release token", () => {
+    const token = "a".repeat(64);
+    const first = (args: Record<string, unknown>) => text(toolLines({ name: "find_skill", args, result: out("ok") }))[0];
+    // Prefix checks: a finished row may add an output note after the summary.
+    expect(first({ query: "fill out a PDF form" })).toStartWith("✓ Looked up fill out a PDF form");
+    expect(first({ id: "pdf-forms" })).toStartWith("✓ Looked up pdf-forms");
+    const row = first({ resource: `${token}/pdf-forms/references/notes.md` });
+    expect(row).toStartWith("✓ Looked up notes.md in pdf-forms");
+    expect(row).not.toContain("aaaa");
+    // A resource cut short while streaming shows no part of the token.
+    expect(callSummary("find_skill", { resource: token.slice(0, 20) })).toBe("skill");
+    expect(callSummary("find_skill", { resource: `${token}/pdf-forms` })).toBe("pdf-forms");
+  });
+
   test("a running bash call shows the command", () => {
     expect(text(toolLines({ name: "bash", args: { command: "ls apps packages docs" } }))).toEqual(["○ Ran ls apps packages docs …"]);
   });

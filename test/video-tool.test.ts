@@ -1252,25 +1252,20 @@ describe("fetchVideoCatalog", () => {
 });
 
 describe("wiring", () => {
-  test("buildRuntimeOptions registers the video tools and the create-video skill only with a non-empty catalog", async () => {
+  test("buildRuntimeOptions gates video tools without bundling the video guide", async () => {
     const { buildRuntimeOptions } = await import("../src/pi-launch");
     const base = { baseUrl: "http://t", jwt: "t" };
-    const gated = join("skills-gated", "create-video");
     const on = buildRuntimeOptions({ ...base, agentDir: tempDir("agentdir-"), videoModels: MODELS }, "s");
     expect(on.extensionNames).toContain("free-pi-video-tool");
     expect(on.tools).toContain("create_video");
     expect(on.tools).toContain("resume_video");
-    const gatedPath = on.resourceLoaderOptions.additionalSkillPaths.find((p) => p.endsWith(gated));
-    expect(gatedPath).toBeTruthy();
-    // The path the loader is given really is a shipped skill dir.
-    expect(existsSync(join(gatedPath!, "SKILL.md"))).toBe(true);
+    expect(on.resourceLoaderOptions.additionalSkillPaths).toEqual([]);
     // An empty catalog (any probe failure) means no tools and no skill.
     const off = buildRuntimeOptions({ ...base, agentDir: tempDir("agentdir-"), videoModels: [] }, "s");
     expect(off.extensionNames).not.toContain("free-pi-video-tool");
     expect(off.tools).not.toContain("create_video");
     expect(off.tools).not.toContain("resume_video");
-    expect(off.resourceLoaderOptions.additionalSkillPaths.some((p) => p.endsWith(gated))).toBe(false);
-    // The always-on bundled skills dir is present either way.
-    expect(off.resourceLoaderOptions.additionalSkillPaths.some((p) => p.endsWith("skills"))).toBe(true);
+    expect(on.resourceLoaderOptions.additionalSkillPaths).toEqual([]);
+    expect(off.resourceLoaderOptions.additionalSkillPaths).toEqual([]);
   });
 });

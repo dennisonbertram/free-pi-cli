@@ -16,8 +16,7 @@ import {
 import { Spacer, visibleWidth } from "@earendil-works/pi-tui";
 import { BYO_PROVIDER_IDS, createAdsExtension, createTurnHeaderExtension, isByoProvider, isFreePiRequest } from "@freepi/pi-ads";
 import { realpathSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
 import { adOptOutHeaders, buildProviderConfig, webSearchAdHeaders, completionsBaseUrl, DEFENSE_PROVIDER_NAME, HTTP_IDLE_TIMEOUT_MS, MODEL_ID, PRIVATE_PROVIDER_NAME, PROVIDER_NAME, SAFE_TOOLS, splitCatalogModels, type CatalogModel } from "./provider";
 import { startTimpE2eeProxy, type TimpE2eeProxyHandle } from "./timp-e2ee";
 import { createUsageToolExtension, USAGE_TOOL_NAME } from "./usage-tool";
@@ -64,13 +63,14 @@ import { agentRulesFor } from "./agent-rules";
 import { compactionSettingsFor, createCostExperimentExtension, type CostArm } from "./cost-experiment";
 import { activeShellPromptLine, detectActiveShell, detectShell, shellPromptLine, type ActiveShell, type ShellKind } from "./windows-shell";
 import { installPastePolish } from "./paste-polish";
-import { stackSkillPaths } from "./stack-skills";
+import { detectStackSkills } from "./stack-skills";
+import { SKILL_TOOL_NAME, createSkillToolExtension } from "./skill-tool";
 import { createToolGuardExtension } from "./tool-guard";
 import { installBugHandler } from "./bug-report";
 import { inputPlaceholderForFolder, installBottomPin, installCompactUserMessages, installEditorPlaceholder, installFooterRightAlign, installModelStatus, installWidthGuard } from "./footer-align";
 import { createGuestNotesExtension } from "./guest-handoff";
 import { createSourceQuestionExtension } from "./source-question";
-import { createFreePiCommandsExtension, createGuestLoginExtension, installImportHandler, installLoginHandler, installLogoutHandler } from "./commands";
+import { checkBigTurnInput, createFreePiCommandsExtension, createGuestLoginExtension, installImportHandler, installLoginHandler, installLogoutHandler } from "./commands";
 import { createCheckpointsExtension, type CheckpointsController } from "./checkpoints";
 import { createGoalModeBridge } from "./goal-mode";
 import { getToolModePath } from "./paths";
@@ -348,6 +348,7 @@ export const ALLOWED_TOOL_NAMES: readonly string[] = [
   STACK_TOOL_NAME,
   WEB_SEARCH_TOOL_NAME,
   DOCS_LOOKUP_TOOL_NAME,
+  SKILL_TOOL_NAME,
   IMAGE_TOOL_NAME,
   VISION_TOOL_NAME,
   SCREENSHOT_TOOL_NAME,
@@ -372,6 +373,7 @@ export const ALLOWED_TOOL_NAMES: readonly string[] = [
 export const FREE_PI_SERVER_TOOLS: readonly string[] = [
   WEB_SEARCH_TOOL_NAME,
   DOCS_LOOKUP_TOOL_NAME,
+  SKILL_TOOL_NAME,
   IMAGE_TOOL_NAME,
   VISION_TOOL_NAME,
   SCREENSHOT_TOOL_NAME,
@@ -411,11 +413,6 @@ export const SDK_TOOLS: readonly string[] = [
   "list_mcp_resource_templates",
   "read_mcp_resource",
 ];
-
-/** Bundled skills. From src/ or from the built dist/ the folder is one level up. */
-export const SKILLS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "skills");
-/** Bundled skills that load only when the feature they serve is enabled (skills-gated/). */
-export const SKILLS_GATED_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "skills-gated");
 
 export interface RuntimeBuildOptions {
   settingsManager: SettingsManager;
@@ -841,6 +838,7 @@ export function buildRuntimeOptions(
     byo: opts.byo,
     byoCommands: opts.byoCommands,
     bigTurn: opts.bigTurn,
+    deferSkillBigTurn: true,
     freeModels: () => freeCatalogModels(opts).filter((m) => !m.unavailable),
     savedCredits: opts.savedCredits,
     updateLatest: opts.updateLatest,
@@ -1019,6 +1017,20 @@ export function buildRuntimeOptions(
     createCostExperimentExtension(opts.costArm),
     toolGuardExtension,
     commandsExtension,
+    // Run input confirmations before expanding /skill: so declining a turn
+    // restores the user's command without fetching or pasting the guide.
+    createSkillToolExtension({
+      baseUrl: opts.baseUrl,
+      getToken: () => auth.getJwt(),
+      publicTools: allowedTools,
+      version: CLI_VERSION,
+      stacks: detectStackSkills,
+      secretShield: opts.secretShield,
+      checkBigTurnInput: (pi, ctx, measuredText, restoreText) => {
+        if (!opts.bigTurn) return Promise.resolve(false);
+        return checkBigTurnInput(opts.bigTurn, () => freeCatalogModels(opts).filter(m => !m.unavailable), pi, ctx, measuredText, restoreText);
+      },
+    }),
     createCheckpointsExtension({
       sessionId,
       onController: (c) => {
@@ -1076,9 +1088,8 @@ export function buildRuntimeOptions(
     // discovery of the user's own APPEND_SYSTEM.md.
     resourceLoaderOptions: {
       extensionFactories,
-      // The create-video skill reaches the system prompt only for accounts whose
-      // startup probe enabled the tool — it is not offered to anyone else.
-      additionalSkillPaths: [SKILLS_DIR, ...(videoToolExtension ? [join(SKILLS_GATED_DIR, "create-video")] : [])],
+      // Keep pi's trusted user and project discovery. Freepi content is looked up on demand.
+      additionalSkillPaths: [],
       appendSystemPromptOverride: (base) => [...base, choiceOn ? `${agentRulesFor(opts.costArm)}\n${CHOICE_RULES}` : agentRulesFor(opts.costArm), ...(shellLine ? [shellLine] : [])],
     },
     extensionNames: extensionFactories.map((e) => (e as { name: string }).name),
@@ -1540,13 +1551,7 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
       modelRuntime,
       // Trust is per folder: /resume may switch to a session from another one.
       settingsManager: settingsForRuntime(launchOpts, rtCwd, launchTrust),
-      resourceLoaderOptions: {
-        ...resourceLoaderOptions,
-        additionalSkillPaths: [
-          ...resourceLoaderOptions.additionalSkillPaths,
-          ...stackSkillPaths(rtCwd, SKILLS_GATED_DIR),
-        ],
-      },
+      resourceLoaderOptions,
     });
     // Lock the model picker to just the free-pi catalog models — pi's own
     // model-scope, no env vars touched. See provider-lock.ts.

@@ -83,6 +83,12 @@ const str = (v: unknown): string => (typeof v === "string" ? v : "");
 export function callSummary(name: string, args: Record<string, unknown> | undefined): string {
   const a = args ?? {};
   switch (name) {
+    case "find_skill": {
+      // resource is "<release token>/<skill id>/<path>". The token is opaque, so the first segment is never shown, even when the value is cut short.
+      const [, skill, ...rest] = str(a.resource).split("/").filter(Boolean);
+      const file = rest.pop();
+      return oneLine(skill ? (file ? `${file} in ${skill}` : skill) : str(a.id) || str(a.query) || "skill");
+    }
     case "bash":
       return oneLine(str(a.command));
     case "bg_output":
@@ -151,6 +157,7 @@ export function toolVerb(name: string): string {
     write: "Wrote",
     grep: "Searched",
     find: "Found",
+    find_skill: "Looked up",
     bg_output: "Checked",
     bg_stop: "Stopped",
     bg_list: "Listed",

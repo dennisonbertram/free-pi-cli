@@ -104,6 +104,8 @@ export interface CatalogModel {
   access?: "free_unlimited" | "free" | "premium_only";
   usage_x?: string | null;
   unavailable?: boolean;
+  /** Cached route health from /client-version. false = no healthy route right now. Absent = unknown. */
+  healthy?: boolean;
   /** True when the server marks this model as accepting direct image inputs (otherwise text-only + look_at_image). */
   vision?: boolean;
   /** Optional model checkpoint / snapshot label (e.g. "1214"). Absent when unknown or omitted. */

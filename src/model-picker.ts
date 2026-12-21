@@ -4,6 +4,7 @@
 // pi 1.2.0 (pinned) gives no hook for this, so the methods below are wrapped on the prototype, like footer-align.ts does.
 import { ModelSelectorComponent } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { cachedModelHealth } from "./model-health-cache";
 
 export type Access = "free_unlimited" | "free" | "premium_only";
 export type PickerGroup = "free_unlimited" | "free" | "credit_only" | "other";
@@ -17,6 +18,8 @@ export interface PickerEntry {
   defense?: boolean;
   /** Optional model checkpoint / snapshot label (e.g. "1214"). */
   checkpoint?: string;
+  /** Cached route health. false = no healthy route right now. Absent = unknown. */
+  healthy?: boolean;
 }
 
 export const CACHED_LIST_PICKER_NOTICE = "Using cached model list (server unreachable); prices may have changed.";
@@ -125,6 +128,7 @@ export function formatPickerRow(
   opts: { selected: boolean; current: boolean; style?: (c: string, t: string) => string; nameColWidth?: number; badgeColWidth?: number },
 ): string {
   const style = opts.style ?? identityStyle;
+  const knownUnhealthy = e.healthy === false || cachedModelHealth(e.id) === false;
   const name = `${e.access === "free_unlimited" ? "🔥 " : ""}${e.display_name ?? e.id}`;
   const cp = e.checkpoint?.trim();
   const cursor = opts.selected ? style("accent", "→ ") : "  ";
@@ -145,7 +149,9 @@ export function formatPickerRow(
     const paddedLabel = hasMult ? padRight(label, badgeW) : label;
     const mult = hasMult ? `  ${style("muted", `${e.usage_x!.startsWith("<") ? "" : "~"}${num(e.usage_x!)}x`)}` : "";
     const defense = e.defense ? `  ${style("muted", "defense")}` : "";
-    return `${cursor}${check}${styledName}  ${style(color, paddedLabel)}${mult}${defense}`;
+    const route = knownUnhealthy ? `  ${style("dim", "no route")}` : "";
+    const shownName = knownUnhealthy ? style("dim", paddedName) : styledName;
+    return `${cursor}${check}${shownName}  ${style(color, paddedLabel)}${mult}${defense}${route}`;
   }
 
   const checkpoint = cp ? ` ${style("muted", `(${cp})`)}` : "";
@@ -153,7 +159,9 @@ export function formatPickerRow(
   const x = e.access !== "free_unlimited" && e.usage_x ? ` ${e.usage_x.startsWith("<") ? "" : "~"}${num(e.usage_x)}x` : "";
   const tag = e.access ? ` ${style(color, `[${label}]${x}`)}` : "";
   const defense = e.defense ? ` ${style("muted", "[defense]")}` : "";
-  return `${cursor}${check}${opts.selected ? style("accent", name) : name}${checkpoint}${tag}${defense}`;
+  const route = knownUnhealthy ? ` ${style("dim", "[no route]")}` : "";
+  const shownName = knownUnhealthy ? style("dim", name) : opts.selected ? style("accent", name) : name;
+  return `${cursor}${check}${shownName}${checkpoint}${tag}${defense}${route}`;
 }
 
 /** Formats the `Model Name:` detail line; returns undefined when neither usage sentence nor checkpoint is present. */

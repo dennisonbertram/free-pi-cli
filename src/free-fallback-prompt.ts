@@ -1,8 +1,10 @@
-// One-keystroke recovery prompt shown when a completion fails with a paid-model or credit-only refusal.
+// One-keystroke recovery prompt shown when a completion fails with a paid-model or credit-only refusal,
+// and (same component) when no_serving_step recovery offers a free healthy model.
 // Y / Enter switches to the best available free model and replays the prompt; N / Esc cancels cleanly.
+// no_serving: Enter retries; m opens the model picker.
 import { decodeKittyPrintable, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
-export type FreeFallbackChoice = "accept" | "decline";
+export type FreeFallbackChoice = "accept" | "decline" | "picker";
 
 export interface FreeFallbackPromptStyle {
   accent(s: string): string;
@@ -15,6 +17,10 @@ export interface FreeFallbackPromptOptions {
   targetLabel?: string;
   isUnlimited: boolean;
   signal?: AbortSignal;
+  /** Default: paid-model fallback. no_serving adds the m-to-picker path. */
+  kind?: "free_fallback" | "no_serving";
+  /** One-line explanation shown above the actions (no_serving). */
+  reasonLine?: string;
 }
 
 /** Pure renderer for the one-keystroke free-model fallback prompt; safe at any terminal width. */
@@ -26,15 +32,24 @@ export function renderFreeFallbackPrompt(
   const safeWidth = Math.max(10, width);
   const inner = Math.max(1, safeWidth - 2);
   const rule = st.dim("─".repeat(safeWidth));
+  const noServing = opts.kind === "no_serving";
   const tier = opts.isUnlimited ? "free unlimited" : "free daily allowance";
-  const titleText = opts.targetLabel
-    ? `Switch to ${opts.targetLabel} (${tier}) and resend your prompt?`
-    : "Switch to the free model and resend this prompt?";
-  const acceptText = opts.targetLabel
-    ? `[Y] Switch to ${opts.targetLabel} & resend`
-    : "[Y] Switch to free model & resend";
-  const declineText = "[N] Stay on current model";
-  const hintText = "Y / Enter switch & resend · N / Esc cancel · ↑↓ choose";
+  const titleText = noServing
+    ? (opts.reasonLine ?? "This model is not serving right now.")
+    : opts.targetLabel
+      ? `Switch to ${opts.targetLabel} (${tier}) and resend your prompt?`
+      : "Switch to the free model and resend this prompt?";
+  const acceptText = noServing
+    ? opts.targetLabel
+      ? `[Enter] Switch to ${opts.targetLabel} and retry`
+      : "[Enter] Switch to the free model and retry"
+    : opts.targetLabel
+      ? `[Y] Switch to ${opts.targetLabel} & resend`
+      : "[Y] Switch to free model & resend";
+  const declineText = noServing ? "[m] Pick another model" : "[N] Stay on current model";
+  const hintText = noServing
+    ? "Enter switch & retry · m pick another model · Esc cancel"
+    : "Y / Enter switch & resend · N / Esc cancel · ↑↓ choose";
 
   const wrapLine = (s: string, prefix = " ") =>
     wrapTextWithAnsi(s, Math.max(1, inner - visibleWidth(prefix))).map((l) => prefix + l);
@@ -92,8 +107,15 @@ export function createFreeFallbackPromptComponent(
     handleInput(data: string) {
       const printable = decodeKittyPrintable(data);
       const ch = (printable ?? data).toLowerCase();
-      if (ch === "y" || matchesKey(data, "y") || matchesKey(data, "shift+y")) {
+      const noServing = opts.kind === "no_serving";
+      if (noServing && (ch === "m" || matchesKey(data, "m") || matchesKey(data, "shift+m"))) {
+        finish("picker");
+        return;
+      }
+      if (!noServing && (ch === "y" || matchesKey(data, "y") || matchesKey(data, "shift+y"))) {
         finish("accept");
+      } else if (noServing && (ch === "y" || matchesKey(data, "y") || matchesKey(data, "shift+y"))) {
+        if (opts.targetLabel) finish("accept");
       } else if (
         ch === "n" ||
         matchesKey(data, "n") ||
@@ -103,9 +125,13 @@ export function createFreeFallbackPromptComponent(
         data === "\x1b" ||
         data === "\x03"
       ) {
-        finish("decline");
+        finish(noServing ? undefined : "decline");
       } else if (matchesKey(data, "enter") || data === "\r" || data === "\n") {
-        finish(selected === 0 ? "accept" : "decline");
+        if (noServing && selected === 0 && !opts.targetLabel) {
+          finish("picker");
+          return;
+        }
+        finish(selected === 0 ? "accept" : noServing ? "picker" : "decline");
       } else if (
         matchesKey(data, "up") ||
         matchesKey(data, "down") ||

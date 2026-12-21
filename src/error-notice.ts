@@ -57,6 +57,15 @@ export interface CreateErrorNoticeOptions {
   onUpgradeRequired?: (ctx: ExtensionContext, env: ParsedEnvelope) => Promise<"handled" | "fallback">;
   /** Optional shared tracker so auto-fallback paths (like compact-fallback) avoid resending into an active limit. */
   limitTracker?: ActiveLimitTracker;
+  /**
+   * Treatment of no_serving_recovery. Missing / false = control (today's
+   * generic upstream_error line, no one-key retry).
+   */
+  noServingRecovery?: boolean;
+  /** Fire-and-forget experiment pings (offer_shown / offer_accepted / retry_succeeded). */
+  reportNoServing?: (event: "offer_shown" | "offer_accepted" | "offer_declined" | "retry_succeeded" | "paid_model_auto_switch") => void;
+  /** Open the /model picker. Treatment `m` path. */
+  openModelPicker?: (ctx: ExtensionContext) => void | Promise<void>;
 }
 
 export interface ActiveLimitTracker {
@@ -149,6 +158,37 @@ export interface ParsedEnvelope {
   /** Keep the server message (GitHub sign-in prompt) instead of the generic hourly line. */
   prompt?: "github_signin";
   copy_variant?: "control" | "treatment";
+  /** no_serving_step recovery. Nested in `error` so the openai SDK keeps it. */
+  reason?: NoServingReason;
+  suggested_model?: string;
+}
+
+export const NO_SERVING_RECOVERY = "no_serving_recovery";
+export type NoServingReason = "route_unavailable" | "credits_required";
+
+function asNoServingReason(value: unknown): NoServingReason | undefined {
+  return value === "route_unavailable" || value === "credits_required" ? value : undefined;
+}
+
+/** Structured no_serving_step recovery from the server envelope. */
+export function parseNoServingRecovery(env: ParsedEnvelope): { reason: NoServingReason; suggestedModel?: string } | undefined {
+  if (!env.reason) return undefined;
+  const suggested = env.suggested_model?.trim();
+  return { reason: env.reason, suggestedModel: suggested || undefined };
+}
+
+export function noServingReasonLine(reason: NoServingReason): string {
+  return reason === "credits_required"
+    ? "This model needs credits this account doesn't have."
+    : "This model has no healthy route right now.";
+}
+
+export function noServingNonInteractiveHint(targetId?: string, targetName?: string): string {
+  if (targetId) {
+    const named = targetName && targetName !== targetId ? ` (${targetName})` : "";
+    return `Run /model ${targetId}${named} and retry, or pick another model with /model.`;
+  }
+  return "Run /model to pick another model, then retry.";
 }
 
 function optionalNumber(value: unknown): number | undefined {
@@ -177,7 +217,9 @@ export function parseErrorEnvelope(errorMessage: unknown): ParsedEnvelope | unde
       hourly_ceiling?: unknown;
       prompt?: unknown;
       copy_variant?: unknown;
-      error?: { message?: unknown; code?: unknown };
+      reason?: unknown;
+      suggested_model?: unknown;
+      error?: { message?: unknown; code?: unknown; reason?: unknown; suggested_model?: unknown };
     };
     const message = body.message ?? body.error?.message;
     const code = body.code ?? body.error?.code;
@@ -204,6 +246,10 @@ export function parseErrorEnvelope(errorMessage: unknown): ParsedEnvelope | unde
     if (body.copy_variant === "control" || body.copy_variant === "treatment") {
       parsed.copy_variant = body.copy_variant;
     }
+    const reason = asNoServingReason(body.reason) ?? asNoServingReason(body.error?.reason);
+    if (reason) parsed.reason = reason;
+    const suggested = optionalString(body.suggested_model) ?? optionalString(body.error?.suggested_model);
+    if (suggested) parsed.suggested_model = suggested;
     return parsed;
   } catch {
     return undefined;
@@ -379,6 +425,28 @@ export function selectFreeFallbackTarget(
   return undefined;
 }
 
+/**
+ * Recovery target for no_serving_step. Uses the server's suggested_model only
+ * when it is a listed free model. Never returns a paid/credit-only id.
+ */
+export function selectNoServingTarget(
+  env: ParsedEnvelope,
+  currentModel: { provider: string; id: string } | undefined,
+  modelRegistry: { find(provider: string, id: string): unknown } | undefined,
+  opts: Pick<CreateErrorNoticeOptions, "freeModels" | "allowanceFreeModels">,
+): SelectedFreeFallback | undefined {
+  const recovery = parseNoServingRecovery(env);
+  const suggested = recovery?.suggestedModel;
+  if (!suggested) return undefined;
+  const isCurrent = (m: FreeModelCandidate) => m.provider === currentModel?.provider && m.id === currentModel?.id;
+  const listed = [...(opts.freeModels?.() ?? []), ...(opts.allowanceFreeModels?.() ?? [])];
+  const match = listed.find((m) => m.id === suggested && !m.unavailable && !isCurrent(m));
+  if (!match) return undefined;
+  if (modelRegistry && !modelRegistry.find(match.provider, match.id)) return undefined;
+  const unlimited = (opts.freeModels?.() ?? []).some((m) => m.id === match.id);
+  return { target: match, isUnlimited: unlimited };
+}
+
 const isFusion = (model: { provider: string; id: string } | undefined): boolean =>
   model?.provider === PROVIDER_NAME && (model.id === FUSION_ID || model.id === FUSION_PICKER_ID);
 
@@ -506,6 +574,7 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
   const timeZone = opts.timeZone;
   const limitTracker = opts.limitTracker ?? createActiveLimitTracker();
   const hasFreeFallback = Boolean(opts.freeModels || opts.allowanceFreeModels);
+  const treatment = opts.noServingRecovery === true;
   // Offer state. `offered`: prompts already asked about (at most one offer per refused prompt, however often pi retries it).
   // `lastTurnEntryId`: the newest turn's assistant entry. `acceptedEntryId`: the refusal the user chose to resend.
   const offered = new Set<string>();
@@ -515,15 +584,89 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
   const isInteractiveTerminal = (ctx?: Partial<ExtensionContext>): boolean =>
     opts.terminal === true && ctx?.mode === "tui" && ctx?.hasUI === true;
 
-  const nonInteractiveHintFor = (env: ParsedEnvelope, ctx?: Partial<ExtensionContext>): string | undefined => {
-    if (!hasFreeFallback || isInteractiveTerminal(ctx) || !isFreeOfferEligible(env)) return undefined;
-    const t = now();
+  const displayText = (env: ParsedEnvelope): string =>
+    treatment && env.reason ? noServingReasonLine(env.reason) : friendlyText(env, timeZone);
+
+  const nonInteractiveHintFor = (env: ParsedEnvelope, ctx?: Partial<ExtensionContext>, nowMs?: number): string | undefined => {
+    if (isInteractiveTerminal(ctx)) return undefined;
+    // Call now() only when a hint can actually be produced. The injected clock
+    // in error-notice tests is one tick per retry, so an extra tick here
+    // would skip the 15s dedupe window.
+    const noServing = treatment && Boolean(parseNoServingRecovery(env));
+    if (!noServing && (!hasFreeFallback || !isFreeOfferEligible(env))) return undefined;
+    const t = nowMs ?? now();
     if (limitTracker.isAccountLimitActive(t) || limitTracker.isFreeModelLimitActive(t)) return undefined;
+    if (noServing) {
+      const picked = selectNoServingTarget(env, ctx?.model, ctx?.modelRegistry, opts);
+      const targetLabel = picked?.target.name ?? (picked ? opts.modelDisplayName?.(picked.target) : undefined);
+      return noServingNonInteractiveHint(picked?.target.id, targetLabel);
+    }
     const picked = selectFreeFallbackTarget(env, ctx?.model, ctx?.modelRegistry, opts);
     if (!picked) return undefined;
     const targetLabel = picked.target.name ?? opts.modelDisplayName?.(picked.target);
     return nonInteractiveFreeHint(picked.target.id, targetLabel);
   };
+
+  let pendingRetry = false;
+
+  /** Treatment-only: explain no_serving_step and offer Enter retry / m picker. */
+  async function offerNoServing(pi: ExtensionAPI, env: ParsedEnvelope, entryId: string | undefined, ctx: ExtensionContext): Promise<boolean> {
+    if (!treatment || !parseNoServingRecovery(env)) return false;
+    const t = now();
+    if (limitTracker.isAccountLimitActive(t) || limitTracker.isFreeModelLimitActive(t)) return true;
+    if (!isInteractiveTerminal(ctx)) return true;
+    const prompt = lastUserEntryId(ctx);
+    if (offered.has(prompt)) return true;
+    offered.add(prompt);
+    const picked = selectNoServingTarget(env, ctx.model, ctx.modelRegistry, opts);
+    const targetLabel = picked?.target.name ?? (picked ? opts.modelDisplayName?.(picked.target) : undefined);
+    opts.reportNoServing?.("offer_shown");
+    const ui = ctx.ui as { custom?: ExtensionContext["ui"]["custom"]; select?: ExtensionContext["ui"]["select"] };
+    let choice: FreeFallbackChoice | undefined;
+    if (typeof ui.custom === "function") {
+      choice = await ui
+        .custom<FreeFallbackChoice | undefined>((tui, theme, _kb, done) =>
+          createFreeFallbackPromptComponent(
+            {
+              targetLabel,
+              isUnlimited: picked?.isUnlimited ?? true,
+              kind: "no_serving",
+              reasonLine: noServingReasonLine(env.reason!),
+            },
+            tui,
+            theme,
+            done,
+          ),
+        )
+        .catch(() => undefined);
+    } else if (typeof ui.select === "function") {
+      const accept = targetLabel ? `Switch to ${targetLabel} and retry` : undefined;
+      const options = [...(accept ? [accept] : []), "Pick another model"];
+      const selected = await ui.select(noServingReasonLine(env.reason!), options).catch(() => undefined);
+      choice = selected === accept ? "accept" : selected === "Pick another model" ? "picker" : undefined;
+    }
+    if (choice === "picker") {
+      opts.reportNoServing?.("offer_declined");
+      await opts.openModelPicker?.(ctx);
+      return true;
+    }
+    if (choice !== "accept" || !picked) {
+      opts.reportNoServing?.("offer_declined");
+      return true;
+    }
+    const listedFree = [...(opts.freeModels?.() ?? []), ...(opts.allowanceFreeModels?.() ?? [])].some((m) => m.id === picked.target.id);
+    if (!listedFree) {
+      opts.reportNoServing?.("paid_model_auto_switch");
+      return true;
+    }
+    const model = ctx.modelRegistry.find(picked.target.provider, picked.target.id);
+    if (!model || !(await pi.setModel(model))) return true;
+    opts.reportNoServing?.("offer_accepted");
+    ctx.ui.notify(targetLabel ? freeOfferSwitched(targetLabel) : FREE_OFFER_SWITCHED, "info");
+    acceptedEntryId = entryId;
+    pendingRetry = true;
+    return true;
+  }
 
   /** Ask once with a one-keystroke prompt (or select fallback); on accept switch to the free model and replay the prompt via agent_before_settle. */
   async function offerFreeModel(pi: ExtensionAPI, env: ParsedEnvelope, entryId: string | undefined, ctx: ExtensionContext): Promise<void> {
@@ -601,6 +744,18 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
         }
         if (!isFreePiProvider(msg.provider)) return;
         const env = envelopeOf(msg.errorMessage);
+        if (env && treatment && env.reason) {
+          const friendly = displayText(env);
+          const hint = nonInteractiveHintFor(env, ctx);
+          let text = hint && !isInteractiveTerminal(ctx) ? `${friendly}\n${hint}` : friendly;
+          const retryable = isRetryableAssistantError(msg as never);
+          const overflow = isContextOverflow(msg as never, 0);
+          if (retryable && !isRetryableAssistantError({ ...msg, errorMessage: text } as never)) text += ` (HTTP ${env.status})`;
+          const next = { ...msg, errorMessage: text } as never;
+          if (isRetryableAssistantError(next) === retryable && isContextOverflow(next, 0) === overflow) {
+            return { message: { ...msg, errorMessage: text, [RAW_ERROR_FIELD]: msg.errorMessage } as unknown as typeof event.message };
+          }
+        }
         const nonRetryable = rewriteNonRetryableLimitMessage(msg, timeZone);
         if (nonRetryable) {
           const hint = env ? nonInteractiveHintFor(env, ctx) : undefined;
@@ -614,7 +769,7 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
           return { message: nonRetryable as unknown as typeof event.message };
         }
         if (env !== undefined && isNonRetryableTerminalEnvelope(env)) return;
-        const friendly = env ? friendlyText(env, timeZone) : friendlyRawText(msg.errorMessage);
+        const friendly = env ? displayText(env) : friendlyRawText(msg.errorMessage);
         if (friendly === undefined) return;
         // pi retries (regex over errorMessage: 429, 5xx, rate limit...) and compacts on context overflow (also a regex
         // over errorMessage); the rewrite must not change either decision. Context window 0 = the text check only.
@@ -639,9 +794,16 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
         const msg = event.message as { stopReason?: string; errorMessage?: unknown; provider?: string } | undefined;
         if (!msg) return;
         if (msg.stopReason !== "error") {
-          if (msg.stopReason === "stop" || msg.stopReason === "toolUse") limitTracker.clear();
+          if (msg.stopReason === "stop" || msg.stopReason === "toolUse") {
+            limitTracker.clear();
+            if (pendingRetry) {
+              pendingRetry = false;
+              opts.reportNoServing?.("retry_succeeded");
+            }
+          }
           return;
         }
+        pendingRetry = false;
         // The user's own provider: its error is already shown inline (message_end); no second notice, no free-pi offer.
         if (isByoProvider(msg.provider)) return;
         const env = envelopeOf(rawErrorMessage(msg));
@@ -660,15 +822,16 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
           lastAt.set(env.code, t);
           // pi's info status replaces the previous info line, so the refill card rides in the same notify.
           const extra = opts.extraNotice?.(env);
-          const hint = nonInteractiveHintFor(env, ctx);
+          const hint = nonInteractiveHintFor(env, ctx, t);
           // A rewritten message already shows the friendly text inline: notify only the extra card / unshown hint then.
           const shown = (msg as { [RAW_ERROR_FIELD]?: unknown })[RAW_ERROR_FIELD] !== undefined;
           const hintInline = typeof msg.errorMessage === "string" && Boolean(hint && msg.errorMessage.includes(hint));
-          const text = (shown ? [extra, hintInline ? undefined : hint] : [friendlyText(env, timeZone), extra, hint])
+          const text = (shown ? [extra, hintInline ? undefined : hint] : [displayText(env), extra, hint])
             .filter(Boolean)
             .join("\n");
           if (text) ctx.ui.notify(text, LIMIT_CODES.has(env.code) ? "info" : env.status >= 500 ? "error" : "warning");
         }
+        if (await offerNoServing(pi, env, event.messageEntryId, ctx)) return;
         await offerFreeModel(pi, env, event.messageEntryId, ctx);
         await offerPaidModel(pi, env, event.messageEntryId, ctx);
       });

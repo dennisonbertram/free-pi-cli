@@ -1337,6 +1337,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       initialMessage,
       startupNotes: startupNotes.splice(0),
       updateResume,
+      noServingRecovery: versionCheck.experiments?.no_serving_recovery?.variant === "treatment",
       secretShield,
       ...(prefetchVideoModels ? { videoModelsPromise: prefetchVideoModels } : {}),
       ...(askSource ? { askSource } : {}),

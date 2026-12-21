@@ -14,7 +14,7 @@ export interface ClientVersionCheck {
   /** Server-reported active model to display (see /client-version). */
   model?: string;
   /** The selectable model catalog (id = request model, name = label). */
-  models?: Array<{ id: string; name: string; section?: string; display_name?: string; access?: "free_unlimited" | "free" | "premium_only"; usage_x?: string | null; unavailable?: boolean; vision?: boolean; checkpoint?: string; tier?: "regular" | "premium"; input_credits_per_mtok?: number; output_credits_per_mtok?: number }>;
+  models?: Array<{ id: string; name: string; section?: string; display_name?: string; access?: "free_unlimited" | "free" | "premium_only"; usage_x?: string | null; unavailable?: boolean; healthy?: boolean; vision?: boolean; checkpoint?: string; tier?: "regular" | "premium"; input_credits_per_mtok?: number; output_credits_per_mtok?: number }>;
   /** Optional one-line startup notice (e.g. a trial data-handling disclosure). */
   notice?: string;
   /** Server-chosen Fusion planner/executor catalog ids. */
@@ -51,7 +51,7 @@ export async function checkClientVersion(
     // response still returns exactly {action,...} (keeps the shape minimal).
     const extra: {
       model?: string;
-      models?: Array<{ id: string; name: string; section?: string; display_name?: string; access?: "free_unlimited" | "free" | "premium_only"; usage_x?: string | null; unavailable?: boolean; vision?: boolean; checkpoint?: string; tier?: "regular" | "premium"; input_credits_per_mtok?: number; output_credits_per_mtok?: number }>;
+      models?: Array<{ id: string; name: string; section?: string; display_name?: string; access?: "free_unlimited" | "free" | "premium_only"; usage_x?: string | null; unavailable?: boolean; healthy?: boolean; vision?: boolean; checkpoint?: string; tier?: "regular" | "premium"; input_credits_per_mtok?: number; output_credits_per_mtok?: number }>;
       notice?: string;
       fusion?: { planner: string; executor: string };
       experiments?: Record<string, { variant: "control" | "treatment"; recent_hours?: number }>;

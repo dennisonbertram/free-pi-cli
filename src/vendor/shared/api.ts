@@ -210,7 +210,7 @@ export const ReturnBonusTelemetrySchema = z.object({
 
 /** Authenticated CLI ping for an experiment offer (shown / accepted) or a mid-session 426 update-and-continue event. */
 export const ExperimentExposureSchema = z.object({
-  experiment: z.enum(["resume_on_launch", "retain.first_task", "first_session_starter", "update_resume_on_426", "switch_in"]),
+  experiment: z.enum(["resume_on_launch", "retain.first_task", "first_session_starter", "update_resume_on_426", "switch_in", "no_serving_recovery"]),
   event: z.enum([
     "offer_shown",
     "offer_accepted",
@@ -225,6 +225,8 @@ export const ExperimentExposureSchema = z.object({
     "relaunch_abort",
     "relaunch_error",
     "relaunch_crash",
+    "retry_succeeded",
+    "paid_model_auto_switch",
   ]),
   /** relaunch_fallback only. Why the treatment path did not relaunch. */
   reason: z.enum(["auto_update_off", "npm_unhealthy", "loop_guard", "non_tty", "spawn_error"]).optional(),
@@ -576,6 +578,8 @@ export const ClientVersionResponseSchema = z.object({
         note: z.string().nullable().optional(),
         // Sent as true only, on a model that is listed but refuses every request.
         unavailable: z.boolean().optional(),
+        // Cached, non-blocking route health. false = no healthy Particle/Surplus route right now. Absent = unknown.
+        healthy: z.boolean().optional(),
         // True when the model accepts direct image inputs in /v1/chat/completions (otherwise the CLI uses look_at_image).
         vision: z.boolean().optional(),
         // Optional model checkpoint / snapshot label (e.g. "1214"). Absent when unknown or omitted.

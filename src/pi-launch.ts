@@ -41,7 +41,8 @@ import { createDocsSectionExtension, createDocsToolExtension, DOCS_TOOL_NAME } f
 import { createTodoToolExtension, TODO_TOOL_NAME } from "./todo-tool";
 import { BG_TOOL_NAMES } from "./bg-shell";
 import { createToolAliasesExtension } from "./tool-aliases";
-import { createActiveLimitTracker, createErrorNoticeExtension, createNoRetryLimitExtension } from "./error-notice";
+import { createActiveLimitTracker, createErrorNoticeExtension, createNoRetryLimitExtension, NO_SERVING_RECOVERY } from "./error-notice";
+import { seedModelHealthCache } from "./model-health-cache";
 import { createLoopGuardExtension } from "./loop-guard";
 import { reportExperiment } from "./experiment-telemetry";
 import { readAutoUpdate } from "./cli-config";
@@ -227,6 +228,8 @@ export interface LaunchOptions {
    * launchPi to return.
    */
   updateResume?: UpdateResumeState;
+  /** Treatment of no_serving_recovery from /client-version. Missing = control. */
+  noServingRecovery?: boolean;
   /** Local loopback TIMP-E2EE-v1 blind-proxy handle when private TEE models are enabled. */
   timpProxy?: TimpE2eeProxyHandle;
   /** Client-side reversible Secret Shield instance (created by run.ts). */
@@ -791,6 +794,17 @@ export function buildRuntimeOptions(
             state: opts.updateResume!,
           })
       : undefined,
+    noServingRecovery: opts.noServingRecovery === true,
+    reportNoServing: (event) =>
+      reportExperiment({
+        baseUrl: opts.baseUrl,
+        jwt: auth.getJwt(),
+        experiment: NO_SERVING_RECOVERY,
+        event,
+      }),
+    openModelPicker: (ctx) => {
+      ctx.ui.notify("Pick another model with /model.", "info");
+    },
     extraNotice: (env) => {
       const session = opts.refillCard;
       if (!session || typeof env.remaining_credits_today !== "number") return undefined;
@@ -1202,6 +1216,7 @@ export function pickerRows(opts: LaunchOptions) {
     usage_x: m.usage_x,
     defense: m.section === "defense",
     checkpoint: m.checkpoint,
+    healthy: m.healthy,
   }));
 }
 
@@ -1558,6 +1573,8 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     });
     // Lock the model picker to just the free-pi catalog models — pi's own
     // model-scope, no env vars touched. See provider-lock.ts.
+    // Health flags come from the already-fetched /client-version payload (sync).
+    seedModelHealthCache(opts.models ?? []);
     setPickerEntries(pickerRows(opts), { usingCachedList: opts.listIsSaved });
     installModelPicker();
     const scopedModels = pickerScopeFor(services.modelRuntime, opts, (await byoScopedModels(services.modelRuntime as never, opts.agentDir)) as never);

@@ -375,7 +375,7 @@
     "src/vendor/shared/remote.ts": "e49670457cfe4e692738c273718dd79b5df4a98616e6f49963e774bae82badb9",
     "src/vendor/shared/secret-patterns.ts": "d80fbfe609ac25cd05eec7b2ec6bad71650d3fc35ff0d94816d0a62f44746963",
     "src/vendor/shared/send-to-computer.ts": "e77a69df3d3b31d495d661feac91fd43641117ad864a99a95f55edb5fe495f4e",
-    "src/vendor/shared/signup-src.ts": "9b2a9df2e660ccb9b2eca5554b7a6c38560ff5808a8b7ae70179de80d8f7f3c3",
+    "src/vendor/shared/signup-src.ts": "a8d671b96a51c08fd0aeb13e738e93d4a89b8f4d9d2ae05db949d317c28fa8f5",
     "src/vendor/shared/sites.ts": "4586ae4334ee16f9aadf981854cf25bb32efbb01445940e516a80b8f3c3f8fd1",
     "src/vendor/shared/tweet-drafts.ts": "60de78e04ce8bf2cc3bb082002e9dc664abcc8a637ec43e374835062a0048f58",
     "src/vendor/shared/version.ts": "0acd638778149ee84fb17de0b89c2f946fb94ac1607418e2246027bb7aef6422",

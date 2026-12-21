@@ -32,3 +32,14 @@ export const ASKED_SIGNUP_SRCS = ["asked-youtube", "asked-search", "asked-x", "a
 export function baseSignupSrc(src: string): string {
   return /^(.+)_[a-z0-9]{10}$/.exec(src)?.[1] ?? src;
 }
+
+/** Product surfaces where a Freepi account can be created, decoupled from acquisition channel (`signup_src`). */
+export const SIGNUP_SURFACES = ["cli", "bots", "web", "desktop", "handoff", "sites", "workspace"] as const;
+export type SignupSurface = (typeof SIGNUP_SURFACES)[number];
+
+/** Returns a valid SignupSurface, or undefined when the input is missing/unknown. */
+export function parseSignupSurface(raw: unknown): SignupSurface | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  return (SIGNUP_SURFACES as readonly string[]).includes(trimmed) ? (trimmed as SignupSurface) : undefined;
+}

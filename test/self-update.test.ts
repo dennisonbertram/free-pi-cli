@@ -7,6 +7,8 @@ import { createRealSpawn } from "../src/real-spawn";
 import { EventEmitter } from "node:events";
 import {
   isInsideGlobalRoot,
+  isNpxCachePath,
+  isNpxRun,
   maybeSelfUpdate,
   recordSelfUpdateFailure,
   selfUpdateFailurePath,
@@ -674,5 +676,57 @@ describe("isInsideGlobalRoot — Windows canonicalization and case-insensitivity
     );
     expect(outcome).toBe("updated-continue");
     expect(calls.some((c) => c.args[1] === "install")).toBe(true);
+  });
+});
+
+describe("stale _npx cached installs — clean relaunch handoff on block/426", () => {
+  test("isNpxCachePath detects POSIX and Windows _npx cache paths without false positives", () => {
+    expect(isNpxCachePath("/Users/alice/.npm/_npx/deadbeef1234/node_modules/free-pi-cli/dist/index.js")).toBe(true);
+    expect(isNpxCachePath("C:\\Users\\alice\\AppData\\Local\\npm-cache\\_npx\\deadbeef\\node_modules\\free-pi-cli\\dist\\index.js")).toBe(true);
+    expect(isNpxCachePath("/opt/homebrew/lib/node_modules/free-pi-cli/dist/index.js")).toBe(false);
+    expect(isNpxCachePath("/Users/alice/my_npx_project/dist/index.js")).toBe(false);
+  });
+
+  test("isNpxRun detects npm_command=exec and _npx paths even without npm_config_user_agent", () => {
+    expect(isNpxRun({ npm_command: "exec" }, "/repo/dist/index.js")).toBe(true);
+    expect(isNpxRun({}, "/Users/alice/.npm/_npx/abc/node_modules/free-pi-cli/dist/index.js")).toBe(true);
+    expect(isNpxRun({}, "/opt/homebrew/lib/node_modules/free-pi-cli/dist/index.js")).toBe(false);
+  });
+
+  test("stale _npx cache on block returns 'blocked' immediately (bypassing 24h global backoff and npm root -g) so run.ts relaunches via npx", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "fp-su-npx-backoff-"));
+    recordSelfUpdateFailure(stateDir, "0.6.43");
+    const { spawn, calls } = spawnRecorder(happyPathSpawn());
+    const outcome = await maybeSelfUpdate(
+      "block",
+      "0.6.43",
+      baseDeps({
+        spawn,
+        stateDir,
+        env: {},
+        cliVersion: "0.6.16",
+        cliRealpath: "/Users/alice/.npm/_npx/deadbeef/node_modules/free-pi-cli/dist/index.js",
+      }),
+    );
+    expect(outcome).toBe("blocked");
+    expect(calls).toEqual([]);
+  });
+
+  test("startBackgroundSelfUpdate skips stale _npx cache paths with zero npm spawns", async () => {
+    let spawned = 0;
+    const status = await startBackgroundSelfUpdate("0.6.43", {
+      env: {},
+      autoUpdateEnabled: () => true,
+      cliRealpath: "C:\\Users\\alice\\AppData\\Local\\npm-cache\\_npx\\deadbeef\\node_modules\\free-pi-cli\\dist\\index.js",
+      cliVersion: "0.6.16",
+      execPath: FAKE_EXEC,
+      exists: FAKE_NODE_LAYOUT,
+      spawnAsync: () => {
+        spawned++;
+        throw new Error("should not spawn");
+      },
+    });
+    expect(status).toBe("skipped");
+    expect(spawned).toBe(0);
   });
 });

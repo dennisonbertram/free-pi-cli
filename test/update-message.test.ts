@@ -18,6 +18,11 @@ describe("detectInstallMethod", () => {
     expect(detectInstallMethod({ npm_lifecycle_event: "npx" }, "")).toBe("npx");
   });
 
+  test("a script inside npm's _npx cache directory is detected as npx even without env markers", () => {
+    expect(detectInstallMethod({}, "/Users/u/.npm/_npx/deadbeef/node_modules/free-pi-cli/dist/index.js")).toBe("npx");
+    expect(detectInstallMethod({}, "C:\\Users\\u\\AppData\\Local\\npm-cache\\_npx\\deadbeef\\node_modules\\free-pi-cli\\dist\\index.js")).toBe("npx");
+  });
+
   test("a script inside node_modules/free-pi-cli is a package install", () => {
     expect(detectInstallMethod({}, "/usr/local/lib/node_modules/free-pi-cli/dist/index.js")).toBe("global");
     expect(detectInstallMethod({}, "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\free-pi-cli\\dist\\index.js")).toBe("global");

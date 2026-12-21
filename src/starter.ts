@@ -75,7 +75,7 @@ export function starterShownBefore(agentDir?: string): boolean {
 }
 
 /** Choices for `cwd`: project prompts, empty-folder build prompts, or safe general/home prompts. */
-export function starterChoices(cwd: string = process.cwd(), home: string = homedir()): StarterChoice[] | undefined {
+export function starterChoices(cwd: string = process.cwd(), home: string = homedir()): StarterChoice[] {
   switch (classifyFolder(cwd, home)) {
     case "project":
       return STARTER_PROJECT;

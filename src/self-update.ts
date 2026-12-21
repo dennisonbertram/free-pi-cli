@@ -130,6 +130,21 @@ export function isInsideGlobalRoot(
   return normCli === normRoot || normCli.startsWith(prefix);
 }
 
+/** True when `cliRealpath` points inside npm's `_npx` cache directory (POSIX or Windows). */
+export function isNpxCachePath(cliRealpath: string): boolean {
+  return /(?:^|[\\/])_npx(?:[\\/]|$)/i.test(cliRealpath);
+}
+
+/** True when this CLI was launched via npx / npm exec or from a cached `_npx` install. */
+export function isNpxRun(env: Record<string, string | undefined>, cliRealpath: string): boolean {
+  return Boolean(
+    env.npm_config_user_agent ||
+    env.npm_lifecycle_event === "npx" ||
+    env.npm_command === "exec" ||
+    isNpxCachePath(cliRealpath),
+  );
+}
+
 export async function maybeSelfUpdate(
   action: "notice" | "block",
   latest: string | undefined,
@@ -141,8 +156,10 @@ export async function maybeSelfUpdate(
     // Gate (a): enabled — config default-true, env is a one-off override.
     if ("FREEPI_NO_AUTO_UPDATE" in deps.env || !deps.autoUpdateEnabled()) return fallback();
 
-    // Gate (b): not an ephemeral npx/dlx run (already the latest by definition).
-    if (deps.env.npm_config_user_agent || deps.env.npm_lifecycle_event === "npx") return fallback();
+    // Gate (b): npx / stale `_npx` cached installs cannot be updated via `npm install -g`.
+    // On `block` (426 / upgrade-required), return "blocked" immediately — bypassing global
+    // 24h backoff and `npm root -g` — so run.ts cleanly relaunches via `relaunchViaNpx`.
+    if (isNpxRun(deps.env, deps.cliRealpath)) return fallback();
 
     // Only the exact version the server reported may be installed — never the
     // moving "latest" tag and never a guessed version (issue #1211, same rule
@@ -375,7 +392,7 @@ export async function startBackgroundSelfUpdate(
 ): Promise<BackgroundUpdateStatus> {
   try {
     if ("FREEPI_NO_AUTO_UPDATE" in deps.env || !deps.autoUpdateEnabled()) return "skipped";
-    if (deps.env.npm_config_user_agent || deps.env.npm_lifecycle_event === "npx") return "skipped";
+    if (isNpxRun(deps.env, deps.cliRealpath)) return "skipped";
     if (!latest || !EXACT_SEMVER.test(latest)) return "skipped";
     if (compareVersions(latest, deps.cliVersion ?? CLI_VERSION) !== 1) return "skipped";
 

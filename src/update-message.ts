@@ -5,6 +5,8 @@
 // of the CLI was installed, so a stale global install or a stale npx cache does
 // not keep launching the old version.
 
+import { isNpxCachePath } from "./self-update";
+
 /** How this copy of the CLI was launched. */
 export type InstallMethod = "npx" | "global" | "unknown";
 
@@ -23,7 +25,7 @@ const PACKAGE_DIR_PATH =
  */
 export function detectInstallMethod(env: Record<string, string | undefined>, cliRealpath: string): InstallMethod {
   // npm_config_user_agent alone is set for `npm run` scripts and local bins too, so it is not proof of npx.
-  if (env.npm_command === "exec" || env.npm_lifecycle_event === "npx") return "npx";
+  if (env.npm_command === "exec" || env.npm_lifecycle_event === "npx" || isNpxCachePath(cliRealpath)) return "npx";
   if (PACKAGE_DIR_PATH.test(cliRealpath)) return "global";
   return "unknown";
 }

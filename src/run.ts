@@ -1160,8 +1160,11 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
 
   // first_session_starter (treatment only): offer three starter prompts once, on a new user's first launch.
   // The server only assigns users with no earlier requests; the marker makes it once per machine.
+  // Skip when a startup update offer is pending so accepting the update never discards a chosen prompt
+  // (nor consumes the marker before the updated CLI relaunches).
   if (
     versionCheck.experiments?.[STARTER_EXPERIMENT]?.variant === "treatment" &&
+    !updateOfferSpec &&
     !switchInAsked &&
     !initialMessage &&
     !session &&

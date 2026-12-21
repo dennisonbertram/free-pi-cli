@@ -13,7 +13,7 @@ import { saveJwt } from "../src/credentials";
 import type { LaunchOptions } from "../src/pi-launch";
 import { RESUME_ON_LAUNCH_EXPERIMENT } from "../src/resume-on-launch";
 import { run, SIGNIN_NEEDS_TERMINAL_LINE, type RunDeps } from "../src/run";
-import { STARTER_EXPERIMENT } from "../src/starter";
+import { STARTER_EXPERIMENT, starterShownBefore } from "../src/starter";
 import { SWITCH_IN_EXPERIMENT } from "../src/switch-in";
 import { checkClientVersion } from "../src/update-check";
 
@@ -63,6 +63,7 @@ interface StubConfig {
   consentVersion?: string | null;
   experiments?: Record<string, { variant: "control" | "treatment"; recent_hours?: number }>;
   notice?: string;
+  latest?: string;
 }
 
 function startStartupStub(cfg: StubConfig = {}) {
@@ -75,7 +76,7 @@ function startStartupStub(cfg: StubConfig = {}) {
       if (req.method === "GET" && url.pathname === "/client-version") {
         return Response.json({
           min: "0.0.1",
-          latest: "0.0.1",
+          latest: cfg.latest ?? "0.0.1",
           model: "deepseek-v4-flash",
           models: [{ id: "deepseek-v4-flash", name: "DeepSeek V4 Flash · 🔥 Free Unlimited: limited time" }],
           ...(cfg.notice ? { notice: cfg.notice } : {}),
@@ -413,6 +414,51 @@ describe("run() startup matrix", () => {
       expect(code).toBe(0);
       expect(launches).toHaveLength(1);
       expect((launches[0]!.startupNotes ?? []).some((n) => n.includes("nonexistent-model"))).toBe(true);
+    } finally {
+      stub.stop();
+    }
+  });
+
+  test("pending startup update offer defers starter menu so accepting the update does not drop or consume it", async () => {
+    const stub = startStartupStub({
+      latest: "99.0.0",
+      experiments: {
+        [STARTER_EXPERIMENT]: { variant: "treatment" },
+      },
+    });
+    try {
+      let starterAsked = false;
+      const relaunchedTo: Array<string | undefined> = [];
+      const { deps, credentialsPath, launches } = makeDeps(stub.url, {
+        findLatestSession: async () => undefined,
+        startBackgroundSelfUpdate: async () => "skipped",
+        maybeSelfUpdate: async () => "updated-exit",
+        relaunchLatest: async (target) => {
+          relaunchedTo.push(target);
+          return 0;
+        },
+        askStarterKey: async () => {
+          starterAsked = true;
+          return "1";
+        },
+        reportStarterEvent: () => {},
+        launchPi: async (opts) => {
+          launches.push(opts);
+          opts.updateOffer?.onShown?.();
+          opts.updateOffer?.onAccept();
+          return undefined;
+        },
+      });
+      await saveJwt(credentialsPath, "valid-jwt", { issuer: stub.url });
+
+      const code = await run(deps, ["node", "free-pi-cli"]);
+      expect(code).toBe(0);
+      expect(launches).toHaveLength(1);
+      expect(launches[0]!.updateOffer?.latest).toBe("99.0.0");
+      expect(launches[0]!.initialMessage).toBeUndefined();
+      expect(starterAsked).toBe(false);
+      expect(starterShownBefore(deps.agentDir)).toBe(false);
+      expect(relaunchedTo).toEqual(["99.0.0"]);
     } finally {
       stub.stop();
     }

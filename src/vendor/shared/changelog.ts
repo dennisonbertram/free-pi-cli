@@ -11,6 +11,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.43",
+    highlights: [
+      "When a chosen model has no healthy route or needs credits, Freepi explains why and offers one keypress to switch to a healthy free model and retry your prompt.",
+      "The /model picker now marks models with no healthy route right now.",
+    ],
+  },
+  {
     version: "0.6.42",
     highlights: [
       "Freepi can now fetch a built-in task guide from the Freepi server before it starts specialized work.",

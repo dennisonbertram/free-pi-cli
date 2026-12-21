@@ -5,6 +5,11 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.43] - 2026-12-21
+
+### Added
+- Plain-English reason and one-keystroke switch + retry onto a healthy free model (Particle-1 or DeepSeek V4.1 Flash) when the chosen model has no healthy serving route or needs credits, plus `no route` badges in `/model` for temporarily unavailable models.
+
 ## [0.6.42] - 2026-12-20
 
 ### Changed

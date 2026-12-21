@@ -92,7 +92,7 @@
     "src/project-trust.ts": "420c356a0a38f2e0ea52f5c2b0e62215fe11562fcc71375e01320546f1f5ac8f",
     "src/prompt.ts": "eb7b360e2ac831e2a22a3f81e3e5b1c544b5282e3300cea279ebb75bd7b3d84a",
     "src/provider-lock.ts": "0ed3502e26c5ba2dc60e092cf13ad1ceb85b3657818b17f1718ac51350d11149",
-    "src/provider.ts": "ff1e8918948f9569c950fcb0b6f52dd611853e0710fa4f9a0ae69d6937c91416",
+    "src/provider.ts": "3080f5205cceef78ab5cd5a9909e3ed292931b6b0c54f712966b55de2b4d77c5",
     "src/real-spawn.ts": "7d16d97f293230c6f4c864c411eca06aef4624063a3aa8dc199687e28bae6d50",
     "src/reasoning-stall.ts": "820ec136dbcba5234d6b923bf49d6d277b7f9e1f3de5113cea5bca12bd80897f",
     "src/redeem-tool.ts": "d51deacec9bb5c603bc7a7571e3a04ea28323d1fc34b28db8c208bfd0f9f008d",

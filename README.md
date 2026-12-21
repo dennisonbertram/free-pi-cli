@@ -2,81 +2,138 @@
 
 # free-pi-cli
 
-**A free AI coding agent for your terminal.**
+**A free AI coding agent for your terminal — zero setup, no API key, no credit card.**
 
-Freepi runs the [pi](https://github.com/earendil-works/pi) coding agent with free model access. Ads shown in the terminal and a daily free allowance pay for it, and you never handle a model API key.
+Freepi runs the [pi](https://github.com/earendil-works/pi) coding agent with free hosted model access. Signed-in CLI users get **unlimited free DeepSeek V4.1 Flash** (limited time), and other models draw on a daily free allowance. Ads shown in the terminal and free-tier session data pay for inference, so you never configure a model API key.
 
 ## Install and run
 
-```
-npx -y free-pi-cli@latest
-```
+Requires **Node 22.15 or newer** (23.8+ on the Current line; `/reverse-engineer-anything` requires Node 22.19+, 24.11+, or 26+). The command is `free-pi-cli`, not `pi`.
 
-Or install it once and run it by name:
+### macOS & Linux
 
-```
-npm install -g free-pi-cli
-free-pi-cli
-```
+Run directly with zero install:
 
-Requires Node 22.15 or newer (23.8+ on the Current line; `/reverse-engineer-anything` requires Node 22.19+, 24.11+, or 26+). The command is `free-pi-cli`, not `pi`.
-
-### Windows
-
-Freepi runs on Windows 11, on Intel/AMD and on Arm.
-
-- In PowerShell on a fresh Windows, `npx free-pi-cli@latest` can fail with "running scripts is
-  disabled on this system". That is PowerShell's default policy blocking npm's `npx.ps1`. Run
-  `npx.cmd free-pi-cli@latest`, use Command Prompt, or allow local scripts once with
-  `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
-- [Git for Windows](https://git-scm.com/download/win) is optional and recommended. With it the
-  agent runs shell commands in Git Bash; without it, in PowerShell.
-
-## Usage
-
-```
+```bash
 cd your-project
 npx -y free-pi-cli@latest
 ```
 
-On first run you accept the terms and sign in on freepi.ai (GitHub recommended; Google or email work too). Then describe what you want in plain English, and the agent reads, edits and runs code in the current folder.
+Or install globally once and run it by name:
 
-For some coding changes, Freepi may run a failing test before it edits your source files. If your project has no tests, it may add a small test file. You can ask it to skip the test.
+```bash
+npm install -g free-pi-cli
+free-pi-cli
+```
 
-Run it again the same way and you stay signed in. Common flags: `-c` / `--continue` (or `--resume`) resumes the last session, `--new` starts fresh, `--session <id>` resumes a specific one, `--import [claude|codex|opencode]` brings over a session, `--device-login` uses GitHub device flow instead of a browser, `--redeem <code>` redeems a credit code, and `--ref <code>` / `--src <channel>` record attribution. Settings and your sign-in live in `~/.free-pi/agent`, separate from any existing `~/.pi/agent`.
+### Windows (Windows 11 — Intel/AMD and Arm)
 
-Useful in-session slash commands include `/usage`, `/model`, `/buy-credits`, `/redeem`, `/dashboard`, `/import`, `/todos`, `/tools`, `/copy-code`, `/rename`, `/remote` (Telegram), `/invite`, `/referrals`, `/feedback`, `/bug`, `/reverse-engineer-anything`, `/update`, `/whats-new`, and `/help`.
+**Command Prompt or Git Bash (recommended):**
 
-In [Herdr](https://herdr.dev), Freepi reports idle/working/blocked in the sidebar and can restore the same session after a Herdr restart (`npx --yes free-pi-cli@latest --session <id>`). That is off outside Herdr, and you can disable it with `FREEPI_HERDR=0` or `"herdr": false` in `~/.free-pi/config.json`.
+```cmd
+cd your-project
+npx -y free-pi-cli@latest
+```
 
-To sign out, run `npx free-pi-cli logout`. When it can reach the server that issued your sign-in, it ends that sign-in on every device. It then removes the token stored on this computer and prints what it did, including when the sign-out could not be confirmed on the server.
+**PowerShell:**
+
+```powershell
+cd your-project
+npx.cmd -y free-pi-cli@latest
+```
+
+- On a fresh Windows machine, PowerShell's default execution policy can block npm's `npx.ps1` with `"running scripts is disabled on this system"`. Use `npx.cmd -y free-pi-cli@latest`, run from Command Prompt, or allow local scripts once with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+- [Git for Windows](https://git-scm.com/download/win) is optional and recommended. With it, the agent runs shell commands in Git Bash; without it, in PowerShell.
+
+## Quickstart workflows
+
+On first run, accept the terms and sign in on [freepi.ai](https://freepi.ai) (GitHub recommended; Google or email work too). Then describe what you want in plain English — Freepi reads, edits, and runs commands in the current folder.
+
+### 1. Fix a bug (with a regression test)
+
+```bash
+cd your-project
+npx -y free-pi-cli@latest
+```
+
+```text
+> Checkout fails with "TypeError: Cannot read properties of undefined" when cart.discounts is empty.
+  Reproduce it with a failing test first, fix the bug, and run the test suite.
+```
+
+For coding changes, Freepi may run a failing test before editing source files (or add a small test file if your project has none). You can always ask it to skip the test.
+
+### 2. Scaffold an app or feature
+
+```bash
+mkdir invoice-api && cd invoice-api
+npx -y free-pi-cli@latest
+```
+
+```text
+> Scaffold a TypeScript REST API for invoices with GET/POST /invoices, input validation,
+  unit tests, and a README showing how to run it locally.
+```
+
+### 3. Run tests and fix failures
+
+```bash
+cd your-project
+npx -y free-pi-cli@latest
+```
+
+```text
+> Run the test suite, explain every failing test, fix the underlying bugs without weakening
+  assertions, and re-run until green.
+```
+
+### 4. Bring over an existing session
+
+Already mid-task in Claude Code, Codex, or OpenCode?
+
+```bash
+npx -y free-pi-cli@latest --import claude
+npx -y free-pi-cli@latest --import codex
+npx -y free-pi-cli@latest --import opencode
+```
+
+Freepi strips secrets on your machine and asks before sending the summary.
+
+## Flags & slash commands
+
+Run `npx -y free-pi-cli@latest` again anytime and you stay signed in. Settings and credentials live in `~/.free-pi/agent`, separate from any existing `~/.pi/agent`.
+
+- **Session flags:** `-c` / `--continue` (or `--resume`) resumes the last session, `--new` starts fresh, `--session <id>` resumes a specific session, `--import [claude|codex|opencode]` imports an external session.
+- **Auth & billing flags:** `--device-login` uses GitHub device flow instead of a browser (ideal over SSH), `--redeem <code>` redeems a credit code, `--ref <code>` / `--src <channel>` record attribution.
+- **Sign out:** `npx -y free-pi-cli@latest logout` revokes your sign-in on the server when reachable, removes the local token, and reports what it did.
+- **In-session slash commands:** `/usage`, `/model`, `/buy-credits`, `/redeem`, `/dashboard`, `/import`, `/todos`, `/tools`, `/copy-code`, `/rename`, `/remote` (Telegram), `/invite`, `/referrals`, `/feedback`, `/bug`, `/reverse-engineer-anything`, `/update`, `/whats-new`, and `/help`.
+- **Herdr integration:** In [Herdr](https://herdr.dev), Freepi reports idle/working/blocked in the sidebar and restores the same session after a restart (`npx --yes free-pi-cli@latest --session <id>`). Disable with `FREEPI_HERDR=0` or `"herdr": false` in `~/.free-pi/config.json`.
 
 ## Why Freepi?
 
-- **Free to start.** Sign in with GitHub and get a daily free allowance. `/usage` shows what is left, and you can buy credits with `/buy-credits` if you want more.
-- **Many models.** Pick one with `/model`, including DeepSeek, GPT, Claude, GLM, Kimi, Qwen and others. See the FAQ for the list.
-- **Free web search, docs, images, vision, and sites.** The agent can search the web, look up current library docs, generate and inspect images, publish static apps with Freepi Sites, build local HTML artifacts, and (for eligible accounts) generate videos or run subagents and Fusion planning.
-- **Bring your sessions with you.** `/import` continues a Claude Code or Codex session in Freepi, or start with `free-pi-cli --import`. It asks before sending anything and removes secrets on your machine first.
-- **Extend it.** Add your own MCP servers with `free-pi-cli mcp add`, ask Freepi to find specialized guidance for your task, and let the agent track multi-step work with a todo list (`/todos`).
-- **Invite friends.** `/invite` gives you a link, and referrals earn bonus credits (`/referrals`).
+- **Free to start, no API key.** Sign in with GitHub and start coding immediately. `/usage` shows your remaining daily allowance, and `/buy-credits` lets you top up if you want more.
+- **Many models.** Switch anytime with `/model` (Particle-1, DeepSeek V4.1 Flash, DeepSeek V4 Pro, GLM 5.3 Flash, Kimi K3.1 Pro, Qwen, and more).
+- **Free web search, docs, images, vision, and sites.** Search the web, fetch current library docs, generate and inspect images, publish static apps with Freepi Sites, build local HTML artifacts, and (for eligible accounts) generate videos or run subagents and Fusion planning.
+- **Extensible.** Attach MCP servers with `free-pi-cli mcp add`, track multi-step work with `/todos`, and load specialized skills for your task.
+- **Invite friends.** `/invite` gives you a referral link, and referrals earn bonus credits (`/referrals`).
 
 ## FAQ
 
 ### How is it free?
 
-Ads shown in the terminal and a daily free allowance cover the cost of the models. When you use up the allowance you can wait for the next day or buy credits.
+Ads shown in the terminal and free-tier session data cover the cost of hosted models. Signed-in CLI users get unlimited free DeepSeek V4.1 Flash (limited time), and other models draw on a daily allowance that refills each day. You can also buy optional credits or plans at [freepi.ai/pricing](https://freepi.ai/pricing).
 
 ### What models are available?
 
-The list changes. Run `/model` to see what you can use right now. Particle-1 is the default; other examples in the catalog include DeepSeek V4 Pro, DeepSeek V4.1 Flash, Claude Haiku 5.5, GPT-6 Luna, GPT-6.1 Terra, GPT-OSS 120B, GLM 5.3 Flash, Kimi K3.1 Pro, MiMo V2.6 Flash, Qwen3.5 35B, Solar Pro 4 and Muse Spark Open. Larger models use your daily allowance faster.
+The catalog changes over time. Run `/model` inside Freepi to see the live list. Larger models use your daily allowance faster.
 
 ### Where is it available?
 
-Most countries. Freepi is not available in Iran, Cuba, North Korea or Syria because of US sanctions rules. We may also limit the free allowance in some regions.
+Most countries. Freepi is not available in Iran, Cuba, North Korea, or Syria because of US sanctions rules. We may also limit the free allowance in some regions.
 
 ### Is my data used to train AI?
 
-Freepi may use your sessions to improve and train models. See the privacy policy at https://freepi.ai/privacy for details, and don't use Freepi for code or data you aren't allowed to share.
+Free-tier sessions may be anonymized (best-effort) and used to improve and train models, and may be licensed or sold. Purchased credits are excluded from training and resale. See the Privacy Policy at https://freepi.ai/privacy for details, and do not use the free tier for secrets or code you are not allowed to share.
 
 ### Does it read files outside my project?
 
@@ -84,7 +141,7 @@ The agent can read files anywhere your user account can, but it only reads what 
 
 ## Development
 
-```
+```bash
 bun install
 bun test          # runs against an in-process stub server; no real network or pi TUI
 bun run typecheck
@@ -109,7 +166,10 @@ Environment variables & config: `FREEPI_BASE_URL` overrides the backend base URL
 ## Links
 
 - Website: https://freepi.ai
+- Free AI CLI overview: https://freepi.ai/free-ai-cli
+- Alternatives & comparisons: https://freepi.ai/alternatives
 - Docs: https://freepi.ai/docs
+- Pricing: https://freepi.ai/pricing
 - Terms: https://freepi.ai/terms
 - Privacy: https://freepi.ai/privacy
 - Changelog: [CHANGELOG.md](CHANGELOG.md)

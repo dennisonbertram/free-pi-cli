@@ -57,6 +57,7 @@ import {
   type UpdateResumeFallbackReason,
   type UpdateResumeState,
 } from "./update-resume-on-426";
+import { AUTO_COMPACT_ON_PROMPT_CAP, createAutoCompactState } from "./auto-compact-on-prompt-cap";
 import type { BackgroundUpdateStatus, SelfUpdateOutcome } from "./self-update";
 import type { ClientVersionCheck } from "./update-check";
 import { STALE_LIST_NOTE, withModelListFallback } from "./model-list-cache";
@@ -1214,6 +1215,9 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
     variant: versionCheck.experiments?.[UPDATE_RESUME_ON_426]?.variant === "control" ? "control" : "treatment",
     latest: versionCheck.latest ?? updateLatest,
   };
+  const autoCompactArm = versionCheck.experiments?.[AUTO_COMPACT_ON_PROMPT_CAP]?.variant;
+  const autoCompactOnPromptCap =
+    autoCompactArm === "treatment" || autoCompactArm === "control" ? createAutoCompactState({ variant: autoCompactArm }) : undefined;
   const updateResumeAttempted = (deps.env ?? process.env)[UPDATE_RESUME_ATTEMPTED_ENV] === "1";
   if (updateResumeAttempted && session) reportUpdateResume(deps, jwt, "session_resumed");
 
@@ -1342,6 +1346,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       updateResume,
       noServingRecovery: versionCheck.experiments?.no_serving_recovery?.variant === "treatment",
       secretShield,
+      ...(autoCompactOnPromptCap ? { autoCompactOnPromptCap } : {}),
       ...(prefetchVideoModels ? { videoModelsPromise: prefetchVideoModels } : {}),
       ...(askSource ? { askSource } : {}),
       ...(canPrompt && !introSkipped() ? { showSecondTaskHint: true } : {}),

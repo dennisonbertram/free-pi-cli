@@ -208,9 +208,17 @@ export const ReturnBonusTelemetrySchema = z.object({
   type: z.enum(["card_shown", "credits_back"]),
 });
 
-/** Authenticated CLI ping for an experiment offer (shown / accepted) or a mid-session 426 update-and-continue event. */
+/** Authenticated CLI ping for an experiment offer (shown / accepted), a mid-session 426 update-and-continue event, or auto-compact-on-prompt-cap. */
 export const ExperimentExposureSchema = z.object({
-  experiment: z.enum(["resume_on_launch", "retain.first_task", "first_session_starter", "update_resume_on_426", "switch_in", "no_serving_recovery"]),
+  experiment: z.enum([
+    "resume_on_launch",
+    "retain.first_task",
+    "first_session_starter",
+    "update_resume_on_426",
+    "switch_in",
+    "no_serving_recovery",
+    "auto_compact_on_prompt_cap",
+  ]),
   event: z.enum([
     "offer_shown",
     "offer_accepted",
@@ -227,9 +235,23 @@ export const ExperimentExposureSchema = z.object({
     "relaunch_crash",
     "retry_succeeded",
     "paid_model_auto_switch",
+    "prompt_cap_hit",
+    "overflow_hit",
+    "compact_attempted",
+    "compact_succeeded",
+    "compact_failed",
+    "retry_attempted",
+    "retry_failed",
+    "skipped",
   ]),
-  /** relaunch_fallback only. Why the treatment path did not relaunch. */
-  reason: z.enum(["auto_update_off", "npm_unhealthy", "loop_guard", "non_tty", "spawn_error"]).optional(),
+  /** relaunch_fallback, or auto-compact skip/fail. */
+  reason: z
+    .enum(["auto_update_off", "npm_unhealthy", "loop_guard", "non_tty", "spawn_error", "already_used", "compact_in_progress", "no_user_text", "extension_input"])
+    .optional(),
+  /** auto_compact_on_prompt_cap: which refusal triggered the event. */
+  trigger: z.enum(["prompt_cap", "overflow"]).optional(),
+  /** auto_compact_on_prompt_cap compact_succeeded: compact duration in ms. */
+  latency_ms: z.number().int().nonnegative().max(600_000).optional(),
 });
 export type ExperimentExposure = z.infer<typeof ExperimentExposureSchema>;
 

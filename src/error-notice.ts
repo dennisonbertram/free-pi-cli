@@ -55,6 +55,11 @@ export interface CreateErrorNoticeOptions {
    * (the treatment prompt already ran, or the TUI is shutting down to relaunch).
    */
   onUpgradeRequired?: (ctx: ExtensionContext, env: ParsedEnvelope) => Promise<"handled" | "fallback">;
+  /**
+   * prompt-size-cap (`context_too_long`) or a context-overflow 400. Return
+   * "handled" to skip the default notify (treatment is compacting and retrying).
+   */
+  onPromptCapOrOverflow?: (ctx: ExtensionContext, env: ParsedEnvelope) => Promise<"handled" | "fallback">;
   /** Optional shared tracker so auto-fallback paths (like compact-fallback) avoid resending into an active limit. */
   limitTracker?: ActiveLimitTracker;
   /**
@@ -806,7 +811,27 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
         pendingRetry = false;
         // The user's own provider: its error is already shown inline (message_end); no second notice, no free-pi offer.
         if (isByoProvider(msg.provider)) return;
-        const env = envelopeOf(rawErrorMessage(msg));
+        const raw = rawErrorMessage(msg);
+        const env = envelopeOf(raw);
+        const overflow = isContextOverflow(
+          { ...(msg as object), errorMessage: typeof raw === "string" ? raw : (msg as { errorMessage?: string }).errorMessage } as never,
+          0,
+        );
+        if (
+          opts.onPromptCapOrOverflow &&
+          ((env && (env.code === "context_too_long" || env.code === "context_length_exceeded")) || overflow)
+        ) {
+          const capEnv: ParsedEnvelope = env ?? {
+            status: 400,
+            code: "context_length_exceeded",
+            message: typeof raw === "string" ? raw : "",
+          };
+          const result = await opts.onPromptCapOrOverflow(ctx, capEnv);
+          if (result === "handled") {
+            lastAt.set(capEnv.code, now());
+            return;
+          }
+        }
         if (!env) return;
         const t = now();
         const isOnFree = Boolean(opts.freeModels?.().some((m) => m.provider === ctx.model?.provider && m.id === ctx.model?.id));

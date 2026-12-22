@@ -53,6 +53,12 @@ import {
   updateResumeSkipReason,
   type UpdateResumeState,
 } from "./update-resume-on-426";
+import {
+  AUTO_COMPACT_ON_PROMPT_CAP,
+  createAutoCompactOnPromptCapExtension,
+  handleAutoCompactTurnError,
+  type AutoCompactState,
+} from "./auto-compact-on-prompt-cap";
 import { fetchExactLatestVersion } from "./update-check";
 import { blockUpdateMessage, detectInstallMethod } from "./update-message";
 import { createUpgradeNoticeExtension } from "./upgrade-notice";
@@ -230,6 +236,11 @@ export interface LaunchOptions {
   updateResume?: UpdateResumeState;
   /** Treatment of no_serving_recovery from /client-version. Missing = control. */
   noServingRecovery?: boolean;
+  /**
+   * Auto-compact once on prompt-size-cap / overflow 400. Unset = experiment off
+   * (today's path, no extra extension). Mutable report is filled in here.
+   */
+  autoCompactOnPromptCap?: AutoCompactState;
   /** Local loopback TIMP-E2EE-v1 blind-proxy handle when private TEE models are enabled. */
   timpProxy?: TimpE2eeProxyHandle;
   /** Client-side reversible Secret Shield instance (created by run.ts). */
@@ -769,6 +780,21 @@ export function buildRuntimeOptions(
       };
     }
   }
+  if (opts.autoCompactOnPromptCap && !opts.autoCompactOnPromptCap.report) {
+    const compactState = opts.autoCompactOnPromptCap;
+    compactState.report = (event, extra) =>
+      reportExperiment({
+        baseUrl: opts.baseUrl,
+        jwt: auth.getJwt(),
+        experiment: AUTO_COMPACT_ON_PROMPT_CAP,
+        event,
+        extra: {
+          ...(extra?.reason ? { reason: extra.reason } : {}),
+          ...(extra?.trigger ? { trigger: extra.trigger } : {}),
+          ...(extra?.latency_ms !== undefined ? { latency_ms: extra.latency_ms } : {}),
+        },
+      });
+  }
   const limitTracker = createActiveLimitTracker();
   const errorNoticeExtension: InlineExtension = createErrorNoticeExtension({
     limitTracker,
@@ -805,6 +831,14 @@ export function buildRuntimeOptions(
     openModelPicker: (ctx) => {
       ctx.ui.notify("Pick another model with /model.", "info");
     },
+    onPromptCapOrOverflow: opts.autoCompactOnPromptCap
+      ? (ctx, env) =>
+          handleAutoCompactTurnError({
+            ctx,
+            envelope: env,
+            state: opts.autoCompactOnPromptCap!,
+          })
+      : undefined,
     extraNotice: (env) => {
       const session = opts.refillCard;
       if (!session || typeof env.remaining_credits_today !== "number") return undefined;
@@ -1056,6 +1090,7 @@ export function buildRuntimeOptions(
     // Reacts to a compaction that failed at the token cap (retries once with a brevity instruction)
     // or on a model limit/credit refusal (temporarily compacts on a free model, then restores).
     createCompactFallbackExtension({ freeModels: () => compactFreeModels(opts), limitTracker }),
+    ...(opts.autoCompactOnPromptCap ? [createAutoCompactOnPromptCapExtension({ state: opts.autoCompactOnPromptCap })] : []),
     createLoopGuardExtension({
       terminal: tty.stdin && tty.stdout,
       shouldResetOnInput: (event) => !goalBridge.consumeAutonomousInput(event),

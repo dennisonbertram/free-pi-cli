@@ -64,7 +64,8 @@ describe("subagent-card (Typo-style launch header + rounded card)", () => {
       ],
     };
     const collapsed = renderSubagentCardLines(done, { expanded: false }, plainTheme, 80);
-    expect(collapsed.join("\n")).toContain("✓ Freepi Subagent · worker-1 · 4.2s · deepseek-v4.1-flash");
+    expect(collapsed.join("\n")).toContain("╭─ Freepi Subagent · 4.2s · deepseek-v4.1-flash");
+    expect(collapsed.join("\n").match(/✓/g)).toHaveLength(1); // the row's, not a second one in the title
     expect(collapsed.join("\n")).toContain("ctrl+o expand");
     expect(collapsed.join("\n")).not.toContain("Second line");
 
@@ -111,13 +112,14 @@ describe("subagent card at any size", () => {
 
   test("a running agent's row shows its checklist progress", () => {
     const live = { ...details, runs: [{ name: "worker-1", agent: "worker", status: "running" as const, task: "Build", steps: ["a", "b", "c"], stepsDone: 1 }] };
-    expect(renderSubagentCardLines(live, { isPartial: true }, plainTheme, 100).join("\n")).toContain("▰▱▱ 1/3");
+    expect(renderSubagentCardLines(live, { isPartial: true }, plainTheme, 100).join("\n")).toContain("⣿⣤⣀ 1/3");
+    expect(renderSubagentCardLines(live, { isPartial: true }, plainTheme, 100)[0]).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/); // only rows spin
   });
 
   test("the title counts every agent, and a short screen hides queued rows first and says how many", () => {
     const text = renderSubagentCardLines(details, { isPartial: true, maxRows: 4 }, plainTheme, 110).join("\n");
     expect(text).toContain("1 running · 1 done · 1 failed · 13 queued");
-    expect(text).toContain(`▰▰${"▱".repeat(14)} 2/16`);
+    expect(text).toContain(`⣿⣿⣤${"⣀".repeat(13)} 2/16`);
     expect(text).toContain("worker-2");
     expect(text).toContain("sign in again");
     expect(text).toContain("12 more (12 queued)");

@@ -121,16 +121,16 @@ export function progressBar(runs: readonly { status: SubagentRunStatus }[], them
   const finished = runs.filter((r) => r.status !== "running" && r.status !== "queued").length;
   const cells = order.map((s) => {
     const n = runs.filter((r) => r.status === s).length;
-    return n ? theme.fg(statusGlyph(s).color, (s === "running" || s === "queued" ? "▱" : "▰").repeat(n)) : "";
+    return n ? theme.fg(statusGlyph(s).color, (s === "running" ? "⣤" : s === "queued" ? "⣀" : "⣿").repeat(n)) : "";
   });
   return `${cells.join("")} ${finished}/${runs.length}`;
 }
 
-/** "▰▰▱▱ 2/4" from the agent's checklist; empty until it has one. */
+/** "⣿⣿⣤⣀ 2/4" from the agent's checklist, the current step half filled; empty until it has one. */
 export function stepBar(r: SubagentRunEntry): string {
   const total = r.steps?.length ?? 0;
   const done = Math.min(r.stepsDone ?? 0, total);
-  return total ? `${"▰".repeat(done)}${"▱".repeat(total - done)} ${done}/${total}` : "";
+  return total ? `${"⣿".repeat(done)}${done < total ? `⣤${"⣀".repeat(total - done - 1)}` : ""} ${done}/${total}` : "";
 }
 
 export function padTo(text: string, width: number): string {
@@ -190,24 +190,15 @@ export function renderSubagentCardLines(details: SubagentToolDetails, options: S
   const counts = statusCounts(runs);
   if (boxW < 24) return [truncateToWidth(`Subagents: ${counts}`, Math.max(1, width), "…")]; // no room for a box
 
-  const failed = runs.filter((r) => r.status === "failed").length;
-  const aborted = runs.filter((r) => r.status === "aborted").length;
-  const badge = live
-    ? statusGlyph("running")
-    : failed === runs.length
-      ? statusGlyph("failed")
-      : failed > 0
-        ? { glyph: "⚠", color: "warning" }
-        : statusGlyph(aborted > 0 ? "aborted" : "completed");
-
   // One model for the whole swarm is said once, in the title.
   const models = new Set(runs.map((r) => r.modelId).filter(Boolean));
   const sharedModel = models.size === 1 ? [...models][0]! : "";
   const border = (s: string) => theme.fg("dim", s);
   const name = runs.length === 1 ? "Freepi Subagent" : "Freepi Subagents";
-  const meta = [runs.length === 1 ? runs[0]!.name : counts, formatDuration(details.elapsedMs, live), sharedModel].filter(Boolean).join(" · ");
+  const meta = [runs.length === 1 ? "" : counts, formatDuration(details.elapsedMs, live), sharedModel].filter(Boolean).join(" · ");
   const bar = live && runs.length > 1 && boxW >= 70 ? `${progressBar(runs, theme)} ` : "";
-  const title = truncateToWidth(`${theme.fg(badge.color, badge.glyph)} ${theme.fg("accent", name)} ${bar}${theme.fg("dim", `· ${cleanLine(meta)}`)}`, boxW - 6, "…");
+  // No mark here: each agent's row carries its own, and the counts name any failure.
+  const title = truncateToWidth(`${theme.fg("accent", name)} ${bar}${theme.fg("dim", meta ? `· ${cleanLine(meta)}` : "")}`, boxW - 6, "…");
   const lines = [`${border("╭─")} ${title} ${border(`${"─".repeat(Math.max(0, boxW - visibleWidth(title) - 5))}╮`)}`];
 
   const cw = boxW - 4;

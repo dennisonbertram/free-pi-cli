@@ -53,6 +53,17 @@ export function creditAddedMessage(addedUsd: number): string {
 const GOLD = "\x1b[1;38;5;220m"; // bold 256-colour gold
 const GOLD_OFF = "\x1b[22;39m";
 
+function streakStatusLabel(streak: MeResponse["streak"]): string | undefined {
+  if (!streak || streak.eligible !== true || typeof streak.days !== "number" || streak.days < 2) return undefined;
+  const label = typeof streak.status_label === "string" ? sanitizeText(streak.status_label).trim() : "";
+  return label || undefined;
+}
+
+function appendStreakStatus(status: string, streak: MeResponse["streak"]): string {
+  const label = streakStatusLabel(streak);
+  return label ? `${status} · ${label}` : status;
+}
+
 /** Footer line for an active earn reward, or undefined when there is nothing to show. Minutes are computed from ends_at at render time. */
 export function formatRewardStatus(r: EarnRewardSurface | null | undefined, now: number, columns: number): string | undefined {
   if (!r || typeof r.model_name !== "string") return undefined;
@@ -123,6 +134,10 @@ export async function renderMeter(
   // Absent (old server) → the exact pre-#225 behavior below.
   const notice = typeof me.notice === "string" ? sanitizeText(me.notice).trim() : "";
   if (notice !== "") {
+    if (!reward) {
+      const streakOnly = streakStatusLabel(me.streak);
+      if (streakOnly) ctx.ui.setStatus(METER_STATUS_KEY, theme.fg("muted", streakOnly));
+    }
     ctx.ui.setWidget(METER_WIDGET_ID, [theme.fg("accent", notice)]);
     return;
   }
@@ -130,9 +145,12 @@ export async function renderMeter(
   // (optional so an older /me still falls through to the pre-Phase-0 hide).
   if (me.lane === "fallback") {
     const tiered = me.credit_tiers === true && typeof me.premium_credits === "number";
-    const fallbackStatus = tiered
-      ? `0 credits · ${SLOW_LANE_METER_LINE}   ${me.premium_credits!.toLocaleString("en-US")} premium credits`
-      : `0 credits · ${SLOW_LANE_METER_LINE}`;
+    const fallbackStatus = appendStreakStatus(
+      tiered
+        ? `0 credits · ${SLOW_LANE_METER_LINE}   ${me.premium_credits!.toLocaleString("en-US")} premium credits`
+        : `0 credits · ${SLOW_LANE_METER_LINE}`,
+      me.streak,
+    );
     ctx.ui.setStatus(METER_STATUS_KEY, reward ?? theme.fg("muted", fallbackStatus));
     ctx.ui.setWidget(METER_WIDGET_ID, [
       renderWarningLine(`${SLOW_LANE_NOTICE}${buyMore(me.buy_url)}`, theme),
@@ -155,23 +173,26 @@ export async function renderMeter(
       const treatment = me.visible_allowance === true;
       // Credit tiers (server flag; absent = unchanged): "N credits · resets T   M premium credits (K expire D)".
       const tiered = me.credit_tiers === true && typeof me.premium_credits === "number";
-      const status = tiered
-        ? formatTieredFooter({
-            remaining: left,
-            regularWallet: me.regular_wallet_credits,
-            premium: me.premium_credits as number,
-            expiring: me.premium_expiring_credits,
-            expiresAt: me.premium_expires_at,
-            refillAt: refill,
-          })
-        : treatment
-        ? formatVisibleAllowanceStatus({
-            remaining: left,
-            bonusCredits: typeof me.bonus_credits === "number" ? me.bonus_credits : undefined,
-            refillAt: refill,
-            guest: me.guest === true,
-          })
-        : `${left.toLocaleString("en-US")} free credits${bought}`;
+      const status = appendStreakStatus(
+        tiered
+          ? formatTieredFooter({
+              remaining: left,
+              regularWallet: me.regular_wallet_credits,
+              premium: me.premium_credits as number,
+              expiring: me.premium_expiring_credits,
+              expiresAt: me.premium_expires_at,
+              refillAt: refill,
+            })
+          : treatment
+          ? formatVisibleAllowanceStatus({
+              remaining: left,
+              bonusCredits: typeof me.bonus_credits === "number" ? me.bonus_credits : undefined,
+              refillAt: refill,
+              guest: me.guest === true,
+            })
+          : `${left.toLocaleString("en-US")} free credits${bought}`,
+        me.streak,
+      );
       ctx.ui.setStatus(METER_STATUS_KEY, reward ?? theme.fg("muted", status));
       const low = left > 0 && left <= me.allowance_credits * LOW_CREDIT_FRACTION;
       const warning = treatment

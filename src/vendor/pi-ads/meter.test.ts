@@ -300,3 +300,101 @@ describe("startup /me snapshot (#1912)", () => {
     expect(statuses.some((v) => v?.includes("12,400"))).toBe(true);
   });
 });
+
+describe("streak status in footer", () => {
+  beforeEach(resetMeterState);
+  async function runWithStreak(streak: Record<string, unknown> | undefined) {
+    const statuses: Array<string | undefined> = [];
+    const ctx = {
+      ui: {
+        setStatus: (_k: string, v: string | undefined) => statuses.push(v),
+        setWidget: () => {},
+        theme: { fg: (_c: string, t: string) => t, bold: (t: string) => t },
+      },
+    } as unknown as ExtensionContext;
+    const deps = {
+      baseUrl: "https://api.test",
+      sessionId: "s",
+      getToken: () => "t",
+      fetchImpl: (async () =>
+        Response.json({
+          remaining_usd_today: 1,
+          credit_usd: 0,
+          remaining_credits_today: 12_400,
+          allowance_credits: 15_000,
+          refill_at: "2026-11-05T00:00:00Z",
+          ...(streak ? { streak } : {}),
+        })) as unknown as typeof fetch,
+    };
+    await renderMeter(deps, ctx, { now: Date.parse("2026-11-04T00:00:00Z") });
+    return statuses.at(-1);
+  }
+
+  test("appends streak status_label when eligible and days >= 2", async () => {
+    const s = await runWithStreak({
+      days: 5,
+      next_milestone_day: 7,
+      next_reward_credits: null,
+      eligible: true,
+      badge: "Momentum",
+      next_badge: "Regular",
+      status_label: "5d streak · Momentum",
+    });
+    expect(s).toBe("12,400 free credits · 5d streak · Momentum");
+  });
+
+  test("omits streak status below 2 days or when ineligible", async () => {
+    expect(
+      await runWithStreak({
+        days: 1,
+        next_milestone_day: 3,
+        next_reward_credits: null,
+        eligible: true,
+        status_label: "1d streak",
+      }),
+    ).toBe("12,400 free credits");
+    expect(
+      await runWithStreak({
+        days: 5,
+        next_milestone_day: 7,
+        next_reward_credits: null,
+        eligible: false,
+        status_label: "5d streak · Momentum",
+      }),
+    ).toBe("12,400 free credits");
+  });
+
+  test("keeps streak label in footer when a server notice is shown (unless an Earn reward owns the footer)", async () => {
+    const statuses: Array<string | undefined> = [];
+    const widgets: Array<string[] | undefined> = [];
+    const ctx = {
+      ui: {
+        setStatus: (_k: string, v: string | undefined) => statuses.push(v),
+        setWidget: (_id: string, v: string[] | undefined) => widgets.push(v),
+        theme: { fg: (_c: string, t: string) => t, bold: (t: string) => t },
+      },
+    } as unknown as ExtensionContext;
+    const deps = {
+      baseUrl: "https://api.test",
+      sessionId: "s",
+      getToken: () => "t",
+      fetchImpl: (async () =>
+        Response.json({
+          remaining_usd_today: 0,
+          credit_usd: 0,
+          notice: "Using bonus credits — 2,000 left.",
+          streak: {
+            days: 5,
+            next_milestone_day: 7,
+            next_reward_credits: null,
+            eligible: true,
+            badge: "Momentum",
+            status_label: "5d streak · Momentum",
+          },
+        })) as unknown as typeof fetch,
+    };
+    await renderMeter(deps, ctx, { now: Date.parse("2026-11-04T00:00:00Z") });
+    expect(statuses.at(-1)).toBe("5d streak · Momentum");
+    expect(widgets.at(-1)).toEqual(["Using bonus credits — 2,000 left."]);
+  });
+});

@@ -81,6 +81,7 @@ import {
   type RefillCardSession,
 } from "./refill-card";
 import { allowanceLine, updateAllowanceCache } from "./allowance-counter";
+import { formatStreakGreeting } from "./streak-greeting";
 import { readSecretShield, writeSecretShield } from "./cli-config";
 import { getConfigPath, getSecretVaultPath } from "./paths";
 import { SecretShield } from "./secret-shield";
@@ -1044,6 +1045,8 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
     note(`\n${creditsBack}`);
     void reportRefillCardShown({ baseUrl: deps.baseUrl, jwt });
   }
+  const streakGreeting = formatStreakGreeting(me?.streak, { guest: me?.guest === true });
+  if (streakGreeting) note(streakGreeting);
 
   // --redeem: claim a credit code before the session starts. A refusal is a friendly line; the session starts either way.
   const redeemFlag = parseRedeemFlag(argv);

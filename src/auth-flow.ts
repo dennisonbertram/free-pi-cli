@@ -536,6 +536,14 @@ export interface MeSnapshot {
   /** choice-prompts A/B arm; absent = control. */
   choice_prompts_arm?: "control" | "treatment";
   return_bonus?: { show_card?: unknown; credits_back?: unknown };
+  streak?: {
+    days?: number;
+    badge?: string;
+    next_badge?: string;
+    status_label?: string;
+    message?: string;
+    eligible?: boolean;
+  };
 }
 
 export async function fetchMe(

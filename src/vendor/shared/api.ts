@@ -305,6 +305,12 @@ export const StreakSurfaceSchema = z.object({
   next_reward_credits: z.number().int().nullable(),
   eligible: z.boolean(),
   message: z.string().optional(),
+  /** Current unlocked cosmetic milestone title (3d/7d/14d/30d). Absent below 3 days or when inert. */
+  badge: z.string().optional(),
+  /** Next cosmetic milestone title to unlock. Absent once the top tier is reached or when inert. */
+  next_badge: z.string().optional(),
+  /** Compact server-owned label for CLI footer/greeting when days >= 2 (e.g. "5d streak · Momentum"). */
+  status_label: z.string().optional(),
 });
 export type StreakSurface = z.infer<typeof StreakSurfaceSchema>;
 

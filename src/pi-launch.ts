@@ -6,8 +6,10 @@ import {
   createMcpExtension,
   createToolSearchExtension,
   InteractiveMode,
+  runRpcMode,
   SessionManager,
   SettingsManager,
+  type AgentSessionRuntime,
   type CreateAgentSessionRuntimeFactory,
   type ExtensionAPI,
   type InlineExtension,
@@ -1519,7 +1521,24 @@ export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { mo
   return { modelAllowanceInstalled };
 }
 
-export async function launchPi(opts: LaunchOptions): Promise<string> {
+export interface FreePiRuntimeHandle {
+  runtime: AgentSessionRuntime;
+  sessionManager: SessionManager;
+  timpProxy?: TimpE2eeProxyHandle;
+  auth: SessionAuth;
+  cwd: string;
+  onLogin: (token: string) => void;
+  getCredentialIssuer: () => string | undefined;
+  byo: ByoController;
+  bigTurn: BigTurnGuard;
+}
+
+/**
+ * Build the free-pi agent runtime (provider, tools, extensions, session) without
+ * attaching a UI. Both the TUI (`launchPi`) and the headless RPC host
+ * (`launchPiRpc`, used by the web UI) start here, so they run the same agent.
+ */
+export async function createFreePiRuntime(opts: LaunchOptions): Promise<FreePiRuntimeHandle> {
   await brandMcpSignIn();
   installSessionResilience();
   const cwd = process.cwd();
@@ -1589,7 +1608,9 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
         })
       : undefined;
   launchOpts.timpProxy = timpProxy;
-  const projectTrusted = await decideProjectTrustInteractive(cwd, opts.agentDir);
+  // A host that already decided trust (the web UI reads the saved answer and
+  // has no terminal to ask on) passes it in; the TUI asks here.
+  const projectTrusted = opts.projectTrusted ?? (await decideProjectTrustInteractive(cwd, opts.agentDir));
   const { resourceLoaderOptions, tools } = buildRuntimeOptions({ ...launchOpts, projectTrusted, videoModels: await videoModels }, sessionId, onLogin);
   const launchTrust = { cwd, trusted: projectTrusted };
 
@@ -1640,6 +1661,22 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     sessionManager: sm,
   });
 
+  return {
+    runtime,
+    sessionManager: sm,
+    timpProxy,
+    auth,
+    cwd,
+    onLogin,
+    getCredentialIssuer: () => credentialIssuer,
+    byo,
+    bigTurn,
+  };
+}
+
+export async function launchPi(opts: LaunchOptions): Promise<string> {
+  const { runtime, sessionManager: sm, timpProxy, auth, cwd, onLogin, getCredentialIssuer, byo, bigTurn } =
+    await createFreePiRuntime(opts);
   const mode = new InteractiveMode(runtime, interactiveModeOptions(opts));
   // Start from a clean screen (after the first-run terms and the folder-trust prompt), like Claude Code.
   // Screen only, not scrollback: startup results printed earlier (guest claim code, --redeem) stay reachable by scrolling up.
@@ -1650,7 +1687,7 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     cwd,
     runtime: runtime as { session?: { model?: { id?: string; name?: string; provider?: string } } },
     onLogin,
-    getCredentialIssuer: () => credentialIssuer,
+    getCredentialIssuer,
     byo,
     bigTurn,
     bottomPin: pinBottom,
@@ -1663,4 +1700,26 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     await timpProxy?.close();
   }
   return sm.getSessionId();
+}
+
+/**
+ * Headless twin of `launchPi`: same runtime, driven over pi's JSON-lines RPC
+ * protocol on stdin/stdout instead of the TUI. The web UI server spawns this
+ * (src/webui/agent-host.ts) and talks to it like any other RPC client.
+ */
+export async function launchPiRpc(
+  opts: LaunchOptions,
+  onReady?: (info: { sessionId: string; sessionFile?: string; cwd: string }) => void,
+): Promise<never> {
+  const { runtime, sessionManager, timpProxy } = await createFreePiRuntime(opts);
+  onReady?.({
+    sessionId: sessionManager.getSessionId(),
+    ...(sessionManager.getSessionFile() ? { sessionFile: sessionManager.getSessionFile() } : {}),
+    cwd: runtime.cwd,
+  });
+  try {
+    return await runRpcMode(runtime);
+  } finally {
+    await timpProxy?.close();
+  }
 }

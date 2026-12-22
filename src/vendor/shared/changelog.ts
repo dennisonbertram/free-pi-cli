@@ -11,6 +11,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.45",
+    highlights: [
+      "New browser UI: run free-cli-pi-webui for chat in the browser, with a collapsible sidebar of past sessions, a file browser and a terminal.",
+      "New max reasoning effort, one step above high (shift+tab in the CLI, the reasoning menu in the web UI).",
+    ],
+  },
+  {
     version: "0.6.44",
     highlights: [
       "Run up to 16 subagents in one go and follow them all: each one shows its checklist progress, and /tasks opens any of them live.",

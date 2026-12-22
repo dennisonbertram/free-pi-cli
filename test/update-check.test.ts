@@ -101,6 +101,17 @@ describe("checkClientVersion", () => {
       });
     });
 
+    test("surfaces default_model as defaultModel next to the display-only model", async () => {
+      const fetchImpl = fakeFetch(() =>
+        Response.json({ min: "0.1.0", latest: "0.3.0", model: "DeepSeek V4 Flash", default_model: "particle" }),
+      );
+      expect(await checkClientVersion("https://api.test", "0.3.0", fetchImpl)).toEqual({
+        action: "ok",
+        model: "DeepSeek V4 Flash",
+        defaultModel: "particle",
+      });
+    });
+
     test("plain {min,latest} stays exactly {action} — no undefined keys leak", async () => {
       const fetchImpl = fakeFetch(() => Response.json({ min: "0.1.0", latest: "0.3.0" }));
       expect(await checkClientVersion("https://api.test", "0.3.0", fetchImpl)).toEqual({ action: "ok" });

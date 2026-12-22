@@ -11,8 +11,9 @@ build); this file is the fuller human record.
 - `/tasks` (also `/subagents`): a full-screen view of every subagent in the session, with its task, steps, tool calls and live output. Press `x` twice to cancel one agent while the others keep working.
 - Every subagent works from a checklist. Its row shows how many steps are done, and the card shows how much of the swarm is finished.
 - `/tasks hide` replaces the subagent card with one line below the input that counts the agents; `/tasks show` brings it back. The choice is remembered.
+- `/ship` tests, commits and pushes your changes, opens a pull request, and merges it once checks pass. `--draft`, `--no-merge` and `--dry-run` stop earlier.
 - Swarms of up to 16 subagents in one call. Four run at a time and the rest wait their turn.
-- `/share` publishes the session as a web page and prints its link, with no GitHub CLI needed. `/unshare` takes the sessions shared from this computer down.
+- `/share` publishes the session as a web page and prints its link, with no GitHub CLI needed. Images are left out. `/unshare` takes the sessions shared from this computer down.
 
 ### Changed
 - The subagent card lists the whole swarm from the start, in a fixed order, each agent with a short title, time and tokens. Finished rows say what the agent did.

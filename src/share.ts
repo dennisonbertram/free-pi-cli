@@ -154,6 +154,20 @@ interface ShareSession {
   exportToHtml(path: string): Promise<unknown>;
 }
 
+const NO_IMAGE = "[image not included]";
+/**
+ * Images are left out: the exporter hides them inside base64 session data, where the server's image screening cannot see them.
+ * Covers image parts, any object that says it holds an image, and data: links inside text.
+ */
+function withoutImages(v: unknown): unknown {
+  if (typeof v === "string") return v.replace(/data:(?:image|video)\/[^,\s"']{1,100},[^\s"')<>]*/gi, NO_IMAGE);
+  if (Array.isArray(v)) return v.map(withoutImages);
+  if (!v || typeof v !== "object") return v;
+  const o = v as Record<string, unknown>;
+  if (o.type === "image" || /^image\//i.test(String(o.mimeType ?? o.mediaType ?? o.media_type ?? ""))) return { type: "text", text: NO_IMAGE };
+  return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, withoutImages(x)]));
+}
+
 /**
  * The session as the user sees it now: only the current branch, without the system prompt (it carries the user's own AGENTS.md
  * files; a compaction keeps a copy), hidden messages, extension data, or the header's local paths and parent session.
@@ -162,7 +176,7 @@ export function shareable(s: ShareSession): ShareSession & { entries: Entry[] } 
   const entries: Entry[] = [];
   for (const { systemMessage: _, ...e } of s.sessionManager.getBranch() as Entry[]) {
     if (e.type === "custom" || e.display === false || e.message?.role === "system") continue;
-    entries.push({ ...e, parentId: entries.at(-1)?.id ?? null });
+    entries.push({ ...(withoutImages(e) as Entry), parentId: entries.at(-1)?.id ?? null });
   }
   const { parentSession: _p, cwd: _c, ...header } = (s.sessionManager.getHeader() ?? {}) as Record<string, unknown>;
   const sessionManager = Object.create(s.sessionManager, {
@@ -198,7 +212,7 @@ export function installShareHandler(mode: object, o: ShareOptions): void {
     const secret = strings(s.entries).some(hasCredential);
     const ok = await m.showExtensionConfirm?.(
       "Share this session?",
-      `${secret ? "Warning: this session contains something that looks like a key or password.\n" : ""}It is published as a web page with your prompts, the replies, the model's thinking and any file contents the agent read. Anyone with the link can open it. /unshare takes it down.`,
+      `${secret ? "Warning: this session contains something that looks like a key or password.\n" : ""}It is published as a web page with your prompts, the replies, the model's thinking, and any file contents and command output the agent saw. Images are left out. Anyone with the link can open it. /unshare takes it down.`,
     );
     if (!ok) return;
     m.showStatus?.("Sharing the session…");

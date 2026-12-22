@@ -156,16 +156,18 @@ describe("publishShare and unshare", () => {
   });
 });
 
-test("the exported page holds only what the user sees: no prompt, compacted copy, hidden message, rewound branch or local path", async () => {
+test("the exported page holds only what the user sees: no prompt, compacted copy, hidden message, rewound branch, image or local path", async () => {
   const sm = SessionManager.create(agentDir, agentDir);
   sm.appendMessage({ role: "system", content: "", sections: [{ text: "SECRET-PROMPT" }], timestamp: 1 } as never);
-  const root = sm.appendMessage({ role: "user", content: "PUBLIC-QUESTION", timestamp: 2 });
+  const px = "iVBORw0KGgoPIXELS";
+  const root = sm.appendMessage({ role: "user", content: [{ type: "text", text: "PUBLIC-QUESTION" }, { type: "image", data: px, mimeType: "image/png" }], timestamp: 2 });
   sm.appendMessage({ role: "assistant", content: [{ type: "text", text: "SECRET-REWOUND" }], timestamp: 3 } as never);
   sm.branch(root);
   sm.appendCustomEntry("x", { note: "SECRET-DATA" });
   sm.appendCustomMessageEntry("guide", "SECRET-GUIDE", false);
   sm.appendCompaction("PUBLIC-SUMMARY", root, 10);
   sm.appendMessage({ role: "assistant", content: [{ type: "text", text: "PUBLIC-ANSWER" }], timestamp: 4 } as never);
+  sm.appendMessage({ role: "toolResult", toolCallId: "1", toolName: "shot", content: [{ type: "image", data: px, mimeType: "image/png" }], details: { preview: { mediaType: "image/png", bytes: px }, html: `PUBLIC-HTML <img src="data:image/png;base64,${px}">` }, timestamp: 5 } as never);
   const header = sm.getHeader()! as unknown as Record<string, unknown>;
   header.parentSession = "/x/SECRET-PARENT.jsonl";
   const session = Object.create(AgentSession.prototype, {
@@ -177,8 +179,9 @@ test("the exported page holds only what the user sees: no prompt, compacted copy
   const path = join(agentDir, "page.html");
   await shareable(session).exportToHtml(path);
   const data = readFileSync(path, "utf8").match(/[A-Za-z0-9+/=]{400,}/g)!.map((b) => Buffer.from(b, "base64").toString()).join("\n");
-  for (const s of ["PUBLIC-QUESTION", "PUBLIC-SUMMARY", "PUBLIC-ANSWER"]) expect(data).toContain(s);
+  for (const s of ["PUBLIC-QUESTION", "PUBLIC-SUMMARY", "PUBLIC-ANSWER", "PUBLIC-HTML", "[image not included]"]) expect(data).toContain(s);
   expect(data).not.toMatch(/SECRET-\w+/);
+  expect(data + readFileSync(path, "utf8")).not.toContain(px); // the server cannot screen images inside the session data
   expect(data).not.toContain(agentDir);
   expect(JSON.stringify(sm.getEntries())).toContain("SECRET-PROMPT"); // the saved session is untouched
 });

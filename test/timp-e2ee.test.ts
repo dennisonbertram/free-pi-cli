@@ -115,6 +115,9 @@ function buildSignedTdxV4Quote(opts: {
   mrtd: Buffer;
   rtmr3: Buffer;
   reportData: Buffer;
+  rtmr012?: Buffer[];
+  tdDebug?: boolean;
+  qe?: { mrsigner?: string; isvprodid?: number; debug?: boolean };
 }): { quote: Buffer; rootFingerprint: string } {
   const rootKp = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const leafKp = generateKeyPairSync("ec", { namedCurve: "P-256" });
@@ -135,7 +138,9 @@ function buildSignedTdxV4Quote(opts: {
   header.writeUInt16LE(2, 2); // att_key_type = ECDSA-P256
   header.writeUInt32LE(0x00000081, 4); // tee_type = Intel TDX
   const body = Buffer.alloc(584);
+  if (opts.tdDebug) body[120] = 1;
   opts.mrtd.copy(body, 136);
+  opts.rtmr012?.forEach((r, i) => r.copy(body, 328 + 48 * i));
   opts.rtmr3.copy(body, 472);
   opts.reportData.copy(body, 520);
 
@@ -144,6 +149,9 @@ function buildSignedTdxV4Quote(opts: {
 
   const qeAuth = Buffer.alloc(32, 0x55);
   const qeReport = Buffer.alloc(384);
+  if (opts.qe?.debug) qeReport[48] = 0x02;
+  Buffer.from(opts.qe?.mrsigner ?? "dc9e2a7c6f948f17474e34a7fc43ed030f7c1563f1babddf6340c82e0e54a8c5", "hex").copy(qeReport, 128);
+  qeReport.writeUInt16LE(opts.qe?.isvprodid ?? 2, 256);
   createHash("sha256").update(attPub64).update(qeAuth).digest().copy(qeReport, 320);
   const qeReportSig = cryptoSign("sha256", qeReport, { key: leafKp.privateKey, dsaEncoding: "ieee-p1363" });
 
@@ -333,6 +341,9 @@ describe("timp-e2ee TDX attestation verification", () => {
         tlsSpkiSha256: "0x" + peerSpki.toString("hex"),
         e2eePubkeyHex: formatX25519Pubkey(e2eeKp.publicKey),
         mrtd: mrtd.toString("hex"),
+        rtmr0: "",
+        rtmr1: "",
+        rtmr2: "",
         rtmr3: rtmr3.toString("hex"),
         gpuEvidenceCollected: true,
         verifiedAtIso: new Date().toISOString(),
@@ -348,11 +359,184 @@ describe("timp-e2ee TDX attestation verification", () => {
         {
           enclaveUrl: "https://enclave.example",
           expectedMrtd: [mrtd.toString("hex")],
+          expectedRtmr3: [rtmr3.toString("hex")],
           trustedRootFingerprints: [trustedRootFp || sample.rootFingerprint],
         },
         makeFetcher(undefined, true),
       ),
     ).rejects.toThrow(/ECDSA signature verification failed/);
+  });
+});
+
+describe("TIMP five-register pins", () => {
+  const names = ["Mrtd", "Rtmr0", "Rtmr1", "Rtmr2", "Rtmr3"] as const;
+  const values = names.map((_, i) => Buffer.alloc(48, 0x10 + i));
+  const allPins = Object.fromEntries(names.map((n, i) => [`expected${n}`, [values[i]!.toString("hex")]]));
+
+  function verify(policy: Record<string, unknown>, quote: { tdDebug?: boolean; qe?: Parameters<typeof buildSignedTdxV4Quote>[0]["qe"] } = {}) {
+    const meter = "0x9355166e067b85b745e66006Ec11B1FBE63e1b7D";
+    const peerSpki = createHash("sha256").update("fake-spki").digest();
+    const trustedRootFingerprints: string[] = [];
+    return verifyEnclaveAttestation(
+      { enclaveUrl: "https://enclave.example", trustedRootFingerprints, ...policy },
+      async (_url, nonceHex) => {
+        const rd32 = computeAttestationReportData(meter, peerSpki, Buffer.from(nonceHex, "hex"));
+        const built = buildSignedTdxV4Quote({
+          ...quote,
+          mrtd: values[0]!,
+          rtmr012: values.slice(1, 4),
+          rtmr3: values[4]!,
+          reportData: Buffer.concat([rd32, Buffer.alloc(32)]),
+        });
+        trustedRootFingerprints.push(built.rootFingerprint);
+        return {
+          peerTlsSpkiSha256: peerSpki,
+          report: {
+            meter_address: meter,
+            tls_pubkey_sha256: "0x" + peerSpki.toString("hex"),
+            e2ee_x25519_pubkey: formatX25519Pubkey(generateX25519KeyPair().publicKey),
+            tdx_quote: "0x" + built.quote.toString("hex"),
+          },
+        };
+      },
+    );
+  }
+
+  test("all five pins match", async () => {
+    await expect(verify({ ...allPins, requireAllRegisters: true })).resolves.toBeDefined();
+  });
+
+  test.each([...names])("%s mismatch throws", async (name) => {
+    const policy = { ...allPins, [`expected${name}`]: ["ff".repeat(48)], requireAllRegisters: true };
+    await expect(verify(policy)).rejects.toThrow(`TIMP TDX ${name.toUpperCase()} mismatch`);
+  });
+
+  test.each([...names])("requireAllRegisters refuses a missing or empty %s pin", async (name) => {
+    for (const pins of [undefined, []]) {
+      const policy = { ...allPins, [`expected${name}`]: pins, requireAllRegisters: true };
+      await expect(verify(policy)).rejects.toThrow(`missing required expected${name}`);
+    }
+  });
+
+  test.each(["Mrtd", "Rtmr3"])("%s is mandatory without requireAllRegisters", async (name) => {
+    const policy = { expectedMrtd: allPins.expectedMrtd, expectedRtmr3: allPins.expectedRtmr3, [`expected${name}`]: undefined };
+    await expect(verify(policy)).rejects.toThrow(`missing required expected${name} pin(s) (env FREEPI_TIMP_EXPECTED_${name.toUpperCase()}`);
+  });
+
+  test("a debug-mode TD is refused", async () => {
+    await expect(verify(allPins, { tdDebug: true })).rejects.toThrow(/debug-mode TD/);
+  });
+
+  test.each([
+    [{ mrsigner: "ab".repeat(32) }, /not from Intel's TD quoting enclave/],
+    [{ isvprodid: 1 }, /not from Intel's TD quoting enclave/],
+    [{ debug: true }, /quoting enclave is running in debug mode/],
+  ])("a foreign or debug quoting enclave is refused: %o", async (qe, error) => {
+    await expect(verify(allPins, { qe })).rejects.toThrow(error);
+  });
+
+  test.each([false, true])("a weak target never vouches for a strict one on the same enclave (concurrent: %s)", async (concurrent) => {
+    let upstreamCalls = 0;
+    const weak = { modelId: "weak", enclaveUrl: "https://enclave.example", expectedMrtd: ["aa"], expectedRtmr3: ["bb"] };
+    const proxy = await startTimpE2eeProxy({
+      upstreamBaseUrl: "https://upstream.invalid/v1",
+      getUpstreamToken: () => "t",
+      targets: [weak, { ...weak, modelId: "strict", requireAllRegisters: true }],
+      verifyImpl: async (policy) => {
+        await new Promise((r) => setTimeout(r, 20)); // keep the weak verification in flight
+        if (policy.requireAllRegisters) throw new Error("strict policy rejected");
+        return { e2eePubkeyHex: formatX25519Pubkey(generateX25519KeyPair().publicKey) } as VerifiedEnclaveProof;
+      },
+      fetchImpl: (async () => {
+        upstreamCalls++;
+        return new Response("{}", { status: 418 });
+      }) as unknown as typeof fetch,
+    });
+    const send = async (model: string) => {
+      const res = await fetch(`${proxy.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${proxy.localToken}` },
+        body: JSON.stringify({ model, messages: [{ role: "user", content: "secret" }] }),
+      });
+      return res.status;
+    };
+    try {
+      const statuses = concurrent
+        ? await Promise.all([send("weak"), send("strict")])
+        : [await send("weak"), await send("strict")];
+      expect(statuses).toEqual([418, 502]);
+      expect(upstreamCalls).toBe(1);
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  test("mainnet opt-in wins over an env URL for the mainnet model", async () => {
+    const { privateModelsFor, timpTargetsFor } = await import("../src/pi-launch");
+    const targets = timpTargetsFor(
+      privateModelsFor({} as never, { FREEPI_TIMP_MAINNET: "1", FREEPI_TIMP_ENCLAVE_URL: "https://enclave.example" }),
+    );
+    expect(targets).toHaveLength(1);
+    expect(targets[0]!.requireAllRegisters).toBe(true);
+    expect(targets[0]!.enclaveUrl).not.toBe("https://enclave.example");
+  });
+
+  test("a two-register catalog policy still passes", async () => {
+    const { expectedMrtd, expectedRtmr3 } = allPins;
+    await expect(verify({ expectedMrtd, expectedRtmr3 })).resolves.toBeDefined();
+  });
+
+  test("mainnet defaults with empty RTMR0-2 pins refuse before anything is sent upstream, even over a catalog row", async () => {
+    const { privateModelsFor, timpTargetsFor } = await import("../src/pi-launch");
+    const catalog = {
+      id: "Jaython/Qwen4-35B-A3B-FP8-Uncensored",
+      name: "catalog row",
+      section: "private",
+      timp_enclave_url: "https://catalog.invalid",
+      timp_expected_mrtd: ["aa"],
+      timp_expected_rtmr3: ["bb"],
+    };
+    const targets = timpTargetsFor(privateModelsFor({ models: [catalog] } as never, { FREEPI_TIMP_MAINNET: "1" }));
+    expect(targets).toHaveLength(1);
+    expect(targets[0]!.requireAllRegisters).toBe(true);
+    // Cleared here so this still refuses offline once real pins are filled in.
+    Object.assign(targets[0]!, { expectedRtmr0: [], expectedRtmr1: [], expectedRtmr2: [] });
+
+    let upstreamCalls = 0;
+    const proxy = await startTimpE2eeProxy({
+      upstreamBaseUrl: "https://upstream.invalid/v1",
+      getUpstreamToken: () => "t",
+      targets,
+      fetchImpl: (async () => {
+        upstreamCalls++;
+        return new Response("{}");
+      }) as unknown as typeof fetch,
+    });
+    try {
+      const res = await fetch(`${proxy.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${proxy.localToken}` },
+        body: JSON.stringify({ model: catalog.id, messages: [{ role: "user", content: "secret" }] }),
+      });
+      expect(res.status).toBe(502);
+      expect(await res.text()).toContain("missing required expectedRtmr0 pin(s)");
+      expect(upstreamCalls).toBe(0);
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  test("env pins for RTMR0-2 reach the attestation policy", async () => {
+    const { privateModelsFor, timpTargetsFor } = await import("../src/pi-launch");
+    const [target] = timpTargetsFor(
+      privateModelsFor({} as never, {
+        FREEPI_TIMP_ENCLAVE_URL: "https://enclave.example",
+        FREEPI_TIMP_EXPECTED_RTMR0: "a0",
+        FREEPI_TIMP_EXPECTED_RTMR1: "a1",
+        FREEPI_TIMP_EXPECTED_RTMR2: "a2, b2",
+      }),
+    );
+    expect([target!.expectedRtmr0, target!.expectedRtmr1, target!.expectedRtmr2]).toEqual([["a0"], ["a1"], ["a2", "b2"]]);
   });
 });
 
@@ -380,6 +564,9 @@ describe("startTimpE2eeProxy", () => {
         tlsSpkiSha256: "0x" + randomBytes(32).toString("hex"),
         e2eePubkeyHex: enclavePubHex,
         mrtd: "aa".repeat(48),
+        rtmr0: "cc".repeat(48),
+        rtmr1: "cc".repeat(48),
+        rtmr2: "cc".repeat(48),
         rtmr3: "bb".repeat(48),
         gpuEvidenceCollected: true,
         verifiedAtIso: new Date().toISOString(),
@@ -503,6 +690,9 @@ describe("startTimpE2eeProxy", () => {
         tlsSpkiSha256: "0x" + randomBytes(32).toString("hex"),
         e2eePubkeyHex: enclavePubHex,
         mrtd: "aa".repeat(48),
+        rtmr0: "cc".repeat(48),
+        rtmr1: "cc".repeat(48),
+        rtmr2: "cc".repeat(48),
         rtmr3: "bb".repeat(48),
         gpuEvidenceCollected: true,
         verifiedAtIso: new Date().toISOString(),

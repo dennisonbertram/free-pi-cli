@@ -18,7 +18,8 @@ import { BYO_PROVIDER_IDS, createAdsExtension, createTurnHeaderExtension, isByoP
 import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { adOptOutHeaders, buildProviderConfig, webSearchAdHeaders, completionsBaseUrl, DEFENSE_PROVIDER_NAME, HTTP_IDLE_TIMEOUT_MS, MODEL_ID, PRIVATE_PROVIDER_NAME, PROVIDER_NAME, SAFE_TOOLS, splitCatalogModels, type CatalogModel } from "./provider";
-import { startTimpE2eeProxy, type TimpE2eeProxyHandle } from "./timp-e2ee";
+import { startTimpE2eeProxy, type TimpE2eeProxyHandle, type TimpModelTarget } from "./timp-e2ee";
+import { TIMP_MAINNET_DEFAULTS } from "./timp-mainnet-defaults";
 import { createUsageToolExtension, USAGE_TOOL_NAME } from "./usage-tool";
 import { createStackToolExtension, STACK_TOOL_NAME } from "./stack-tool";
 import { createImageToolExtension, IMAGE_TOOL_NAME } from "./image-tool";
@@ -298,12 +299,36 @@ function defenseModelsFor(opts: LaunchOptions): CatalogModel[] {
 export function privateModelsFor(opts: LaunchOptions, env: Record<string, string | undefined> = process.env): CatalogModel[] {
   const fromCatalog = splitCatalogModels(opts.models ?? []).private.filter((m) => Boolean(m.timp_enclave_url));
   const envUrl = env.FREEPI_TIMP_ENCLAVE_URL?.trim();
-  if (!envUrl) return fromCatalog;
-  const envModelId = env.FREEPI_TIMP_MODEL?.trim() || "Jaython/Qwen4-35B-A3B-FP8-Uncensored";
-  if (fromCatalog.some((m) => m.id === envModelId)) return fromCatalog;
+  const useMainnetDefault =
+    env.FREEPI_TIMP_MAINNET === "1" || (TIMP_MAINNET_DEFAULTS.enabled && env.FREEPI_TIMP_MAINNET !== "0");
+  let models = fromCatalog;
+  if (useMainnetDefault) {
+    // Resolved first and replacing any catalog row of the same id, so neither the catalog nor an env URL can drop it to two registers.
+    const shortName = TIMP_MAINNET_DEFAULTS.modelId.slice(TIMP_MAINNET_DEFAULTS.modelId.lastIndexOf("/") + 1);
+    models = [
+      ...fromCatalog.filter((m) => m.id !== TIMP_MAINNET_DEFAULTS.modelId),
+      {
+        id: TIMP_MAINNET_DEFAULTS.modelId,
+        name: `🔒 ${shortName}`,
+        display_name: `🔒 ${shortName}`,
+        section: "private",
+        timp_enclave_url: TIMP_MAINNET_DEFAULTS.enclaveUrl,
+        timp_expected_mrtd: TIMP_MAINNET_DEFAULTS.expectedMrtd,
+        timp_expected_rtmr0: TIMP_MAINNET_DEFAULTS.expectedRtmr0,
+        timp_expected_rtmr1: TIMP_MAINNET_DEFAULTS.expectedRtmr1,
+        timp_expected_rtmr2: TIMP_MAINNET_DEFAULTS.expectedRtmr2,
+        timp_expected_rtmr3: TIMP_MAINNET_DEFAULTS.expectedRtmr3,
+        timp_require_all_registers: true,
+        timp_stream_supported: TIMP_MAINNET_DEFAULTS.streamSupported,
+      },
+    ];
+  }
+  if (!envUrl) return models;
+  const envModelId = env.FREEPI_TIMP_MODEL?.trim() || TIMP_MAINNET_DEFAULTS.modelId;
+  if (models.some((m) => m.id === envModelId)) return models;
   const parseList = (raw: string | undefined) => (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   return [
-    ...fromCatalog,
+    ...models,
     {
       id: envModelId,
       name: `🔒 ${envModelId.slice(envModelId.lastIndexOf("/") + 1)}`,
@@ -311,10 +336,30 @@ export function privateModelsFor(opts: LaunchOptions, env: Record<string, string
       section: "private",
       timp_enclave_url: envUrl,
       timp_expected_mrtd: parseList(env.FREEPI_TIMP_EXPECTED_MRTD),
+      timp_expected_rtmr0: parseList(env.FREEPI_TIMP_EXPECTED_RTMR0),
+      timp_expected_rtmr1: parseList(env.FREEPI_TIMP_EXPECTED_RTMR1),
+      timp_expected_rtmr2: parseList(env.FREEPI_TIMP_EXPECTED_RTMR2),
       timp_expected_rtmr3: parseList(env.FREEPI_TIMP_EXPECTED_RTMR3),
       timp_stream_supported: env.FREEPI_TIMP_STREAM === "1",
     },
   ];
+}
+
+/** Attestation policy per private model, as the local TIMP proxy enforces it. */
+export function timpTargetsFor(models: CatalogModel[]): TimpModelTarget[] {
+  return models
+    .filter((m) => Boolean(m.timp_enclave_url))
+    .map((m) => ({
+      modelId: m.id,
+      enclaveUrl: m.timp_enclave_url!,
+      expectedMrtd: m.timp_expected_mrtd,
+      expectedRtmr0: m.timp_expected_rtmr0,
+      expectedRtmr1: m.timp_expected_rtmr1,
+      expectedRtmr2: m.timp_expected_rtmr2,
+      expectedRtmr3: m.timp_expected_rtmr3,
+      requireAllRegisters: m.timp_require_all_registers,
+      streamSupported: m.timp_stream_supported,
+    }));
 }
 
 /** The completely free models the server is serving (it labels them FREE_LABEL), main section first in the server's order. */
@@ -1577,15 +1622,7 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
           upstreamBaseUrl: timpUpstreamBaseUrl,
           getUpstreamToken: () => timpExplicitToken || (timpSameOrigin ? auth.getJwt() : ""),
           upstreamHeaders: { "x-session-id": sessionId, "x-client-version": CLI_VERSION },
-          targets: privateModels
-            .filter((m) => Boolean(m.timp_enclave_url))
-            .map((m) => ({
-              modelId: m.id,
-              enclaveUrl: m.timp_enclave_url!,
-              expectedMrtd: m.timp_expected_mrtd,
-              expectedRtmr3: m.timp_expected_rtmr3,
-              streamSupported: m.timp_stream_supported,
-            })),
+          targets: timpTargetsFor(privateModels),
         })
       : undefined;
   launchOpts.timpProxy = timpProxy;

@@ -10,7 +10,7 @@
 // (127.0.0.1:0) for the `free-pi-private` provider:
 //   1. Directly fetches and verifies /v1/attestation?nonce=<32B> from the TIMP enclave
 //      (extracting live TLS peer SPKI SHA-256, parsing the Intel TDX v4/v5 quote body,
-//      checking report_data binding and pinned MRTD/RTMR3, and pinning e2ee_x25519_pubkey).
+//      checking report_data binding and pinned MRTD/RTMR0-3, and pinning e2ee_x25519_pubkey).
 //   2. Seals messages/tools/settings into TIMP-E2EE-v1 before forwarding to Freepi's
 //      /v1/chat/completions with x-ad-context: none so Freepi bills credits without ever
 //      seeing plaintext prompts, tool calls, or completions.
@@ -30,6 +30,10 @@ const TDX_TEE_TYPE = 0x00000081;
 const TDX_ATT_KEY_ECDSA_P256 = 2;
 /** Official Intel SGX Root CA SHA-256 fingerprint (used for Intel TDX/SGX DCAP PCK certificate chains). */
 export const INTEL_SGX_ROOT_CA_SHA256 = "44a0196b2b99f889b8e149e95b807a350e7424964399e885a7cbb8ccfab674d3";
+// Intel's TD quoting enclave, from the signed TD QE identity (id TD_QE):
+// https://api.trustedservices.intel.com/tdx/certification/v4/qe/identity
+const TD_QE_MRSIGNER = "dc9e2a7c6f948f17474e34a7fc43ed030f7c1563f1babddf6340c82e0e54a8c5";
+const TD_QE_ISVPRODID = 2;
 const P256_SPKI_PREFIX = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d03010703420004", "hex");
 const MAX_LOCAL_BODY_BYTES = 8 * 1024 * 1024;
 
@@ -236,6 +240,8 @@ export interface ParsedTdxQuote {
   rtmr1: string;
   rtmr2: string;
   rtmr3: string;
+  /** TD_ATTRIBUTES.DEBUG: the host can read and write a debug TD's memory. */
+  debug: boolean;
   reportData: Buffer;
 }
 
@@ -283,6 +289,7 @@ export function parseTdxQuoteBody(quoteBytes: Buffer): ParsedTdxQuote {
   return {
     version,
     teeType,
+    debug: (body[120]! & 1) === 1, // td_attributes (bytes 120..128), TUD.DEBUG
     mrtd: body.subarray(136, 184).toString("hex"),
     rtmr0: body.subarray(328, 376).toString("hex"),
     rtmr1: body.subarray(376, 424).toString("hex"),
@@ -380,6 +387,14 @@ export function verifyTdxQuoteSignature(
   if (!cryptoVerify("sha256", qeReport, { key: certs[0]!.publicKey, dsaEncoding: "ieee-p1363" }, qeReportSig)) {
     throw new Error("TDX QE report signature verification failed against PCK leaf certificate");
   }
+  // Any enclave on the platform can get a PCK-signed report, so require Intel's own quoting enclave.
+  // SGX report body: attributes at 48 (DEBUG = 0x02), MRSIGNER at 128, ISVPRODID at 256.
+  if (qeReport.subarray(128, 160).toString("hex") !== TD_QE_MRSIGNER || qeReport.readUInt16LE(256) !== TD_QE_ISVPRODID) {
+    throw new Error("TDX QE report is not from Intel's TD quoting enclave (MRSIGNER / ISVPRODID mismatch)");
+  }
+  if (qeReport[48]! & 0x02) {
+    throw new Error("TDX quoting enclave is running in debug mode");
+  }
   for (let i = 0; i < certs.length - 1; i++) {
     if (!certs[i]!.verify(certs[i + 1]!.publicKey)) {
       throw new Error(`TDX certificate chain verification failed at link ${i} -> ${i + 1}`);
@@ -428,9 +443,22 @@ export function computeAttestationReportData(
 export interface EnclaveAttestationPolicy {
   enclaveUrl: string;
   expectedMrtd?: ReadonlyArray<string>;
+  expectedRtmr0?: ReadonlyArray<string>;
+  expectedRtmr1?: ReadonlyArray<string>;
+  expectedRtmr2?: ReadonlyArray<string>;
   expectedRtmr3?: ReadonlyArray<string>;
+  /** Refuse unless all five registers are pinned. MRTD and RTMR3 are always required. */
+  requireAllRegisters?: boolean;
   expectedModelId?: string;
 }
+
+const REGISTER_PINS = [
+  ["mrtd", "expectedMrtd"],
+  ["rtmr0", "expectedRtmr0"],
+  ["rtmr1", "expectedRtmr1"],
+  ["rtmr2", "expectedRtmr2"],
+  ["rtmr3", "expectedRtmr3"],
+] as const;
 
 export interface VerifiedEnclaveProof {
   enclaveUrl: string;
@@ -439,6 +467,9 @@ export interface VerifiedEnclaveProof {
   tlsSpkiSha256: string;
   e2eePubkeyHex: string;
   mrtd: string;
+  rtmr0: string;
+  rtmr1: string;
+  rtmr2: string;
   rtmr3: string;
   gpuEvidenceCollected: boolean;
   verifiedAtIso: string;
@@ -567,12 +598,20 @@ export async function fetchEnclaveAttestationDirect(
 
 /**
  * Directly verify a TIMP enclave's TDX attestation report, TLS SPKI binding, measurement
- * pins (MRTD / RTMR3), and attested E2EE X25519 public key.
+ * pins (MRTD / RTMR0-3), and attested E2EE X25519 public key.
  */
 export async function verifyEnclaveAttestation(
   policy: EnclaveAttestationPolicy & { trustedRootFingerprints?: readonly string[] },
   fetcher: AttestationFetcher = fetchEnclaveAttestationDirect,
 ): Promise<VerifiedEnclaveProof> {
+  // Checked before any network call: an incomplete policy never verifies.
+  for (const [register, field] of REGISTER_PINS) {
+    const required = policy.requireAllRegisters || register === "mrtd" || register === "rtmr3";
+    if (required && !policy[field]?.length) {
+      const envVar = `FREEPI_TIMP_EXPECTED_${register.toUpperCase()}`;
+      throw new Error(`TIMP attestation policy missing required ${field} pin(s) (env ${envVar} for an env-configured enclave)`);
+    }
+  }
   const challenge = randomBytes(32);
   const { report, peerTlsSpkiSha256 } = await fetcher(policy.enclaveUrl, challenge.toString("hex"));
 
@@ -599,21 +638,19 @@ export async function verifyEnclaveAttestation(
   verifyTdxQuoteSignature(quoteBytes, { trustedRootFingerprints: policy.trustedRootFingerprints });
   const parsed = parseTdxQuoteBody(quoteBytes);
 
+  if (parsed.debug) {
+    throw new Error("TIMP TDX quote is from a debug-mode TD");
+  }
+
   const expectedReportData = computeAttestationReportData(meterAddress, peerTlsSpkiSha256, challenge);
   if (!bytesEqual(parsed.reportData.subarray(0, 32), expectedReportData)) {
     throw new Error("TIMP TDX quote report_data does not match (meter, live TLS SPKI, nonce)");
   }
 
-  if (policy.expectedMrtd && policy.expectedMrtd.length > 0) {
-    const allowed = new Set(policy.expectedMrtd.map(normalizeHex));
-    if (!allowed.has(parsed.mrtd)) {
-      throw new Error(`TIMP TDX MRTD mismatch: got ${parsed.mrtd}`);
-    }
-  }
-  if (policy.expectedRtmr3 && policy.expectedRtmr3.length > 0) {
-    const allowed = new Set(policy.expectedRtmr3.map(normalizeHex));
-    if (!allowed.has(parsed.rtmr3)) {
-      throw new Error(`TIMP TDX RTMR3 mismatch: got ${parsed.rtmr3}`);
+  for (const [register, field] of REGISTER_PINS) {
+    const pins = policy[field];
+    if (pins?.length && !pins.map(normalizeHex).includes(parsed[register])) {
+      throw new Error(`TIMP TDX ${register.toUpperCase()} mismatch: got ${parsed[register]}`);
     }
   }
 
@@ -632,6 +669,9 @@ export async function verifyEnclaveAttestation(
     tlsSpkiSha256: peerTlsHex,
     e2eePubkeyHex,
     mrtd: parsed.mrtd,
+    rtmr0: parsed.rtmr0,
+    rtmr1: parsed.rtmr1,
+    rtmr2: parsed.rtmr2,
     rtmr3: parsed.rtmr3,
     gpuEvidenceCollected: gpuCollected,
     verifiedAtIso: new Date().toISOString(),
@@ -640,12 +680,9 @@ export async function verifyEnclaveAttestation(
 
 // ------------------------------------------------------------------ Local loopback blind-proxy shim for free-pi-cli
 
-export interface TimpModelTarget {
+export interface TimpModelTarget extends EnclaveAttestationPolicy {
   /** Catalog model id sent to Freepi (or upstream OpenAI proxy). */
   modelId: string;
-  enclaveUrl: string;
-  expectedMrtd?: ReadonlyArray<string>;
-  expectedRtmr3?: ReadonlyArray<string>;
   /** Whether upstream supports streaming TIMP-E2EE-CHUNK-v1 SSE; false forces stream:false upstream and synthesizes SSE locally. */
   streamSupported?: boolean;
 }
@@ -780,16 +817,15 @@ export async function startTimpE2eeProxy(opts: TimpE2eeProxyOptions): Promise<Ti
   const upstreamUrl = opts.upstreamBaseUrl.replace(/\/+$/, "") + "/chat/completions";
 
   async function ensureVerified(target: TimpModelTarget): Promise<VerifiedEnclaveProof> {
-    const key = target.enclaveUrl.replace(/\/+$/, "");
+    const { modelId: _modelId, streamSupported: _stream, ...policy } = target;
+    policy.enclaveUrl = policy.enclaveUrl.replace(/\/+$/, "");
+    // Keyed by the whole policy, so a model with weaker pins never vouches for a stricter one on the same enclave.
+    const key = JSON.stringify(policy);
     const cached = proofByEnclave.get(key);
     if (cached) return cached;
     let pending = inflightAttestation.get(key);
     if (!pending) {
-      pending = verifyImpl({
-        enclaveUrl: key,
-        expectedMrtd: target.expectedMrtd,
-        expectedRtmr3: target.expectedRtmr3,
-      }).then(
+      pending = verifyImpl(policy).then(
         (proof) => {
           proofByEnclave.set(key, proof);
           inflightAttestation.delete(key);

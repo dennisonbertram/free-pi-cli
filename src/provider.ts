@@ -118,6 +118,11 @@ export interface CatalogModel {
   timp_enclave_url?: string;
   timp_expected_mrtd?: string[];
   timp_expected_rtmr3?: string[];
+  /** Set by the CLI (env or built-in mainnet defaults); the server catalog does not send these. */
+  timp_expected_rtmr0?: string[];
+  timp_expected_rtmr1?: string[];
+  timp_expected_rtmr2?: string[];
+  timp_require_all_registers?: boolean;
   timp_stream_supported?: boolean;
 }
 

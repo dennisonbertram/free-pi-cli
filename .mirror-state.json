@@ -367,7 +367,7 @@
     "src/vendor/shared/credits.ts": "d69765a260888c73b84406420c8669970a92827262b7f8f18097c88f90bea8bf",
     "src/vendor/shared/errors.ts": "8227c1f6c12b70357bd1230f23092d0726c7caa69c5d1f72d14fce96248ea224",
     "src/vendor/shared/hive.ts": "d5b2152ee712e89fa3543fb15636407719f2f8f1da401609a58b7f260133b5d4",
-    "src/vendor/shared/install-command.ts": "00519ca1bca0bddc9bf5ddbafd1bab6fc96628d2ed43b923803197dedd746c08",
+    "src/vendor/shared/install-command.ts": "6317aaf40aa77873f7a436cebac32c409233c83ed993f57b61b373b0ea38b760",
     "src/vendor/shared/money.ts": "624dad650742774d2f81971060f6c536ad0f0fa549b3b2dc2fc127c780601ad0",
     "src/vendor/shared/plans.test.ts": "5ea0c2b1b68706f475a628d1e9f2340d38ce0563b0ee5d9626b9c72aee954a1b",
     "src/vendor/shared/plans.ts": "235dba2ebf1287913c070b7660fd3d088c2a9a0360b8e36a35859e5bfe182557",

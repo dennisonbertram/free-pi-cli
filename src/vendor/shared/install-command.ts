@@ -2,7 +2,7 @@
 // barrel import) so the web app can pull it in through the narrow
 // "@freepi/shared/install-command" subpath. Mirrored to the public CLI repo.
 import { parseReferralCode } from "./referral-code";
-import { parseSignupSrc } from "./signup-src";
+import { parseSignupSrc, SIGNUP_SRC_MAX } from "./signup-src";
 import { parseStcSrc } from "./send-to-computer";
 
 /** Where `?ref=<code>` lands. The code is only ever shown inside the CLI. */
@@ -50,16 +50,29 @@ export function installCommand(opts: { ref?: string | null; src?: string | null;
   return parts.join(" ");
 }
 
+const UTM_CAMPAIGN_SAFE = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
+
+/** Combines valid `utm_source` and optional `utm_campaign` into a single `signup_src` within `SIGNUP_SRC_MAX`. */
+function parseUtmSrc(rawSource: string | null, rawCampaign: string | null): string | undefined {
+  const source = parseSignupSrc(rawSource);
+  if (!source) return undefined;
+  const campaign = typeof rawCampaign === "string" ? rawCampaign.trim() : "";
+  if (!campaign || !UTM_CAMPAIGN_SAFE.test(campaign)) return source;
+  if (source.length >= SIGNUP_SRC_MAX - 1) return source;
+  const combined = `${source}-${campaign}`.toLowerCase().slice(0, SIGNUP_SRC_MAX);
+  return parseSignupSrc(combined) ?? source;
+}
+
 /**
  * The valid `?ref=` / `?src=` / `?stc=` / `?model=` values in a URL query string; anything invalid is left out.
- * `?utm_source=` stands in for `?src=` so standard campaign links are counted without extra work.
+ * `?utm_source=` (plus optional `?utm_campaign=`) stands in for `?src=` so standard campaign links are counted without extra work.
  * `?stc=<8 hex>` becomes `src=stc_<code>` (not `--ref`) so a share never looks like an invite.
  */
 export function parseAttribution(search: string): { ref?: string; src?: string; model?: string } {
   const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
   return {
     ref: parseReferralCode(params.get("ref")),
-    src: parseSignupSrc(params.get("src")) ?? parseSignupSrc(params.get("utm_source")) ?? parseStcSrc(params.get("stc")),
+    src: parseSignupSrc(params.get("src")) ?? parseUtmSrc(params.get("utm_source"), params.get("utm_campaign")) ?? parseStcSrc(params.get("stc")),
     model: parseInstallModel(params.get("model")),
   };
 }

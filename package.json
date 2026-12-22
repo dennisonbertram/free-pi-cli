@@ -1,6 +1,6 @@
 {
   "name": "free-pi-cli",
-  "version": "0.6.44",
+  "version": "0.6.45",
   "description": "Free AI coding agent for your terminal. Ads and a daily free allowance pay for the models; sign in with GitHub and run npx free-pi-cli.",
   "keywords": [
     "coding agent",
@@ -24,7 +24,8 @@
   },
   "type": "module",
   "bin": {
-    "free-pi-cli": "./dist/index.js"
+    "free-pi-cli": "./dist/index.js",
+    "free-cli-pi-webui": "./dist/webui-server.js"
   },
   "files": [
     "dist",
@@ -35,10 +36,11 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "build": "bun scripts/build.ts",
+    "build": "bun scripts/build.ts && bun scripts/build-webui.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit",
-    "prepublishOnly": "bun run build"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p webui",
+    "prepublishOnly": "bun run build",
+    "build:webui": "bun scripts/build-webui.ts"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "1.2.0",
@@ -49,9 +51,15 @@
   "devDependencies": {
     "@dennisonbertram/agent-drive": "0.6.2",
     "@types/bun": "^1.3.14",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
     "tweetnacl": "^1.0.3",
     "typebox": "^1.3.7",
-    "zod": "^4.4.3",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
   }
 }

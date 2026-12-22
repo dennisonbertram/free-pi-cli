@@ -11,8 +11,10 @@ export interface ClientVersionCheck {
   latest?: string;
   /** The server's minimum version; set on "block" so the update message can name it. */
   min?: string;
-  /** Server-reported active model to display (see /client-version). */
+  /** Server-reported active model to display (see /client-version). Display text, not an id. */
   model?: string;
+  /** Catalog id of the server's default model; `model` is only its label. */
+  defaultModel?: string;
   /** The selectable model catalog (id = request model, name = label). */
   models?: Array<{ id: string; name: string; section?: string; display_name?: string; access?: "free_unlimited" | "free" | "premium_only"; usage_x?: string | null; unavailable?: boolean; healthy?: boolean; vision?: boolean; checkpoint?: string; tier?: "regular" | "premium"; input_credits_per_mtok?: number; output_credits_per_mtok?: number }>;
   /** Optional one-line startup notice (e.g. a trial data-handling disclosure). */
@@ -46,11 +48,12 @@ export async function checkClientVersion(
     if (!res.ok) return { action: "ok", failed: true };
     const parsed = ClientVersionResponseSchema.safeParse(await res.json());
     if (!parsed.success) return { action: "ok", failed: true };
-    const { min, latest, model, models, notice, fusion, experiments, cost_experiment, whats_new } = parsed.data;
+    const { min, latest, model, default_model, models, notice, fusion, experiments, cost_experiment, whats_new } = parsed.data;
     // Only attach model/models/notice when present, so a plain {min,latest}
     // response still returns exactly {action,...} (keeps the shape minimal).
     const extra: {
       model?: string;
+      defaultModel?: string;
       models?: Array<{ id: string; name: string; section?: string; display_name?: string; access?: "free_unlimited" | "free" | "premium_only"; usage_x?: string | null; unavailable?: boolean; healthy?: boolean; vision?: boolean; checkpoint?: string; tier?: "regular" | "premium"; input_credits_per_mtok?: number; output_credits_per_mtok?: number }>;
       notice?: string;
       fusion?: { planner: string; executor: string };
@@ -59,6 +62,7 @@ export async function checkClientVersion(
       whatsNew?: ChangelogEntry[];
     } = {};
     if (model !== undefined) extra.model = model;
+    if (default_model !== undefined) extra.defaultModel = default_model;
     if (models !== undefined) extra.models = models;
     if (notice !== undefined) extra.notice = notice;
     if (fusion !== undefined) extra.fusion = fusion;

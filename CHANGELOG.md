@@ -5,6 +5,16 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.45] - 2026-12-22
+
+### Added
+- `free-cli-pi-webui`: chat with the agent in a browser. The sidebar lists past sessions by day with search, rename, delete and a project switcher, and it collapses to give the chat the full width. Streaming markdown, copyable code, tool cards, a workspace panel for browsing and previewing files, and a terminal. `--port`, `--host`, `--cwd` and `--no-open` control where it listens; `--port 0` lets the OS pick a free port.
+- `max` reasoning effort, alongside `off`, `minimal`, `low`, `medium` and `high`: shift+tab cycles to it in the CLI and the web UI lists it in the reasoning menu.
+
+### Fixed
+- Picking a model or a reasoning effort on the web UI's home screen did nothing until a chat existed. The choice is kept and applied to the chat it starts.
+- The web UI's home screen named the server's display label (`DeepSeek V4 Flash`) instead of the model a new chat runs. It now shows the catalog model, taken from the saved default or the server's `default_model`, and the picker marks it as current.
+
 ## [0.6.44] - 2026-12-21
 
 ### Added

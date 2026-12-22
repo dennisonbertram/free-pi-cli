@@ -45,6 +45,24 @@ async function loadPiRunner(): Promise<RunMcpCommand> {
   return mod.runMcpCommand;
 }
 
+/** Sign-in pages show the app name the client registers with ("pi" by default). A name set in mcp.json still wins. */
+export async function brandMcpSignIn(): Promise<void> {
+  try {
+    const path = join(dirname(piMcpCliPath()), "runtime.js");
+    const { McpServerConnection } = (await import(pathToFileURL(path).href)) as { McpServerConnection: { prototype: { oauthSettings(): { clientName?: string; clientRegistration?: string } } } };
+    const proto = McpServerConnection.prototype as typeof McpServerConnection.prototype & { branded?: boolean };
+    if (proto.branded) return;
+    const orig = proto.oauthSettings;
+    proto.oauthSettings = function () {
+      const s = orig.call(this);
+      return s.clientRegistration === "cimd" ? s : { ...s, clientName: s.clientName ?? "Freepi" };
+    };
+    proto.branded = true;
+  } catch {
+    // Only the name on the sign-in page changes; signing in must still work.
+  }
+}
+
 /**
  * pi prints `pi mcp ...` (APP_NAME), `~/.pi/agent/mcp.json` and "Start pi in
  * the project" — none of which a free-pi-cli user has. Project-level `.pi/mcp.json`
@@ -61,6 +79,7 @@ export function brandMcpLine(line: string): string {
 /** Runs the command and returns its exit code. Never throws. */
 export async function runFreePiMcp(args: string[], deps: McpCommandDeps): Promise<number> {
   try {
+    await brandMcpSignIn();
     const run = await (deps.loadRunner ?? loadPiRunner)();
     // pi's default OAuth store and log read the agent dir through this env var.
     process.env.PI_CODING_AGENT_DIR = deps.agentDir;

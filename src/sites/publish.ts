@@ -12,6 +12,8 @@ export interface PublishSiteDirOptions extends SitesClientOptions {
   name: string;
   dir: string;
   signal?: AbortSignal;
+  /** /share only: it scans the session text itself; the exported page holds it encoded, and its viewer code trips the scan. */
+  skipSecretScan?: boolean;
 }
 export interface ToolOutcome { ok: boolean; text: string; details: Record<string, unknown> }
 export const outcome = (ok: boolean, text: string, details: Record<string, unknown> = {}): ToolOutcome => ({ ok, text, details: { ok, ...details } });
@@ -86,7 +88,7 @@ export async function publishSiteDir(o: PublishSiteDirOptions): Promise<ToolOutc
   const { files, skipped } = read;
   if (!files.some((f) => f.path === "index.html")) return outcome(false, "The folder needs an index.html at its top level. Nothing was published.");
 
-  for (const f of files) {
+  for (const f of o.skipSecretScan ? [] : files) {
     if (!TEXT_TYPE.test(contentTypeFor(f.path)) && f.bytes.subarray(0, 8192).includes(0)) continue; // binary; a NUL byte does not hide a text file
     // Same detector and bound as the server's create_website scan (SECRET_SCAN_CAP, first hit wins).
     const text = f.bytes.subarray(0, SECRET_SCAN_CAP).toString("utf8");
@@ -113,10 +115,10 @@ export async function publishSiteDir(o: PublishSiteDirOptions): Promise<ToolOutc
     kind: "site",
     files: files.map((f) => ({ path: f.path, contentType: contentTypeFor(f.path), contentBase64: f.bytes.toString("base64") })),
   }, o.signal);
-  if (!res.ok) return outcome(false, `${res.text} Nothing was published.`, { code: res.code, suggestion: res.suggestion });
+  if (!res.ok) return outcome(false, `${res.text} Nothing was published.`, { code: res.code, status: res.status, suggestion: res.suggestion });
 
   const url = safeUrl(res.data.site?.url);
-  if (!url) return outcome(false, "Freepi sent an unexpected reply. Try again.");
+  if (!url) return outcome(false, "Freepi sent an unexpected reply. Try again.", { status: 200 });
   const collections = Object.entries(manifest?.collections ?? {}).map(([n, c]) => `${n} (${c.rule})`);
   const lines = [
     `Published "${o.name}" (version ${cleanText(String(res.data.versionId))}, ${res.data.created ? "new site" : "updated"}).`,

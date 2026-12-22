@@ -179,7 +179,7 @@ type AgentName = keyof typeof AGENTS;
 const isAgent = (name: unknown): name is AgentName => typeof name === "string" && Object.hasOwn(AGENTS, name);
 
 const PLANNER_WORKFLOW =
-  `Your plan will be carried out by parallel worker agents. When your exploration is done, call ${SUBMIT_PLAN_TOOL} ONCE with 1 to ${MAX_PARALLEL} independent tasks (title, task). Each task must be self-contained (name files and exact changes) and must not depend on another task's result. The workers run at the same time, so never add a task that tests, verifies or reviews another task's change: it would read the old files. A reviewer checks everything afterwards. No two tasks may edit the same file; use one task when the work is one change. Calling ${SUBMIT_PLAN_TOOL} is how you finish; do not write the plan as text instead.`;
+  `Your plan will be carried out by parallel worker agents. When your exploration is done, call ${SUBMIT_PLAN_TOOL} ONCE with 1 to ${MAX_PARALLEL} independent tasks (title, task). Each task must be self-contained (name files and exact changes) and must not depend on another task's result. The workers run at the same time, so never add a task that tests, verifies or reviews another task's change: it would read the old files. A reviewer checks everything afterwards. When the goal only asks to find, review, explain or answer something, every task must say to report its findings and change no files. No two tasks may edit the same file; use one task when the work is one change. Calling ${SUBMIT_PLAN_TOOL} is how you finish; do not write the plan as text instead.`;
 
 // ---------------------------------------------------------------------------
 // Extension
@@ -616,7 +616,7 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
         const actual = session.model;
         if (!actual || actual.provider !== provider || actual.id !== modelId) {
           session.dispose();
-          throw new Error(`could not start on ${provider}/${modelId}${actual ? ` (pi chose ${actual.provider}/${actual.id})` : ""}; no subagent was started`);
+          throw new Error(`could not start on ${provider}/${modelId}${actual ? ` (got ${actual.provider}/${actual.id})` : ""}; no subagent was started`);
         }
         const sub: Sub = { name: alloced.name, agent, session, modelId: actual.id, provider: actual.provider, running: false, started: false, pending: [], rec };
         rec.session = session;

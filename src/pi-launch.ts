@@ -23,6 +23,7 @@ import { createUsageToolExtension, USAGE_TOOL_NAME } from "./usage-tool";
 import { createStackToolExtension, STACK_TOOL_NAME } from "./stack-tool";
 import { createImageToolExtension, IMAGE_TOOL_NAME } from "./image-tool";
 import { CREATE_WEBSITE_TOOL_NAME, createSitesToolExtension, MANAGE_WEBSITES_TOOL_NAME } from "./sites-tool";
+import { createShareExtension, installShareHandler } from "./share";
 import { ARTIFACT_TOOL_NAME, createArtifactToolExtension } from "./artifact-tool";
 import { CHOICE_RULES, ASK_USER_TOOL_NAME, choiceEnabled, createChoiceToolExtension, type ChoiceArm } from "./choice-tool";
 import { getConfigPath } from "./paths";
@@ -107,11 +108,13 @@ import { createHiveExtension } from "./hive";
 import { createHerdrExtension } from "./herdr";
 import { createRemoteExtension } from "./remote";
 import { createShellSandbox, type ShellSandbox } from "./shell-sandbox";
+import { installPiWording } from "./pi-wording";
 import { patchResumeLine, reportHerdrDisplayName } from "./resume-line";
 import { installSafeUrlOpen } from "./safe-url-open";
 import { installRetryErrorCollapse, installRetryFailedLine } from "./retry-failed-line";
 import { installTuiPerfGuards } from "./tui-perf";
 import { chatCacheKey, sameKey } from "./chat-cache";
+import { brandMcpSignIn } from "./mcp-command";
 import { decideProjectTrustInteractive, projectTrustForCwd } from "./project-trust";
 import { formatLowAllowanceCard, suppressCardOnAllowanceMismatch, reportRefillCardShown, type RefillCardSession } from "./refill-card";
 import { getAllowanceCache, installModelAllowanceHandler, onAllowanceChange, updateAllowanceCache, allowanceLine } from "./allowance-counter";
@@ -1049,6 +1052,7 @@ export function buildRuntimeOptions(
     imageToolExtension,
     artifactToolExtension,
     sitesToolExtension,
+    createShareExtension({ apiBase: opts.baseUrl, getToken: () => auth.getJwt(), agentDir: opts.agentDir }),
     agentDriveToolExtension,
     visionToolExtension,
     createScreenshotToolExtension(),
@@ -1230,6 +1234,7 @@ process.env.PI_TELEMETRY = "0";
 // prints "To resume this session: pi --session <id>" straight to stdout and
 // then exits the process. See resume-line.ts.
 patchResumeLine(process.stdout);
+patchResumeLine(process.stderr);
 reportHerdrDisplayName();
 
 /**
@@ -1450,6 +1455,7 @@ export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { mo
   installModelAndThinkingPersistence(mode, runtime as { session?: object }, opts.agentDir);
   p.bigTurn?.attach(mode as never);
   installBugHandler(mode, { baseUrl: opts.baseUrl, getToken: () => auth.getJwt() });
+  installShareHandler(mode, { apiBase: opts.baseUrl, getToken: () => auth.getJwt(), agentDir: opts.agentDir });
   installLoginHandler(mode, loginOptions(opts, auth, p.onLogin));
   installImportHandler(mode, {
     baseUrl: opts.baseUrl,
@@ -1470,6 +1476,7 @@ export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { mo
     return s && !s.guest && typeof s.premium === "number" ? allowanceLine(s) : undefined;
   });
   installSafeUrlOpen(mode, p.openUrl);
+  installPiWording(mode);
   installRetryFailedLine(mode);
   installFooterRightAlign(mode, () => {
     const session = (mode as { session?: InstallPiPatchesOptions["runtime"]["session"] }).session ?? runtime.session;
@@ -1513,6 +1520,7 @@ export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { mo
 }
 
 export async function launchPi(opts: LaunchOptions): Promise<string> {
+  await brandMcpSignIn();
   installSessionResilience();
   const cwd = process.cwd();
   const sessionDir = getSessionDir(cwd, opts.agentDir);

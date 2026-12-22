@@ -6,11 +6,10 @@
 export const FREE_PI_DOCS = `# Freepi
 
 ## What Freepi is
-Freepi is a free, ad-supported distribution of the pi coding agent.
+Freepi is a free, ad-supported coding agent for your terminal.
 You run \`npx -y free-pi-cli@latest\`, sign in on freepi.ai (GitHub recommended; Google or email work too), and get free inference with
 exciting models. Ads shown in the terminal pay for it. You never handle a
-model API key. Config and the sign-in token live under \`~/.free-pi/agent\`,
-separate from any \`~/.pi/agent\` install.
+model API key. Config and the sign-in token live under \`~/.free-pi/agent\`.
 
 ## Ads and your data
 Ads render in the terminal, in a framed card. Some ads come from Gravity, a

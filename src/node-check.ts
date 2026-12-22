@@ -31,7 +31,7 @@ export function zstdSupportError(
   return [
     `free-pi-cli can't run on Node ${nodeVersion}.`,
     ``,
-    `The pi agent needs Node with zstd support (Node >= 22.15, or >= 23.8 on the`,
+    `Freepi needs Node with zstd support (Node >= 22.15, or >= 23.8 on the`,
     `Current line) — older Node crashes mid-request inside the agent. Upgrade Node:`,
     ``,
     upgradeCmd,

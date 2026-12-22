@@ -141,7 +141,13 @@ export function registerBugAutocomplete(pi: ExtensionAPI): void {
                   ? { ...i, description: LOGIN_DESCRIPTION }
                   : i.label === i.value && i.value === "import"
                     ? { ...i, description: IMPORT_DESCRIPTION }
-                    : i,
+                    : i.label === i.value && i.value === "quit"
+                      ? { ...i, description: "Quit Freepi" }
+                      : i.label === i.value && i.value === "changelog"
+                        ? { ...i, description: "Show what's new in Freepi" }
+                        : i.label === i.value && i.value === "share"
+                          ? { ...i, description: "Share this session as a web page" }
+                          : i,
             ),
           }
         );

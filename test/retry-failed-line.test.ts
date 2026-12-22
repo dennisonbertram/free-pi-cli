@@ -45,13 +45,7 @@ test("other errors pass through unchanged", () => {
   expect(calls).toEqual(["error:Something else", "error:Retry failed later"]);
 });
 
-test("crash warning names free-pi-cli, not pi", () => {
-  const { mode, calls } = fake();
-  mode.showWarning("pi crashed on 11/11/2026 (boom). Run /bug to report it.");
-  expect(calls).toEqual(["warning:free-pi-cli crashed on 11/11/2026 (boom). Run /bug to report it."]);
-});
-
-test("trust warning says restart free-pi-cli", () => {
+test("trust warning says restart Freepi", () => {
   const children: { build?: () => string }[] = [{ build: () => "old" }];
   const mode = {
     showError() {},
@@ -64,7 +58,7 @@ test("trust warning says restart free-pi-cli", () => {
   installRetryFailedLine(mode);
   mode.renderProjectTrustWarningIfNeeded();
   expect(children[0].build!()).toBe("old");
-  expect(children[1].build!()).toBe("not trusted. Use /trust, then restart free-pi-cli.");
+  expect(children[1].build!()).toBe("not trusted. Use /trust, then restart Freepi.");
 });
 
 test("bug hint says Freepi", () => {

@@ -4,11 +4,11 @@
 
 **A free AI coding agent for your terminal — zero setup, no API key, no credit card.**
 
-Freepi runs the [pi](https://github.com/earendil-works/pi) coding agent with free hosted model access. Signed-in CLI users get **unlimited free DeepSeek V4.1 Flash** (limited time), and other models draw on a daily free allowance. Ads shown in the terminal and free-tier session data pay for inference, so you never configure a model API key.
+Freepi is a coding agent with free hosted model access. Signed-in CLI users get **unlimited free DeepSeek V4.1 Flash** (limited time), and other models draw on a daily free allowance. Ads shown in the terminal and free-tier session data pay for inference, so you never configure a model API key.
 
 ## Install and run
 
-Requires **Node 22.15 or newer** (23.8+ on the Current line; `/reverse-engineer-anything` requires Node 22.19+, 24.11+, or 26+). The command is `free-pi-cli`, not `pi`.
+Requires **Node 22.15 or newer** (23.8+ on the Current line; `/reverse-engineer-anything` requires Node 22.19+, 24.11+, or 26+). The command is `free-pi-cli`.
 
 ### macOS & Linux
 
@@ -101,7 +101,7 @@ Freepi strips secrets on your machine and asks before sending the summary.
 
 ## Flags & slash commands
 
-Run `npx -y free-pi-cli@latest` again anytime and you stay signed in. Settings and credentials live in `~/.free-pi/agent`, separate from any existing `~/.pi/agent`.
+Run `npx -y free-pi-cli@latest` again anytime and you stay signed in. Settings and credentials live in `~/.free-pi/agent`.
 
 - **Session flags:** `-c` / `--continue` (or `--resume`) resumes the last session, `--new` starts fresh, `--session <id>` resumes a specific session, `--import [claude|codex|opencode]` imports an external session.
 - **Auth & billing flags:** `--device-login` uses GitHub device flow instead of a browser (ideal over SSH), `--redeem <code>` redeems a credit code, `--ref <code>` / `--src <channel>` record attribution.

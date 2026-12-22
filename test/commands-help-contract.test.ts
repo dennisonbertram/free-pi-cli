@@ -133,6 +133,7 @@ describe("slash-command registration & /help contract", () => {
       "referrals",
       "feedback",
       "whats-new",
+      "unshare",
       "update",
       "copy-code",
       "rename",

@@ -5,6 +5,26 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.44] - 2026-12-21
+
+### Added
+- `/tasks` (also `/subagents`): a full-screen view of every subagent in the session, with its task, steps, tool calls and live output. Press `x` twice to cancel one agent while the others keep working.
+- Every subagent works from a checklist. Its row shows how many steps are done, and the card shows how much of the swarm is finished.
+- `/tasks hide` replaces the subagent card with one line below the input that counts the agents; `/tasks show` brings it back. The choice is remembered.
+- Swarms of up to 16 subagents in one call. Four run at a time and the rest wait their turn.
+- `/share` publishes the session as a web page and prints its link, with no GitHub CLI needed. `/unshare` takes the sessions shared from this computer down.
+
+### Changed
+- The subagent card lists the whole swarm from the start, in a fixed order, each agent with a short title, time and tokens. Finished rows say what the agent did.
+- `/changelog` shows Freepi's release notes, `/export` names its file `freepi-session-…`, and warnings, crash messages and MCP sign-in pages say Freepi.
+
+### Fixed
+- Queued agents were hidden and finished ones disappeared from the card while a swarm ran.
+- Pressing Esc, or a swarm where every agent failed, dropped the card and showed only the first agent.
+- Two swarms started in the same turn showed each other's agents.
+- A workflow asked only to find or explain something could edit files, and its plan could include a check that ran next to the change it was checking.
+- The card could be wider than a very narrow terminal.
+
 ## [0.6.43] - 2026-12-21
 
 ### Added

@@ -1,12 +1,10 @@
 import { isByoModel } from "@freepi/pi-ads";
 import { createLineClamp } from "./footer-align";
+import { rewordPiText } from "./pi-wording";
 // pi prints "Error: Retry failed after N attempts: <cause>" when automatic retries run out, directly under the
 // inline error it already showed for the last attempt. The cause is always kept: the tool view cuts error rows at
 // terminal width, so the first line may not have shown all of it.
 const RETRY_FAILED = /^Retry failed after (\d+) attempts?: ([\s\S]*)$/;
-// This file also rewords pi's own warnings that name "pi" (users run free-pi-cli and have no pi binary).
-const CRASH_WARNING = /^\S+ crashed on /;
-const PRODUCT = "free-pi-cli";
 
 type Child = { build?: () => string };
 type Mode = {
@@ -30,9 +28,6 @@ export function installRetryFailedLine(mode: object): void {
     m.showWarning(`Gave up after ${tries}: ${cause}`);
   };
 
-  const warn = m.showWarning.bind(m);
-  m.showWarning = (msg: string) => warn(typeof msg === "string" ? msg.replace(CRASH_WARNING, `${PRODUCT} crashed on `) : msg);
-
   // These notices are added straight to the chat (not through showWarning); reword the new line's text builder.
   for (const name of ["renderProjectTrustWarningIfNeeded", "suggestBugReport"] as const) {
     const orig = m[name]?.bind(m);
@@ -44,14 +39,10 @@ export function installRetryFailedLine(mode: object): void {
       orig();
       for (const child of m.chatContainer?.children?.slice(before) ?? []) {
         const build = child.build;
-        if (typeof build === "function") child.build = () => reword(build.call(child));
+        if (typeof build === "function") child.build = () => rewordPiText(build.call(child));
       }
     };
   }
-}
-
-function reword(text: string): string {
-  return text.replace(/restart pi\./, `restart ${PRODUCT}.`).replace(/looks like a pi bug/, "looks like a Freepi bug");
 }
 
 // pi prints one "Error: <cause>" row per failed attempt while it retries, so one outage shows the same line four

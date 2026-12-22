@@ -11,6 +11,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.44",
+    highlights: [
+      "Run up to 16 subagents in one go and follow them all: each one shows its checklist progress, and /tasks opens any of them live.",
+      "/tasks hide swaps the subagent card for a one-line count.",
+      "/share publishes your session as a web page with a link to send. /unshare takes it down.",
+    ],
+  },
+  {
     version: "0.6.43",
     highlights: [
       "When a chosen model has no healthy route or needs credits, Freepi explains why and offers one keypress to switch to a healthy free model and retry your prompt.",
@@ -429,7 +437,7 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
     version: "0.3.0",
     highlights: [
-      "Upgraded the underlying pi agent engine to 1.2.0.",
+      "Upgraded the underlying agent engine.",
       "/bug now sends reports to the Freepi team.",
       "`npx free-pi-cli --session <id>` resumes a session again.",
     ],
@@ -493,7 +501,7 @@ export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
     version: "0.2.11",
     highlights: [
-      "Out of free usage? You can now buy more — $5 or $10 packs, card or USDC. Ask pi to \"buy credits\" or follow the link in the out-of-usage notice.",
+      "Out of free usage? You can now buy more — $5 or $10 packs, card or USDC. Ask Freepi to \"buy credits\" or follow the link in the out-of-usage notice.",
       "The out-of-usage notice now comes from the server, and `free_pi_usage` shows your purchased balance.",
     ],
   },

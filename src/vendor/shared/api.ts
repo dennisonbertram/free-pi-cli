@@ -554,11 +554,17 @@ export const AD_CONTEXT_MAX_CHARS = 1000;
 // Gravity only the generic placeholder message.
 export const AD_CONTEXT_OPT_OUT = "none";
 
+// "direct" on /ads/next: this client reports ad clicks itself (`clicked` on POST /ads/impression), so a Gravity ad's click_url
+// is Gravity's own address. Gravity forbids sending clicks through another domain. Without it, click_url is our /c/ redirect.
+export const AD_CLICKS_HEADER = "x-ad-clicks";
+
 export const AdImpressionRequestSchema = z.object({
   ad_id: z.string(),
   click_token: z.string(),
   // true = the client already fired the Gravity impression pixel itself.
   imp_fired: z.boolean().optional(),
+  // true = the user clicked the ad and the client opened its click_url (see AD_CLICKS_HEADER).
+  clicked: z.boolean().optional(),
 });
 export type AdImpressionRequest = z.infer<typeof AdImpressionRequestSchema>;
 /** POST /ads/impression: the render is recorded (a repeat answers the same). */

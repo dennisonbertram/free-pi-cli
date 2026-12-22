@@ -62,6 +62,7 @@ import type { VerifiedEnclaveProof } from "./timp-e2ee";
 import { registerGoalMode, type GoalModeOptions } from "./goal-mode";
 import { discoverExternalAgents, formatAgentsList, type ExternalAgentDiscovery } from "./external-agents";
 import { DREAM_DESCRIPTION, runDreamCommand } from "./dream";
+import { SHIP_DESCRIPTION, runShipCommand } from "./ship";
 import { countUnreviewedSessions } from "./dream-extract";
 import { getRepoDreamState, markDreamNudged, shouldNudgeDream } from "./dream-state";
 
@@ -1311,6 +1312,12 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
       pi.registerCommand("reverse-engineer-anything", {
         description: "Load reverse-engineering tools (REA: binaries, apps, APKs, websites) for this session.",
         handler: async (_args, ctx) => loadRea(pi, opts, ctx),
+      });
+      pi.registerCommand("ship", {
+        description: SHIP_DESCRIPTION,
+        handler: async (args, ctx) => {
+          await runShipCommand(pi, args, ctx);
+        },
       });
       pi.registerCommand("dream", {
         description: DREAM_DESCRIPTION,

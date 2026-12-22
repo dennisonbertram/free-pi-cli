@@ -12,6 +12,7 @@ import {
 import { resetAllowanceCache, updateAllowanceCache } from "../src/allowance-counter";
 import { buildRuntimeOptions, type LaunchOptions } from "../src/pi-launch";
 import { type CatalogModel, PROVIDER_NAME } from "../src/provider";
+import type { SubagentToolDetails } from "../src/subagent-card";
 
 const tmp = (p: string) => mkdtempSync(join(tmpdir(), p));
 const frame = (c: unknown) => `data: ${JSON.stringify(c)}\n\n`;
@@ -117,12 +118,12 @@ afterEach(() => {
   resetAllowanceCache();
 });
 
-async function parentSession(baseUrl: string, models: CatalogModel[], sessionId: string, fusion?: LaunchOptions["fusion"]) {
+async function parentSession(baseUrl: string, models: CatalogModel[], sessionId: string, fusion?: LaunchOptions["fusion"], sessionManager?: SessionManager) {
   const opts: LaunchOptions = { baseUrl, jwt: "test-jwt", agentDir: tmp("fp-sub-agentdir-"), models, fusion };
   const cwd = tmp("fp-sub-cwd-");
   const { settingsManager, resourceLoaderOptions, tools } = buildRuntimeOptions(opts, sessionId);
   const services = await createAgentSessionServices({ cwd, agentDir: opts.agentDir, settingsManager, resourceLoaderOptions });
-  const { session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory(cwd), tools: [...tools] });
+  const { session } = await createAgentSessionFromServices({ services, sessionManager: sessionManager ?? SessionManager.inMemory(cwd), tools: [...tools] });
   await session.bindExtensions({});
   cleanup.push(() => session.dispose());
   // The extension's `subs` registry is populated when its factory binds — a
@@ -138,7 +139,7 @@ const subOf = (seen: Seen[]) => seen.filter((s) => s.sub);
 const parentOf = (seen: Seen[]) => seen.filter((s) => !s.sub);
 
 /** The registered `subagent` ToolDefinition, so a test can call execute() directly with a minimal tool ctx. */
-type SubagentTool = { execute: (id: string, params: unknown, signal?: AbortSignal, onUpdate?: unknown, ctx?: unknown) => Promise<{ content: { type: string; text: string }[] }> };
+type SubagentTool = { execute: (id: string, params: unknown, signal?: AbortSignal, onUpdate?: unknown, ctx?: unknown) => Promise<{ content: { type: string; text: string }[]; isError?: boolean; details?: SubagentToolDetails }> };
 const subagentTool = (session: { getToolDefinition: (name: string) => unknown }) => session.getToolDefinition("subagent") as SubagentTool;
 const toolCtx = (session: { cwd: string }) => ({ model: { provider: PROVIDER_NAME, id: "particle" }, cwd: session.cwd, isProjectTrusted: () => true });
 /** The subagent tool's toolResult message in session history — pi marks it isError when execute() throws. */
@@ -423,16 +424,18 @@ describe("subagent tool: failed child shows friendly error", () => {
   }, 20_000);
 });
 
-describe("subagent tool: an all-failed call throws, so pi marks it isError and the row shows a failure mark", () => {
-  test("a single run that fails makes execute() reject with the run's ' - failed' text and its error", async () => {
+describe("subagent tool: an all-failed call is an error result that keeps its card details", () => {
+  test("a single run that fails returns isError with the run's ' - failed' text, its error and a failed card row", async () => {
     const stub = startStub(() =>
       new Response(JSON.stringify({ code: "unauthorized", message: "invalid or expired token", type: "free_pi_error" }), { status: 401, headers: { "content-type": "application/json" } }),
     );
     cleanup.push(() => stub.server.stop(true));
     const session = await parentSession(stub.baseUrl, PARTICLE, "sess-exec-fail");
-    const run = subagentTool(session).execute("c1", { agent: "worker", task: "do it" }, undefined, undefined, toolCtx(session));
-    await expect(run).rejects.toThrow(/worker-1 \(worker\) - failed/);
-    await expect(run).rejects.toThrow(/sign-in has expired/);
+    const run = await subagentTool(session).execute("c1", { agent: "worker", task: "do it" }, undefined, undefined, toolCtx(session));
+    expect(run.isError).toBe(true);
+    expect(run.content[0]!.text).toMatch(/worker-1 \(worker\) - failed/);
+    expect(run.content[0]!.text).toMatch(/sign-in has expired/);
+    expect(run.details!.runs[0]).toMatchObject({ name: "worker-1", status: "failed", task: "do it" });
   }, 20_000);
 
   test("a parallel call with one ok and one failed run still resolves with both sections", async () => {
@@ -456,14 +459,15 @@ describe("subagent tool: an all-failed call throws, so pi marks it isError and t
     expect(text).toContain("sign-in has expired");
   }, 20_000);
 
-  test("a refused call (subagents_unavailable) rejects with the server's refusal message", async () => {
+  test("a refused call (subagents_unavailable) is an error with the server's refusal message", async () => {
     const stub = startStub(() =>
       new Response(JSON.stringify({ code: "subagents_unavailable", message: "Refusal wording from the server." }), { status: 403, headers: { "content-type": "application/json" } }),
     );
     cleanup.push(() => stub.server.stop(true));
     const session = await parentSession(stub.baseUrl, PARTICLE, "sess-exec-refused");
-    const run = subagentTool(session).execute("c1", { agent: "worker", task: "do it" }, undefined, undefined, toolCtx(session));
-    await expect(run).rejects.toThrow("Refusal wording from the server.");
+    const run = await subagentTool(session).execute("c1", { agent: "worker", task: "do it" }, undefined, undefined, toolCtx(session));
+    expect(run.isError).toBe(true);
+    expect(run.content[0]!.text).toContain("Refusal wording from the server.");
   }, 20_000);
 
   test("a failed call's thrown message reaches the model as the tool-result text, marked isError", async () => {
@@ -601,7 +605,8 @@ describe("send_message", () => {
       // The resumed turn must still be able to call its tools: a session
       // reopened after dispose loses read/bash with a stale extension ctx
       // (Astra finding 2), which a text-only resume never exercises.
-      if (r.n === 1) return h.call("ls", { path: "." });
+      if (r.n === 1) return h.call("checklist", { steps: ["look", "answer"] });
+      if (r.n === 2) return h.call("ls", { path: "." });
       return h.say(r.n === 0 ? "first answer" : "second answer");
     });
     cleanup.push(() => stub.server.stop(true));
@@ -609,13 +614,13 @@ describe("send_message", () => {
     writeFileSync(join(session.cwd, "marker-reopen.txt"), "x");
     await session.prompt("go");
     const sub = subOf(stub.seen);
-    // First turn, the resumed turn's tool call, then the tool result's answer.
-    expect(sub.length).toBe(3);
+    // First turn, the resumed turn's checklist and tool call, then the tool result's answer.
+    expect(sub.length).toBe(4);
     expect(sub[1]!.sessionId).toBe(sub[0]!.sessionId);
     expect(sub[1]!.raw).toContain("first answer");
     expect(sub[1]!.raw).toContain("follow-up question");
     // The ls call really ran — its result (the marker file) is in the next request.
-    expect(sub[2]!.raw).toContain("marker-reopen.txt");
+    expect(sub[3]!.raw).toContain("marker-reopen.txt");
     expect(parentOf(stub.seen)[2]!.raw).toContain("second answer");
     // The finished session is not disposed between runs — the same live
     // object serves the resume.
@@ -882,4 +887,133 @@ describe("lead send_message to a finished child after the parent model changed",
     expect(subOf(stub.seen).length).toBe(1);
     expect(parentOf(stub.seen)[3]!.raw).toContain("scout-1 ran on deepseek-v4-flash; start a new subagent on the current model.");
   }, 30_000);
+});
+
+describe("the live card shows the whole swarm", () => {
+  const swarm = (n: number) => ({ tasks: Array.from({ length: n }, (_, i) => ({ agent: "scout", task: `job ${i + 1}` })) });
+  const statuses = (d: SubagentToolDetails) => d.runs.map((r) => r.status);
+
+  test("queued agents are listed from the first update, finished ones stay, and the order never changes", async () => {
+    const stub = startStub(async (_r, h) => {
+      await Bun.sleep(300);
+      return h.say("## Completed\nok");
+    });
+    cleanup.push(() => stub.server.stop(true));
+    const session = await parentSession(stub.baseUrl, PARTICLE, "sess-board");
+    const updates: SubagentToolDetails[] = [];
+    const result = await subagentTool(session).execute("c1", swarm(12), undefined, (u: { details: SubagentToolDetails }) => updates.push(u.details), toolCtx(session));
+    expect(statuses(updates[0]!)).toEqual(Array(12).fill("queued"));
+    const names = Array.from({ length: 12 }, (_, i) => `scout-${i + 1}`);
+    for (const u of [...updates, result.details!]) expect(u.runs.map((r) => r.name)).toEqual(names);
+    expect(statuses(result.details!)).toEqual(Array(12).fill("completed"));
+    expect(stub.maxOpenSub()).toBe(4);
+  }, 20_000);
+
+  test("cancelling the turn keeps a row per agent; the ones still queued never start", async () => {
+    const stub = startStub(async (_r, h) => {
+      await Bun.sleep(4000);
+      return h.say("never");
+    });
+    cleanup.push(() => stub.server.stop(true));
+    const session = await parentSession(stub.baseUrl, PARTICLE, "sess-board-abort");
+    const abort = new AbortController();
+    const run = subagentTool(session).execute("c1", swarm(6), abort.signal, undefined, toolCtx(session));
+    for (let i = 0; i < 100 && subOf(stub.seen).length < 4; i++) await Bun.sleep(20);
+    abort.abort();
+    const result = await run;
+    expect(result.isError).toBe(true);
+    expect(statuses(result.details!)).toEqual(Array(6).fill("aborted"));
+    expect(result.content[0]!.text).toContain("scout-6 (scout) - cancelled by the user");
+    expect(subOf(stub.seen).length).toBe(4);
+  }, 20_000);
+
+  test("two subagent calls in one turn each report only their own agents", async () => {
+    const stub = startStub(async (_r, h) => {
+      await Bun.sleep(1300); // long enough for a timer update while both run
+      return h.say("ok");
+    });
+    cleanup.push(() => stub.server.stop(true));
+    const session = await parentSession(stub.baseUrl, PARTICLE, "sess-board-two");
+    const seen: string[][] = [[], []];
+    await Promise.all([0, 1].map((c) => subagentTool(session).execute(`c${c}`, swarm(2), undefined, (u: { details: SubagentToolDetails }) => seen[c]!.push(...u.details.runs.map((r) => r.name)), toolCtx(session))));
+    expect([...new Set(seen[0])]).toEqual(["scout-1", "scout-2"]);
+    expect([...new Set(seen[1])]).toEqual(["scout-3", "scout-4"]);
+  }, 20_000);
+
+  test("a chain that fails marks the remaining steps as not started", async () => {
+    const stub = startStub(() => new Response(JSON.stringify({ code: "unauthorized", message: "invalid or expired token", type: "free_pi_error" }), { status: 401, headers: { "content-type": "application/json" } }));
+    cleanup.push(() => stub.server.stop(true));
+    const session = await parentSession(stub.baseUrl, PARTICLE, "sess-board-chain");
+    const result = await subagentTool(session).execute("c1", { chain: [{ agent: "scout", task: "a" }, { agent: "worker", task: "b" }] }, undefined, undefined, toolCtx(session));
+    expect(statuses(result.details!)).toEqual(["failed", "aborted"]);
+    expect(result.details!.runs[1]!.error).toContain("not started");
+  }, 20_000);
+
+  test("a resumed session continues the agent numbers of its saved cards", async () => {
+    const stub = startStub((_r, h) => h.say("ok"));
+    cleanup.push(() => stub.server.stop(true));
+    const saved = SessionManager.inMemory("/tmp");
+    saved.appendMessage({ role: "toolResult", toolCallId: "old", toolName: "subagent", isError: false, timestamp: 1, content: [{ type: "text", text: "x" }], details: { kind: "freepi_subagent", mode: "single", runs: [{ name: "scout-7", agent: "scout", status: "completed" }] } } as never);
+    const session = await parentSession(stub.baseUrl, PARTICLE, "sess-board-resume", undefined, saved);
+    const result = await subagentTool(session).execute("c1", swarm(1), undefined, undefined, toolCtx(session));
+    expect(result.details!.runs[0]!.name).toBe("scout-8");
+  }, 20_000);
+
+  type Sent = { execute: (id: string, p: unknown, s?: AbortSignal, u?: unknown, c?: unknown) => Promise<{ content: { text: string }[] }> };
+  const send = (session: Awaited<ReturnType<typeof parentSession>>, to: string) =>
+    (session.getToolDefinition("send_message") as unknown as Sent).execute("m", { to, message: "more" }, undefined, undefined, toolCtx(session)).then((r) => r.content[0]!.text);
+
+  test("messaging an agent cancelled before it started says so instead of promising delivery", async () => {
+    const stub = startStub((_r, h) => h.say("ok"));
+    cleanup.push(() => stub.server.stop(true));
+    const session = await parentSession(stub.baseUrl, PARTICLE, "sess-board-cancelled");
+    const abort = new AbortController();
+    const run = subagentTool(session).execute("c1", swarm(1), abort.signal, undefined, toolCtx(session));
+    abort.abort();
+    await run;
+    expect(await send(session, "scout-1")).toContain("cancelled before it started");
+  }, 20_000);
+
+  test("two messages to one finished agent at once both reach it and neither fails", async () => {
+    const stub = startStub((_r, h) => h.say("ok"));
+    cleanup.push(() => stub.server.stop(true));
+    const session = await parentSession(stub.baseUrl, PARTICLE, "sess-board-double");
+    await subagentTool(session).execute("c1", swarm(1), undefined, undefined, toolCtx(session));
+    const replies = await Promise.all([send(session, "scout-1"), send(session, "scout-1")]);
+    expect(replies.join("\n")).not.toContain("failed");
+    expect(replies.join("\n")).toContain("queued");
+    expect(subOf(stub.seen).at(-1)!.raw.split("Message from lead: more").length - 1).toBe(2);
+  }, 20_000);
+
+  test("three calls in one message are all turned back, and nine steps are cut to eight", async () => {
+    const ls = { name: "ls", args: { path: "." } };
+    const stub = startStub((r, h) =>
+      r.n === 0 ? callMany(r.model, [ls, ls, ls]) : r.n === 1 ? h.call("checklist", { steps: "abcdefghi".split("") }) : h.say("ok"),
+    );
+    cleanup.push(() => stub.server.stop(true));
+    const session = await parentSession(stub.baseUrl, PARTICLE, "sess-checklist-parallel");
+    const res = await subagentTool(session).execute("c1", swarm(1), undefined, undefined, toolCtx(session));
+    expect(subOf(stub.seen)[1]!.raw.split("Call checklist with your steps first").length - 1).toBe(3);
+    expect((res.details as { runs: { steps: string[] }[] }).runs[0]!.steps).toHaveLength(8);
+  }, 20_000);
+
+  test("a subagent must send its checklist before it works, and the row carries its steps", async () => {
+    const stub = startStub((r, h) =>
+      r.n === 0 ? h.call("ls", { path: "." }) : r.n === 1 ? h.call("checklist", { steps: ["look", "report"] }) : r.n === 2 || r.n === 3 ? h.call("ls", { path: "." }) : r.n === 4 ? h.call("checklist", { done: 1 }) : h.say("found it"),
+    );
+    cleanup.push(() => stub.server.stop(true));
+    const session = await parentSession(stub.baseUrl, PARTICLE, "sess-checklist");
+    const res = await subagentTool(session).execute("c1", swarm(1), undefined, undefined, toolCtx(session));
+    const subs = subOf(stub.seen);
+    expect(subs[0]!.toolNames).toContain("checklist");
+    expect(subs[1]!.raw).toContain("Call checklist with your steps first");
+    expect(subs[3]!.raw.split("Call checklist with your steps first").length).toBe(2); // turned back once only
+    expect(subs[3]!.raw).not.toContain("[checklist 0/2, now: look");
+    expect(subs[4]!.raw).toContain("[checklist 0/2, now: look"); // reminded after two calls without an update
+    expect(subs[5]!.raw).toContain("1/2 done");
+    const run = (res.details as { runs: { steps: string[]; stepsDone: number; toolCount: number }[] }).runs[0]!;
+    expect(run.steps).toEqual(["look", "report"]);
+    expect(run.stepsDone).toBe(2);
+    expect(run.toolCount).toBe(3);
+  }, 20_000);
 });

@@ -39,7 +39,7 @@ describe("the tip list", () => {
 
   test("every slash command a tip names is one free-pi really has", () => {
     const real = new Set([
-      "import", "model", "usage", "invite", "todos", "close-other-session", "compact", "resume", "buy-credits", "feedback", "dream",
+      "import", "model", "usage", "invite", "todos", "close-other-session", "compact", "resume", "buy-credits", "feedback", "dream", "tasks",
     ]);
     // A tip for a hidden feature (needsByo) names a command that exists only while that feature is on: checked below.
     for (const t of TIPS.filter((x) => !x.needsByo)) for (const m of t.text.matchAll(/(?:^|\s)\/([a-z-]+)/g)) expect(real.has(m[1]!)).toBe(true);
@@ -138,6 +138,8 @@ describe("tips stay truthful (regression)", () => {
     for (const ext of [createFreePiCommandsExtension({ baseUrl: "https://x.test", getToken: () => "t" }), createTodoToolExtension()]) {
       (ext as unknown as { factory: (pi: unknown) => void }).factory({ ...noop, registerCommand: (n: string) => known.add(n) });
     }
+    const { createSubagentsExtension } = await import("../src/subagents");
+    (createSubagentsExtension({} as never) as unknown as { factory: (pi: unknown) => void }).factory({ ...noop, registerCommand: (n: string) => known.add(n) });
     expect(known.has("dream")).toBe(true);
     for (const t of TIPS.filter((x) => !x.needsByo)) for (const m of t.text.matchAll(/(?:^|\s)\/([a-z-]+)/g)) expect(known.has(m[1]!)).toBe(true);
     // With bring-your-own-key on, its tip's command is registered too.

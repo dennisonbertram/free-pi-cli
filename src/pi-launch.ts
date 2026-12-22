@@ -117,7 +117,7 @@ import { formatLowAllowanceCard, suppressCardOnAllowanceMismatch, reportRefillCa
 import { getAllowanceCache, installModelAllowanceHandler, onAllowanceChange, updateAllowanceCache, allowanceLine } from "./allowance-counter";
 import { createSecretShieldExtension } from "./secret-shield-ext";
 import type { SecretShield } from "./secret-shield";
-import { createSubagentsExtension, SEND_MESSAGE_TOOL, SUBAGENT_TOOL, SUBMIT_PLAN_TOOL } from "./subagents";
+import { CHECKLIST_TOOL, createSubagentsExtension, SEND_MESSAGE_TOOL, SUBAGENT_TOOL, SUBMIT_PLAN_TOOL } from "./subagents";
 import { createExternalAgentsExtension, DELEGATE_EXTERNAL_AGENT_TOOL } from "./external-agents";
 import { normalizeOrigin } from "./credentials";
 import { createSessionAuth, type SessionAuth } from "./session-auth";
@@ -1009,7 +1009,7 @@ export function buildRuntimeOptions(
       createToolGuardExtension({
         baseUrl: opts.baseUrl,
         getToken: () => auth.getJwt(),
-        allowedTools: [...SAFE_TOOLS, SEND_MESSAGE_TOOL, SUBMIT_PLAN_TOOL],
+        allowedTools: [...SAFE_TOOLS, SEND_MESSAGE_TOOL, SUBMIT_PLAN_TOOL, CHECKLIST_TOOL],
         agentDir: opts.agentDir,
       }),
       createToolAliasesExtension({ sandbox: shellSandbox, shell, background: false }),

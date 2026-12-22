@@ -16,9 +16,13 @@ import {
   SettingsManager,
   type AgentSession,
   type ExtensionAPI,
+  type ExtensionCommandContext,
+  type ExtensionContext,
   type InlineExtension,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Type } from "typebox";
 import { FUSION_ID, FUSION_PICKER_ID, type FusionIds } from "./fusion";
 import { PROVIDER_NAME } from "./provider";
@@ -26,17 +30,30 @@ import {
   createSubagentCardComponent,
   createSubagentLaunchComponent,
   isSubagentToolDetails,
+  setSubagentCardsHidden,
+  statusCounts,
+  subagentCardsHidden,
+  subagentsLine,
   type SubagentRunEntry,
   type SubagentToolDetails,
 } from "./subagent-card";
+import { createTasksBrowser, type SubagentTask } from "./subagent-tasks";
 import { ULTRAFAST_CATALOG_ID, ULTRAFAST_PICKER_ID } from "./ultrafast";
 
 export const SUBAGENT_TOOL = "subagent";
 export const SEND_MESSAGE_TOOL = "send_message";
 export const SUBMIT_PLAN_TOOL = "submit_plan";
+export const CHECKLIST_TOOL = "checklist";
+/** Most tasks in a chain or a workflow plan. */
 export const MAX_PARALLEL = 8;
-/** One subagent's reply into the lead is byte-capped — a parallel call can return MAX_PARALLEL of them (issue #1211). */
+/** Most agents in one parallel call; SUBAGENT_CONCURRENCY of them run at a time and the rest wait their turn. */
+export const MAX_SWARM = 16;
+/** One subagent's reply into the lead is byte-capped — a call can return many of them (issue #1211). A swarm over MAX_PARALLEL shares the same total. */
 export const SUBAGENT_RESULT_MAX_BYTES = 16 * 1024;
+/** How much of a reply the card keeps: details are saved in the session file, which already holds the full text once. */
+const PREVIEW_MAX_CHARS = 4000;
+const TOOL_TRAIL = 8;
+const CANCELLED = "cancelled";
 const PARTICLE_ID = "particle"; // same id as header.ts PARTICLE_ID; not imported to keep the TUI header out of this module
 
 export const REFUSAL_FALLBACK = "Subagents need credits. Run /buy-credits.";
@@ -162,7 +179,7 @@ type AgentName = keyof typeof AGENTS;
 const isAgent = (name: unknown): name is AgentName => typeof name === "string" && Object.hasOwn(AGENTS, name);
 
 const PLANNER_WORKFLOW =
-  `Your plan will be carried out by parallel worker agents. When your exploration is done, call ${SUBMIT_PLAN_TOOL} ONCE with 1 to ${MAX_PARALLEL} independent tasks (title, task). Each task must be self-contained (name files and exact changes) and must not depend on another task's result. Calling ${SUBMIT_PLAN_TOOL} is how you finish; do not write the plan as text instead.`;
+  `Your plan will be carried out by parallel worker agents. When your exploration is done, call ${SUBMIT_PLAN_TOOL} ONCE with 1 to ${MAX_PARALLEL} independent tasks (title, task). Each task must be self-contained (name files and exact changes) and must not depend on another task's result. The workers run at the same time, so never add a task that tests, verifies or reviews another task's change: it would read the old files. A reviewer checks everything afterwards. No two tasks may edit the same file; use one task when the work is one change. Calling ${SUBMIT_PLAN_TOOL} is how you finish; do not write the plan as text instead.`;
 
 // ---------------------------------------------------------------------------
 // Extension
@@ -190,10 +207,10 @@ export interface SubagentsOptions {
 }
 
 /** Cut one subagent's reply to the lead at SUBAGENT_RESULT_MAX_BYTES with a clear marker. */
-export function capSubagentResult(text: string): string {
-  if (Buffer.byteLength(text, "utf8") <= SUBAGENT_RESULT_MAX_BYTES) return text;
-  const head = Buffer.from(text, "utf8").subarray(0, SUBAGENT_RESULT_MAX_BYTES).toString("utf8");
-  return `${head}\n\n[truncated — the reply was longer than ${SUBAGENT_RESULT_MAX_BYTES / 1024} KB]`;
+export function capSubagentResult(text: string, max = SUBAGENT_RESULT_MAX_BYTES): string {
+  if (Buffer.byteLength(text, "utf8") <= max) return text;
+  const head = Buffer.from(text, "utf8").subarray(0, max).toString("utf8");
+  return `${head}\n\n[truncated — the reply was longer than ${Math.floor(max / 1024)} KB]`;
 }
 
 interface Sub {
@@ -209,8 +226,16 @@ interface Sub {
   started: boolean;
   /** Messages from siblings that arrived while this agent was not running; delivered with its next prompt. */
   pending: string[];
-  progress?: () => void;
-  last: string;
+  /** This agent's row in the card and in /tasks. */
+  rec: TaskRecord;
+}
+
+/** One agent's live state: a card row and a /tasks entry. */
+interface TaskRecord extends SubagentRunEntry {
+  startedAt?: number;
+  /** Set by /tasks (x): stop this agent and leave the rest of the swarm alone. */
+  cancelled?: boolean;
+  session?: AgentSession;
 }
 
 interface Run {
@@ -227,8 +252,111 @@ interface Env {
   trusted: boolean;
   model: { provider: string; id: string };
   signal?: AbortSignal;
-  /** Called when any running subagent starts a tool call. */
-  progress?: () => void;
+  /** The agents this tool call started, in launch order. */
+  board: TaskRecord[];
+}
+
+/** How often an agent that skips its checklist is turned back before its tool call is let through. */
+const CHECKLIST_REMINDERS = 2;
+const CHECKLIST_MAX_STEPS = 8;
+
+/** Makes a subagent list its steps before it works, so its row shows real progress. The list goes to the row, not to the model's context. */
+function createChecklistExtension(rec: TaskRecord): InlineExtension {
+  return {
+    name: "free-pi-subagent-checklist",
+    factory(pi) {
+      let reminders = 0;
+      let sinceUpdate = 0;
+      let turnedBack = false;
+      pi.on("agent_start", () => {
+        reminders = sinceUpdate = 0; // a resumed agent owes a new list
+      });
+      pi.on("turn_start", () => {
+        turnedBack = false;
+      });
+      // Models list their steps and then forget to tick them; a line on the tool result costs no extra turn.
+      pi.on("tool_result", (e) => {
+        if (e.toolName === CHECKLIST_TOOL) {
+          sinceUpdate = 0;
+          return;
+        }
+        const total = rec.steps?.length ?? 0;
+        const done = rec.stepsDone ?? 0;
+        if (done >= total || ++sinceUpdate < 2) return;
+        const next = `[checklist ${done}/${total}, now: ${rec.steps![done]}. If that step is finished, send ${CHECKLIST_TOOL} with done next to your next tool call.]`;
+        return { content: [...e.content, { type: "text" as const, text: next }] };
+      });
+      pi.on("tool_call", (e) => {
+        // Read here as well as in the tool: a checklist sent next to the first tool call must already count.
+        if (e.toolName === CHECKLIST_TOOL || e.toolName === SEND_MESSAGE_TOOL || e.toolName === SUBMIT_PLAN_TOOL) {
+          if (e.toolName === CHECKLIST_TOOL) applyChecklist(rec, e.input);
+          return;
+        }
+        if (rec.steps || (!turnedBack && reminders >= CHECKLIST_REMINDERS)) return;
+        if (!turnedBack) reminders++; // one per message, so parallel calls cannot use them all up
+        turnedBack = true;
+        return { block: true, reason: `Call ${CHECKLIST_TOOL} with your steps first. You can repeat this ${e.toolName} call in the same message.` };
+      });
+    },
+  };
+}
+
+function applyChecklist(rec: TaskRecord, input: unknown): void {
+  const { steps, done } = (input ?? {}) as { steps?: unknown; done?: unknown };
+  const list = Array.isArray(steps) ? steps.filter((s): s is string => typeof s === "string" && s.trim() !== "").slice(0, CHECKLIST_MAX_STEPS).map((s) => s.trim().slice(0, 120)) : [];
+  if (list.length > 0) {
+    rec.steps = list;
+    rec.stepsDone = 0;
+  }
+  if (rec.steps && typeof done === "number" && Number.isFinite(done)) rec.stepsDone = Math.max(0, Math.min(rec.steps.length, Math.floor(done)));
+}
+
+const checklistTool = (rec: TaskRecord): ToolDefinition<any> => ({
+  name: CHECKLIST_TOOL,
+  label: "Checklist",
+  description: `Your progress, shown to the user. First call: steps (2 to ${CHECKLIST_MAX_STEPS} short phrases). Later calls: done = how many steps are finished so far. Send steps again only when the plan changes.`,
+  parameters: Type.Object({
+    steps: Type.Optional(Type.Array(Type.String())),
+    done: Type.Optional(Type.Number({ description: "Number of finished steps" })),
+  }),
+  async execute() {
+    if (!rec.steps) throw new Error("Send steps: a list of short phrases.");
+    return textResult(`${rec.stepsDone ?? 0}/${rec.steps.length} done`);
+  },
+});
+
+const elapsedOf = (r: TaskRecord): number | undefined => (r.status === "running" && r.startedAt ? Date.now() - r.startedAt : r.elapsedMs);
+
+/** A plain copy of a row for tool details, which are saved with the session. */
+function snapshot(r: TaskRecord): SubagentRunEntry {
+  const { startedAt: _s, cancelled: _c, session: _x, ...entry } = r;
+  return { ...entry, elapsedMs: elapsedOf(r), tools: r.tools?.map((t) => ({ ...t })) };
+}
+
+/** The one argument worth showing for a tool call, with paths relative to the project. */
+function toolSummary(args: unknown, cwd: string): string {
+  const a = (args ?? {}) as Record<string, unknown>;
+  const v = a.command ?? a.path ?? a.file_path ?? a.pattern ?? a.to ?? "";
+  return String(v).replaceAll(`${cwd}/`, "").slice(0, 120);
+}
+
+/** What an agent did and said, for the /tasks output pane. */
+export function transcriptLines(messages: readonly unknown[], cwd: string): string[] {
+  type Msg = { role?: string; content?: unknown; toolCallId?: string; isError?: boolean };
+  const failed = new Map<string, boolean>();
+  for (const m of messages as Msg[]) if (m.role === "toolResult" && m.toolCallId) failed.set(m.toolCallId, Boolean(m.isError));
+  const out: string[] = [];
+  for (const m of messages as Msg[]) {
+    if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
+    for (const p of m.content as { type: string; text?: string; id?: string; name?: string; arguments?: unknown }[]) {
+      if (p.type === "text" && p.text?.trim()) out.push(...(out.length ? [""] : []), ...p.text.trim().split("\n"));
+      if (p.type === "toolCall" && p.name !== CHECKLIST_TOOL) {
+        const bad = failed.get(p.id ?? "");
+        out.push(`↳ ${bad === undefined ? "…" : bad ? "✗" : "✓"} ${p.name} ${toolSummary(p.arguments, cwd)}`);
+      }
+    }
+  }
+  return out;
 }
 
 const textResult = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
@@ -262,9 +390,9 @@ function refusalMessage(error: string): string | undefined {
   }
 }
 
-function formatRun(r: Run): string {
+function formatRun(r: Run, max = SUBAGENT_RESULT_MAX_BYTES): string {
   const body = r.error ? `${r.error}${r.text ? `\n${r.text}` : ""}` : r.text || "(no output)";
-  return `## ${r.name} (${r.agent})${r.error ? " - failed" : ""}\n${capSubagentResult(body)}`;
+  return `## ${r.name} (${r.agent})${r.error === CANCELLED ? " - cancelled by the user" : r.error ? " - failed" : ""}\n${capSubagentResult(body, max)}`;
 }
 
 export function createSubagentsExtension(opts: SubagentsOptions): InlineExtension & { subs?: Map<string, Sub> } {
@@ -276,7 +404,31 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
       const subs = new Map<string, Sub>();
       ext.subs = subs;
       const leadInbox: { from: string; message: string }[] = [];
+      /** Every agent started in this session, in order: what /tasks lists. */
+      const tasks: TaskRecord[] = [];
       let counter = 0;
+
+      // ---- /tasks hide: one line below the input instead of the live card ----
+      const viewPath = opts.agentDir ? join(opts.agentDir, "subagents-view") : undefined;
+      let hidden = false;
+      try {
+        hidden = viewPath !== undefined && readFileSync(viewPath, "utf8").trim() === "hidden";
+      } catch {
+        // never set: cards are shown
+      }
+      setSubagentCardsHidden(hidden);
+      /** Boards of the calls running now; the line counts all of them. */
+      const live = new Set<TaskRecord[]>();
+      const syncLine = (ctx: ExtensionContext) => {
+        if (ctx.mode !== "tui") return;
+        ctx.ui.setWidget(
+          "freepi-subagents",
+          subagentCardsHidden() && live.size > 0
+            ? (_tui, theme) => ({ render: (width: number) => [subagentsLine([...live].flat(), theme, width)], invalidate() {} })
+            : undefined,
+          { placement: "belowEditor" },
+        );
+      };
 
       // One limiter per parent session: every child prompt run takes a slot, so parallel `subagent`
       // calls and lead resumes share the limit. The limit follows the parent's current model.
@@ -299,6 +451,29 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
         const n = ++counter;
         return { n, name: `${agent}-${n}` };
       };
+      /** Put a planned agent on the board at once, so the card shows the whole swarm and not only the running part. */
+      const track = (env: Env, alloced: { name: string }, agent: string, task: string, title?: string): TaskRecord => {
+        const rec: TaskRecord = { name: alloced.name, agent, task, ...(title?.trim() ? { title: title.trim() } : {}), status: "queued", modelId: undefined };
+        env.board.push(rec);
+        tasks.push(rec);
+        return rec;
+      };
+      const settle = (rec: TaskRecord, r: Run): Run => {
+        rec.elapsedMs = r.elapsedMs;
+        rec.status = r.error === CANCELLED ? "aborted" : r.error ? "failed" : "completed";
+        rec.error = r.error === CANCELLED ? undefined : r.error?.slice(0, PREVIEW_MAX_CHARS);
+        rec.preview = r.text.slice(0, PREVIEW_MAX_CHARS);
+        rec.lastActivity = undefined;
+        if (rec.status === "completed") rec.stepsDone = rec.steps?.length; // the reply is the last step
+        return r;
+      };
+      const cancel = (rec: TaskRecord): boolean => {
+        if (rec.status !== "running" && rec.status !== "queued") return false;
+        rec.cancelled = true;
+        if (rec.status === "running") void rec.session?.abort();
+        else rec.status = "aborted";
+        return true;
+      };
 
       // ---- gating (fusion's syncPlanTool pattern) ----
       let latestModel: { id: string; provider?: string } | undefined;
@@ -313,7 +488,22 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
         pi.setActiveTools(on ? [...active, ...names.filter((n) => !active.includes(n))] : active.filter((n) => !names.includes(n)));
       };
       const unsubscribe = opts.subscribe?.(() => syncTools(latestModel));
-      pi.on("session_start", (_e, ctx) => syncTools(ctx.model));
+      pi.on("session_start", (_e, ctx) => {
+        syncTools(ctx.model);
+        // A resumed session shows its old cards, so /tasks lists those agents too, and new names continue after theirs.
+        tasks.length = 0;
+        for (const e of ctx.sessionManager.getBranch()) {
+          const m = e.type === "message" ? (e.message as { role: string; toolName?: string; details?: unknown }) : undefined;
+          if (m?.role !== "toolResult" || m.toolName !== SUBAGENT_TOOL || !isSubagentToolDetails(m.details)) continue;
+          for (const r of m.details.runs) {
+            // Older CLI versions reused names after a resume; the latest agent with a name wins.
+            const old = tasks.findIndex((t) => t.name === r.name);
+            if (old >= 0) tasks.splice(old, 1);
+            tasks.push({ ...r });
+            counter = Math.max(counter, Number(/-(\d+)$/.exec(r.name)?.[1] ?? 0));
+          }
+        }
+      });
       pi.on("model_select", (e) => syncTools(e.model));
       // Credit can be bought mid-session; the cached /me refreshes after each turn.
       pi.on("before_agent_start", (_e, ctx) => syncTools(ctx.model));
@@ -344,7 +534,7 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
         },
       });
 
-      const createSub = async (agent: AgentName, alloced: { n: number; name: string }, siblings: string[], env: Env, workflowPlan?: (tasks: PlanTask[]) => void): Promise<Sub> => {
+      const createSub = async (agent: AgentName, alloced: { n: number; name: string }, rec: TaskRecord, siblings: string[], env: Env, workflowPlan?: (tasks: PlanTask[]) => void): Promise<Sub> => {
         const def = AGENTS[agent];
         const subSessionId = `${opts.sessionId}~sub-${alloced.n}`;
         const freeUnlimitedParent = !opts.hasCredit() && (opts.isFreeUnlimited?.(env.model.id) ?? false);
@@ -371,12 +561,15 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
           workflowPlan ? PLANNER_WORKFLOW : "",
           others.length > 0 ? `Other subagents running alongside you: ${others.join(", ")}.` : "",
           `Use ${SEND_MESSAGE_TOOL} ({to, message}) to send a short note to a sibling by name or to "lead", only when it helps (a finding another agent needs, a conflict). A sibling gets it after its current turn. Your final reply goes to the lead automatically.`,
+          `Before any other tool, call ${CHECKLIST_TOOL} with your steps. Each time you finish a step, call it again with done. Always send it in the same message as your next tool call, never alone. Your final reply completes the last step.`,
+          "Start your final reply with one plain sentence that states the outcome (what you found, changed or decided), before any heading. The user sees that sentence next to your name.",
         ].filter(Boolean).join("\n\n");
         const providedExtensions = opts.extensionsFor(subSessionId);
         const hasExt = (name: string) =>
           providedExtensions.some((e) => typeof e === "object" && e !== null && "name" in e && e.name === name);
         const subExtensions: InlineExtension[] = [
           ...providedExtensions,
+          createChecklistExtension(rec),
           ...(hasExt(NO_RETRY_LIMIT_EXTENSION_NAME) ? [] : [createNoRetryLimitExtension()]),
           ...(hasExt(LOOP_GUARD_EXTENSION_NAME) ? [] : [createLoopGuardExtension({ subagent: true, terminal: false })]),
         ];
@@ -394,7 +587,7 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
             appendSystemPrompt: [prompt],
           },
         });
-        const customTools: ToolDefinition<any>[] = [sendMessageTool(alloced.name)];
+        const customTools: ToolDefinition<any>[] = [sendMessageTool(alloced.name), checklistTool(rec)];
         if (workflowPlan) {
           customTools.push({
             name: SUBMIT_PLAN_TOOL,
@@ -414,7 +607,7 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
         const { session } = await createAgentSessionFromServices({
           services,
           sessionManager: SessionManager.inMemory(env.cwd),
-          tools: [...def.tools, SEND_MESSAGE_TOOL, ...(workflowPlan ? [SUBMIT_PLAN_TOOL] : [])],
+          tools: [...def.tools, SEND_MESSAGE_TOOL, CHECKLIST_TOOL, ...(workflowPlan ? [SUBMIT_PLAN_TOOL] : [])],
           customTools,
         });
         await session.bindExtensions({});
@@ -425,63 +618,73 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
           session.dispose();
           throw new Error(`could not start on ${provider}/${modelId}${actual ? ` (pi chose ${actual.provider}/${actual.id})` : ""}; no subagent was started`);
         }
-        const sub: Sub = { name: alloced.name, agent, session, modelId: actual.id, provider: actual.provider, running: false, started: false, pending: [], last: "starting" };
+        const sub: Sub = { name: alloced.name, agent, session, modelId: actual.id, provider: actual.provider, running: false, started: false, pending: [], rec };
+        rec.session = session;
+        rec.modelId = actual.id;
         session.subscribe((e) => {
-          if (e.type !== "tool_execution_start") return;
-          const arg = (e.args?.command ?? e.args?.path ?? e.args?.file_path ?? e.args?.pattern ?? "") as string;
-          sub.last = `${e.toolName}${arg ? ` ${String(arg).slice(0, 60)}` : ""}`;
-          sub.progress?.();
+          // The checklist is the progress display itself, not a step worth listing.
+          if ((e.type === "tool_execution_start" || e.type === "tool_execution_end") && e.toolName === CHECKLIST_TOOL) return;
+          if (e.type === "tool_execution_start") {
+            const summary = toolSummary(e.args, env.cwd);
+            rec.tools = [...(rec.tools ?? []), { name: e.toolName, summary, status: "running" as const, id: e.toolCallId }].slice(-TOOL_TRAIL);
+            rec.toolCount = (rec.toolCount ?? 0) + 1;
+            rec.lastActivity = `${e.toolName} ${summary}`;
+          } else if (e.type === "tool_execution_end") {
+            const t = rec.tools?.find((x) => (x as { id?: string }).id === e.toolCallId);
+            if (t) t.status = e.isError ? "error" : "ok";
+            rec.lastActivity = "thinking";
+          } else if (e.type === "message_update") {
+            rec.lastActivity = e.assistantMessageEvent.type.startsWith("text") ? "writing its reply" : "thinking";
+          } else if (e.type === "message_end" && e.message.role === "assistant") {
+            const u = e.message.usage;
+            rec.tokens = (rec.tokens ?? 0) + (u?.input ?? 0) + (u?.output ?? 0);
+          }
         });
         subs.set(sub.name, sub);
         return sub;
       };
 
-      const runPrompt = async (sub: Sub, text: string, ctx: { signal?: AbortSignal; progress?: () => void }): Promise<Run> => {
-        const base = { name: sub.name, agent: sub.agent };
-        if (ctx.signal?.aborted) return { ...base, text: "", error: "aborted" };
-        await acquire();
+      const runPrompt = async (sub: Sub, text: string, signal?: AbortSignal): Promise<Run> => {
+        const { rec } = sub;
+        const base = { name: sub.name, agent: sub.agent, modelId: sub.modelId };
+        const stopped = () => signal?.aborted || rec.cancelled;
+        // The board flips at once on Esc: an agent still waiting for a slot never starts.
+        if (!stopped()) await acquire();
+        else return settle(rec, { ...base, text: "", error: CANCELLED });
+        const t0 = Date.now();
+        const onAbort = () => void sub.session.abort();
         try {
-          return await runPromptHeld(sub, text, ctx);
+          if (stopped()) return settle(rec, { ...base, text: "", error: CANCELLED });
+          signal?.addEventListener("abort", onAbort, { once: true });
+          sub.started = true;
+          sub.running = true;
+          rec.startedAt = t0;
+          rec.status = "running";
+          rec.lastActivity = "thinking";
+          const queued = sub.pending.splice(0);
+          await sub.session.prompt(queued.length > 0 ? `${queued.join("\n")}\n\n${text}` : text);
+          const last = lastAssistant(sub.session);
+          return settle(rec, { ...base, ...last, ...(stopped() ? { error: CANCELLED } : {}), elapsedMs: Date.now() - t0 });
+        } catch (e) {
+          return settle(rec, { ...base, text: "", error: stopped() ? CANCELLED : e instanceof Error ? e.message : String(e), elapsedMs: Date.now() - t0 });
         } finally {
+          sub.running = false;
+          signal?.removeEventListener("abort", onAbort);
           release();
         }
       };
-      const runPromptHeld = async (sub: Sub, text: string, ctx: { signal?: AbortSignal; progress?: () => void }): Promise<Run> => {
-        const base = { name: sub.name, agent: sub.agent, modelId: sub.modelId };
-        const t0 = Date.now();
-        if (ctx.signal?.aborted) return { ...base, text: "", error: "aborted", elapsedMs: 0 };
-        const onAbort = () => void sub.session.abort();
-        ctx.signal?.addEventListener("abort", onAbort, { once: true });
-        sub.progress = ctx.progress;
-        sub.started = true;
-        sub.running = true;
-        sub.last = "thinking";
-        ctx.progress?.();
-        try {
-          const queued = sub.pending.splice(0);
-          await sub.session.prompt(queued.length > 0 ? `${queued.join("\n")}\n\n${text}` : text);
-        } catch (e) {
-          return { ...base, text: "", error: e instanceof Error ? e.message : String(e), elapsedMs: Date.now() - t0 };
-        } finally {
-          sub.running = false;
-          sub.last = "done";
-          sub.progress = undefined;
-          ctx.signal?.removeEventListener("abort", onAbort);
-        }
-        return { ...base, ...lastAssistant(sub.session), elapsedMs: Date.now() - t0 };
-      };
 
       /** Create the session now (so siblings can message it by name); a failure becomes a failed Run. */
-      const prepare = async (agent: AgentName, alloced: { n: number; name: string }, siblings: string[], env: Env): Promise<Sub | Run> => {
+      const prepare = async (agent: AgentName, alloced: { n: number; name: string }, rec: TaskRecord, siblings: string[], env: Env, workflowPlan?: (tasks: PlanTask[]) => void): Promise<Sub | Run> => {
         try {
-          return await createSub(agent, alloced, siblings, env);
+          return await createSub(agent, alloced, rec, siblings, env, workflowPlan);
         } catch (e) {
-          return { name: alloced.name, agent, text: "", error: e instanceof Error ? e.message : String(e) };
+          return settle(rec, { name: alloced.name, agent, text: "", error: e instanceof Error ? e.message : String(e) });
         }
       };
-      const runPrepared = (p: Sub | Run, task: string, env: Env): Promise<Run> => ("session" in p ? runPrompt(p, task, env) : Promise.resolve(p));
-      const runNew = async (agent: AgentName, alloced: { n: number; name: string }, task: string, siblings: string[], env: Env): Promise<Run> =>
-        runPrepared(await prepare(agent, alloced, siblings, env), task, env);
+      const runPrepared = (p: Sub | Run, task: string, env: Env): Promise<Run> => ("session" in p ? runPrompt(p, task, env.signal) : Promise.resolve(p));
+      const runNew = async (agent: AgentName, alloced: { n: number; name: string }, rec: TaskRecord, task: string, env: Env, workflowPlan?: (tasks: PlanTask[]) => void): Promise<Run> =>
+        runPrepared(await prepare(agent, alloced, rec, [], env, workflowPlan), task, env);
 
       // ---- messaging (subagent -> sibling / lead, lead -> subagent) ----
       async function deliver(from: string, to: string, message: string, ctx: { signal?: AbortSignal; modelId?: string; modelProvider?: string }): Promise<string> {
@@ -498,7 +701,13 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
           await target.session.steer(note);
           return `Delivered to ${to}. It will see it after its current turn.`;
         }
+        // Also a finished agent already being resumed: a second prompt on the same session would be refused.
+        if (target.rec.status === "queued" && target.started) {
+          target.pending.push(note);
+          return `${to} is about to start again. Your message is queued and arrives with its next prompt.`;
+        }
         if (!target.started) {
+          if (target.rec.status !== "queued") return `${to} was cancelled before it started, so it never got its task. Start a new subagent if the work is still needed.`;
           target.pending.push(note);
           return `${to} has not started yet. Your message is queued and arrives with its task.`;
         }
@@ -511,7 +720,13 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
         if (current && !canResumeOn(target, { id: current, provider: ctx.modelProvider ?? parentProvider }, opts.fusionIds)) {
           return `${to} ran on ${target.modelId}; start a new subagent on the current model.`;
         }
-        return formatRun(await runPrompt(target, note, ctx));
+        // A resumed agent waits for a slot like any other, and an earlier cancel does not stop the new run.
+        target.rec.cancelled = false;
+        target.rec.error = undefined;
+        target.rec.steps = undefined;
+        target.rec.stepsDone = undefined;
+        target.rec.status = "queued";
+        return formatRun(await runPrompt(target, note, ctx.signal));
       }
 
       const withInbox = (text: string): string => {
@@ -537,31 +752,29 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
       async function runWorkflow(goal: string, env: Env): Promise<{ runs: Run[]; preface: string }> {
         let plan: PlanTask[] | undefined;
         const plannerAlloc = alloc("planner");
-        let plannerRun: Run;
-        try {
-          const planner = await createSub("planner", plannerAlloc, [], env, (t) => (plan = t));
-          plannerRun = await runPrompt(planner, `Goal: ${goal}\n\nExplore the project as needed, then call ${SUBMIT_PLAN_TOOL}.`, env);
-        } catch (e) {
-          plannerRun = { name: plannerAlloc.name, agent: "planner", text: "", error: e instanceof Error ? e.message : String(e) };
-        }
+        const plannerRec = track(env, plannerAlloc, "planner", "Split the goal into independent tasks");
+        const plannerRun = await runNew("planner", plannerAlloc, plannerRec, `Goal: ${goal}\n\nExplore the project as needed, then call ${SUBMIT_PLAN_TOOL}.`, env, (t) => (plan = t));
         if (plannerRun.error) return { runs: [plannerRun], preface: "" };
         const tasks = plan as PlanTask[] | undefined; // assigned by submit_plan during the run above
-        if (!tasks) return { runs: [{ ...plannerRun, error: `The planner finished without calling ${SUBMIT_PLAN_TOOL}.` }], preface: "" };
+        if (!tasks) return { runs: [settle(plannerRec, { ...plannerRun, error: `The planner finished without calling ${SUBMIT_PLAN_TOOL}.` })], preface: "" };
         // The plan text goes to the reviewer and back into the lead's result;
         // cap it like any other subagent reply (issue #1211, Astra finding 8).
         const planText = capSubagentResult(tasks.map((t, i) => `${i + 1}. ${t.title}: ${t.task}`).join("\n"));
         const allocs = tasks.map(() => alloc("worker"));
         const names = allocs.map((a) => a.name);
-        const prepared = await Promise.all(allocs.map((a) => prepare("worker", a, names, env)));
+        const recs = allocs.map((a, i) => track(env, a, "worker", tasks[i]!.task, tasks[i]!.title));
+        const reviewerAlloc = alloc("reviewer");
+        const reviewerRec = track(env, reviewerAlloc, "reviewer", "Check the result against the goal");
+        const prepared = await Promise.all(allocs.map((a, i) => prepare("worker", a, recs[i]!, names, env)));
         const workers = await Promise.all(
           tasks.map((t, i) => runPrepared(prepared[i]!, `Overall goal: ${goal}\n\nYour part (${t.title}):\n${t.task}`, env)),
         );
         const results = workers.map((w, i) => capSubagentResult(`### ${tasks[i]!.title} (${w.name})\n${w.error ?? w.text}`)).join("\n\n");
         const reviewer = await runNew(
           "reviewer",
-          alloc("reviewer"),
+          reviewerAlloc,
+          reviewerRec,
           `Review the work done toward this goal.\n\nGoal: ${goal}\n\nPlan:\n${planText}\n\nWorker results:\n${results}\n\nCheck the changes against the goal and report problems.`,
-          [],
           env,
         );
         return { runs: [...workers, reviewer], preface: `## Plan (${plannerRun.name})\n${planText}\n\n` };
@@ -570,6 +783,7 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
       // ---- the subagent tool ----
       const TaskItem = Type.Object({
         agent: Type.String({ description: "scout | planner | worker | reviewer" }),
+        title: Type.Optional(Type.String({ description: "2 to 5 words that tell this task apart from the others; shown to the user" })),
         task: Type.String({ description: "The task for that agent" }),
       });
       pi.registerTool({
@@ -577,9 +791,9 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
         label: "Subagent",
         description: [
           "Delegate work to built-in Freepi CLI subagents, each with its own context window (runs in-process on Freepi models/tools — never an external CLI harness). Agents: scout (read-only recon), planner (read-only plan), worker (full tools), reviewer (read-only review). Use exactly one mode:",
-          "- single: {agent, task}",
-          `- parallel: {tasks: [{agent, task}]} (max ${MAX_PARALLEL}); independent tasks run concurrently`,
-          "- chain: {chain: [{agent, task}]}; {previous} in a task is replaced by the prior step's final text",
+          "- single: {agent, title, task}",
+          `- parallel: {tasks: [{agent, title, task}]} (max ${MAX_SWARM}); the way to run a swarm. Up to ${SUBAGENT_CONCURRENCY} run at a time and the rest queue, so send the whole swarm in one call. Tasks must be independent: no two may edit the same file, and none may check another's result`,
+          "- chain: {chain: [{agent, title, task}]}; {previous} in a task is replaced by the prior step's final text",
           "- workflow: {workflow: {goal}}; a planner splits the goal into independent tasks, workers run them in parallel, a reviewer checks the result",
           "Subagents can message each other and the lead with send_message. You (the lead) can message a finished subagent by name to resume it.",
         ].join("\n"),
@@ -591,15 +805,16 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
         exposure: "model-only",
         parameters: Type.Object({
           agent: Type.Optional(Type.String({ description: "Single mode: agent name" })),
+          title: Type.Optional(Type.String({ description: "Single mode: the task in 2 to 5 words, shown to the user" })),
           task: Type.Optional(Type.String({ description: "Single mode: the task" })),
-          tasks: Type.Optional(Type.Array(TaskItem, { maxItems: MAX_PARALLEL, description: "Parallel mode" })),
+          tasks: Type.Optional(Type.Array(TaskItem, { maxItems: MAX_SWARM, description: "Parallel mode" })),
           chain: Type.Optional(Type.Array(TaskItem, { maxItems: MAX_PARALLEL, description: "Chain mode" })),
           workflow: Type.Optional(Type.Object({ goal: Type.String() }, { description: "Workflow mode" })),
         }),
         renderCall(args, theme) {
           return createSubagentLaunchComponent(args as Record<string, unknown>, theme);
         },
-        renderResult(result, options, theme) {
+        renderResult(result, options, theme, ctx) {
           if (isSubagentToolDetails(result.details)) {
             return createSubagentCardComponent(result.details, options, theme);
           }
@@ -607,7 +822,7 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
             {
               kind: "freepi_subagent",
               mode: "single",
-              runs: [{ name: "subagent", agent: "worker", status: options.isPartial ? "running" : "completed", preview: result.content.map((c) => (c.type === "text" ? c.text : "")).join("\n") }],
+              runs: [((text) => ({ name: "subagent", agent: "worker", status: options.isPartial ? "running" as const : ctx?.isError ? "failed" as const : "completed" as const, preview: text, ...(ctx?.isError ? { error: text } : {}) }))(result.content.map((c) => (c.type === "text" ? c.text : "")).join("\n"))],
             },
             options,
             theme,
@@ -628,25 +843,16 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
             trusted: ctx.isProjectTrusted(),
             model: { provider: ctx.model.provider, id: ctx.model.id },
             signal,
-            progress: () => {
-              const activeSubs = [...subs.values()].filter((s) => s.running);
-              const lines = activeSubs.map((s) => `${s.name}: ${s.last}`);
-              const liveDetails: SubagentToolDetails = {
-                kind: "freepi_subagent",
-                mode,
-                ...(params.workflow?.goal ? { goal: params.workflow.goal } : {}),
-                elapsedMs: Date.now() - execT0,
-                runs: activeSubs.map((s): SubagentRunEntry => ({
-                  name: s.name,
-                  agent: s.agent,
-                  modelId: s.modelId,
-                  status: "running",
-                  lastActivity: s.last,
-                })),
-              };
-              onUpdate?.({ content: [{ type: "text", text: lines.join("\n") || "subagents working" }], details: liveDetails });
-            },
+            board: [],
           };
+          const details = (): SubagentToolDetails => ({
+            kind: "freepi_subagent",
+            mode,
+            ...(params.workflow?.goal ? { goal: params.workflow.goal } : {}),
+            elapsedMs: Date.now() - execT0,
+            runs: env.board.map(snapshot),
+          });
+          const emit = () => onUpdate?.({ content: [{ type: "text", text: `subagents: ${statusCounts(env.board)}` }], details: details() });
           parentModelId = ctx.model.id;
           parentProvider = ctx.model.provider;
           const single = params.agent !== undefined || params.task !== undefined;
@@ -659,51 +865,108 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
 
           let runs: Run[] = [];
           let preface = "";
+          // A timer, not agent events: an agent that thinks for a minute sends none, and its row must still move.
+          const ticker = onUpdate ? setInterval(emit, 1000) : undefined;
+          live.add(env.board);
+          syncLine(ctx);
+          try {
           if (single) {
             if (!isAgent(params.agent) || !params.task) throw new Error("Single mode needs a valid agent and a task.");
-            runs = [await runNew(params.agent, alloc(params.agent), params.task, [], env)];
+            const a = alloc(params.agent);
+            const rec = track(env, a, params.agent, params.task, params.title);
+            emit();
+            runs = [await runNew(params.agent, a, rec, params.task, env)];
           } else if (params.tasks) {
             check(params.tasks);
             const allocs = params.tasks.map((t) => alloc(t.agent));
             const names = allocs.map((a) => a.name);
-            const prepared = await Promise.all(params.tasks.map((t, i) => prepare(t.agent as AgentName, allocs[i]!, names, env)));
+            const recs = params.tasks.map((t, i) => track(env, allocs[i]!, t.agent, t.task, t.title));
+            emit();
+            const prepared = await Promise.all(params.tasks.map((t, i) => prepare(t.agent as AgentName, allocs[i]!, recs[i]!, names, env)));
             runs = await Promise.all(params.tasks.map((t, i) => runPrepared(prepared[i]!, t.task, env)));
           } else if (params.chain) {
             check(params.chain);
             let previous = "";
-            for (const step of params.chain) {
-              const r = await runNew(step.agent as AgentName, alloc(step.agent), substitutePrevious(step.task, previous), [], env);
+            const steps = params.chain.map((step) => {
+              const a = alloc(step.agent);
+              return { step, a, rec: track(env, a, step.agent, step.task, step.title) };
+            });
+            emit();
+            for (const { step, a, rec } of steps) {
+              const r = await runNew(step.agent as AgentName, a, rec, substitutePrevious(step.task, previous), env);
               runs.push(r);
-              if (r.error) break;
+              if (r.error) {
+                for (const s of steps) if (s.rec.status === "queued") Object.assign(s.rec, { status: "aborted", error: `not started: ${rec.name} did not finish` });
+                break;
+              }
               previous = r.text;
             }
           } else if (params.workflow) {
             ({ runs, preface } = await runWorkflow(params.workflow.goal, env));
           }
+          } finally {
+            clearInterval(ticker);
+            live.delete(env.board);
+            syncLine(ctx);
+          }
 
           const refused = runs.map((r) => (r.error ? refusalMessage(r.error) : undefined)).find(Boolean);
-          const text = withInbox(refused ?? `${preface}${runs.map(formatRun).join("\n\n")}`);
-          // A thrown error becomes an isError tool result with this same text, so an all-failed call
-          // shows ✗ and the model loses nothing. A workflow whose planner succeeded (preface holds the
+          const share = Math.min(SUBAGENT_RESULT_MAX_BYTES, Math.floor((SUBAGENT_RESULT_MAX_BYTES * MAX_PARALLEL) / Math.max(1, runs.length)));
+          const text = withInbox(refused ?? `${preface}${runs.map((r) => formatRun(r, share)).join("\n\n")}`);
+          // isError, not a throw: the model reads the same text either way, but a throw drops the details, and with them
+          // the card that says which agent failed or was cancelled. A workflow whose planner succeeded (preface holds the
           // plan) is not all-failed even when every worker and the reviewer failed.
-          if (!preface && runs.length > 0 && runs.every((r) => r.error)) throw new Error(text);
-          const finalDetails: SubagentToolDetails = {
-            kind: "freepi_subagent",
-            mode,
-            ...(params.workflow?.goal ? { goal: params.workflow.goal } : {}),
-            elapsedMs: Date.now() - execT0,
-            runs: runs.map((r): SubagentRunEntry => ({
-              name: r.name,
-              agent: r.agent,
-              modelId: r.modelId,
-              status: r.error ? "failed" : "completed",
-              elapsedMs: r.elapsedMs,
-              ...(r.error ? { error: r.error } : { preview: r.text }),
-            })),
-          };
-          return { content: [{ type: "text", text }], details: finalDetails };
+          const allFailed = !preface && runs.length > 0 && runs.every((r) => r.error);
+          return { content: [{ type: "text" as const, text }], details: details(), ...(allFailed ? { isError: true } : {}) };
         },
       });
+
+      // ---- /tasks ----
+      const browse = async (args: string, ctx: ExtensionCommandContext): Promise<void> => {
+        const verb = args.trim().toLowerCase();
+        if (verb === "hide" || verb === "show") {
+          setSubagentCardsHidden(verb === "hide");
+          try {
+            if (viewPath) writeFileSync(viewPath, verb === "hide" ? "hidden" : "shown");
+          } catch {
+            // not remembered for the next session; this one still changes
+          }
+          syncLine(ctx);
+          ctx.ui.notify(verb === "hide" ? "Subagent cards hidden. A line below the input counts them; /tasks opens them, /tasks show brings the cards back." : "Subagent cards shown.", "info");
+          return;
+        }
+        if (verb) {
+          ctx.ui.notify("Usage: /tasks, /tasks hide or /tasks show", "warning");
+          return;
+        }
+        if (tasks.length === 0) {
+          ctx.ui.notify('No subagents yet. Ask for some, for example: "use 4 subagents in parallel to review this repo".', "info");
+          return;
+        }
+        if (ctx.mode !== "tui") {
+          ctx.ui.notify(tasks.map((t) => `${t.name}: ${t.status}`).join("\n"), "info");
+          return;
+        }
+        const view = (): SubagentTask[] =>
+          tasks.map((t) => ({
+            ...snapshot(t),
+            transcript: () => (t.session ? transcriptLines([...t.session.messages, ...(t.session.state.streamingMessage ? [t.session.state.streamingMessage] : [])], ctx.cwd) : (t.preview ?? "").split("\n")),
+            cancel: () => cancel(t),
+          }));
+        await ctx.ui.custom<undefined>((tui, theme, _kb, done) => createTasksBrowser(view, tui, theme, done), {
+          overlay: true,
+          overlayOptions: { width: "100%", maxHeight: "100%", row: 0, col: 0, margin: 0 },
+        });
+      };
+      const getArgumentCompletions = (prefix: string) => {
+        // Not the word already typed in full: its suggestion would take the Enter meant to run the command.
+        const typed = prefix.trim().toLowerCase();
+        if (!typed) return null; // Enter must open the browser
+        const left = ["hide", "show"].filter((v) => v.startsWith(typed) && v !== typed);
+        return left.length > 0 ? left.map((value) => ({ value, label: value })) : null;
+      };
+      pi.registerCommand("tasks", { description: "Watch, read or cancel this session's subagents; hide or show their cards", getArgumentCompletions, handler: browse });
+      pi.registerCommand("subagents", { description: "Same as /tasks", getArgumentCompletions, handler: browse });
     },
   };
   return ext;

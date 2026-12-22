@@ -7,6 +7,7 @@
 //   hidden:  nothing per call (failures still show one line) and a running `· N tool calls` count for the turn.
 // Supported hook: pi.registerToolRenderer (a resolver per tool name). The only unsupported part is dropping the
 // blank line pi puts above every self-rendered tool row, done by wrapping ToolExecutionComponent.prototype.render.
+import { isSubagentToolDetails } from "./subagent-card";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
@@ -378,6 +379,10 @@ export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(
           return frame(base?.renderCall ? (base.renderCall(args, theme, ctx) as unknown as Line) : (new Text(theme.fg("accent", `${toolName} ${callSummary(toolName, a)}`), 0, 0) as unknown as Line), theme, ctx);
         }
         if (!ctx.isPartial) return empty; // the result row carries the line
+        if (toolName === "subagent") {
+          // The live card takes over once the call runs; until then show what the model is setting up.
+          return ctx.executionStarted || !base?.renderCall ? empty : (base.renderCall(args, theme, ctx) as unknown as Line);
+        }
         return mode === "hidden" ? empty : component(toolLines({ name: toolName, args: a }), theme, ctx.outputPad);
       },
       renderResult: (result, options, theme, ctx) => {
@@ -411,7 +416,8 @@ export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(
             toolName === "create_video" ||
             toolName === "resume_video" ||
             toolName === "subagent") &&
-          !ctx.isError &&
+          // A failed or cancelled swarm keeps its card: it says which agents failed. Other errors have no card data.
+          (!ctx.isError || isSubagentToolDetails(result.details)) &&
           Boolean(base?.renderResult);
         let renderedCard: Component | undefined;
         if (isMediaCardTool && base?.renderResult) {
@@ -420,6 +426,7 @@ export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(
         }
         if (ctx.isError || showsLinks(toolName, outputText(result as ResultLike)) || chargeLine(toolName, result.details) || renderedCard) pinned.add(ctx.toolCallId);
         if (mode === "hidden" && !ctx.isError && !showsLinks(toolName, outputText(result as ResultLike))) return empty; // a link to act on still shows
+        if (toolName === "subagent" && renderedCard) return renderedCard as unknown as Line; // its title already says what a row would
         const rows = toolLines({ name: toolName, args: ctx.args as Record<string, unknown>, result, isError: ctx.isError, durationMs: ctx.durationMs });
         const compactComp = component(rows, theme, ctx.outputPad);
         if (renderedCard) {

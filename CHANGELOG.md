@@ -5,6 +5,14 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.45] - 2026-12-22
+
+### Added
+- `/status` shows whether Freepi's services are up, their recent uptime and the last outage. It reads the same record as [freepi.ai/status](https://freepi.ai/status).
+
+### Changed
+- The ad card above the input is labeled `Sponsored`.
+
 ## [0.6.44] - 2026-12-21
 
 ### Added

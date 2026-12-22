@@ -95,7 +95,7 @@ export function renderAdCard(
   // line built to exactly `columns` wraps its closing border onto the next
   // row (witnessed live at 80/100/140 cols on 2026-08-15).
   const innerWidth = Math.max(20, columns - 6);
-  const label = innerWidth >= 24 ? " Ads keep Freepi Free " : " AD ";
+  const label = " Sponsored ";
   const top = `┌${label}${"─".repeat(Math.max(0, innerWidth + 2 - label.length))}┐`;
   const bottom = `└${"─".repeat(innerWidth + 2)}┘`;
 

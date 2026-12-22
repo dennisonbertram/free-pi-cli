@@ -16,6 +16,7 @@ import {
   sendBugReport,
 } from "./bug-report";
 import { CHANGELOG_HIGHLIGHTS, type ChangelogEntry } from "./changelog";
+import { fetchStatusText } from "./status";
 import { formatWhatsNewCard, whatsNewForUpdate } from "./whats-new";
 import { CLI_VERSION } from "./version";
 import { withoutModelPersistence } from "./default-model";
@@ -1104,6 +1105,13 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
         if (byoModelNotice(ev.model ?? {})) return;
         switchContextNotice(ev, ctx);
         notifyAllowance(ctx);
+      });
+      pi.registerCommand("status", {
+        description: "Show whether Freepi's services are up, with recent uptime.",
+        handler: async (_args, ctx) => {
+          const r = await fetchStatusText(opts.baseUrl, opts.fetchImpl);
+          ctx.ui.notify(r.text, r.ok ? "info" : "error");
+        },
       });
       pi.registerCommand("buy-credits", {
         description: "Buy more usage ($5–$250 packs, card or USDC) — opens the buy page.",

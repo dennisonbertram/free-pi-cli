@@ -11,6 +11,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.45",
+    highlights: [
+      "/status shows whether Freepi's services are up, with recent uptime and the last outage.",
+      "The ad card is now labeled Sponsored.",
+    ],
+  },
+  {
     version: "0.6.44",
     highlights: [
       "Run up to 16 subagents in one go and follow them all: each one shows its checklist progress, and /tasks opens any of them live.",

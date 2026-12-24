@@ -645,6 +645,69 @@ describe("startTimpE2eeProxy", () => {
     }
   });
 
+  test("a retry of an unanswered request sends the same sealed bytes; an answered or different one is sealed anew", async () => {
+    const enclaveKp = generateX25519KeyPair();
+    const sent: string[] = [];
+    let failure: "status" | "network" | "body" | "maybe-paid" | "refused" | undefined;
+    const proxy = await startTimpE2eeProxy({
+      upstreamBaseUrl: "https://api.freepi.ai/v1",
+      getUpstreamToken: () => "jwt",
+      targets: [{ modelId: "private/qwen4", enclaveUrl: "https://enclave.example" }],
+      verifyImpl: async () => ({ enclaveUrl: "https://enclave.example", e2eePubkeyHex: formatX25519Pubkey(enclaveKp.publicKey) }) as unknown as VerifiedEnclaveProof,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
+        sent.push(body.messages[0]!.content);
+        if (failure === "status") return new Response('{"error":{"code":"upstream_error"}}', { status: 502 });
+        if (failure === "maybe-paid") return new Response("{}", { status: 409, headers: { "x-should-retry": "false" } });
+        if (failure === "refused") return new Response("{}", { status: 409 });
+        if (failure === "network") throw new Error("connection lost");
+        if (failure === "body") return new Response('{"id":"x', { status: 200 });
+        const { clientPubkeyHex, inner } = openAsEnclave(enclaveKp.secretKey, body.messages);
+        const content = sealAsEnclave({ enclaveKeyPair: enclaveKp, clientPubkeyHex, payload: { rid: inner.rid, content: "answer", finish_reason: "length" } });
+        return Response.json({ id: "x", choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "length" }] });
+      }) as unknown as typeof fetch,
+    });
+    const ask = (content: string) =>
+      fetch(`${proxy.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${proxy.localToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "private/qwen4", stream: true, messages: [{ role: "user", content }] }),
+      });
+    try {
+      for (failure of ["status", "network", "body"] as const) expect((await ask("one")).status).toBeGreaterThanOrEqual(500);
+      expect((await ask("two")).status).toBe(500); // another question is never sent as the first one
+      failure = undefined;
+      const answered = await (await ask("one")).text();
+      expect(answered).toContain("answer");
+      expect(answered).toContain('"finish_reason":"length"'); // a cut answer says so
+      await (await ask("one")).text(); // asked again after an answer: a new request
+      expect(new Set([sent[0], sent[1], sent[2], sent[4]]).size).toBe(1);
+      expect(new Set(sent).size).toBe(3);
+      sent.length = 0;
+      failure = "maybe-paid";
+      expect((await ask("three")).headers.get("x-should-retry")).toBe("false");
+      failure = "refused";
+      await ask("three");
+      await ask("three");
+      expect(sent[1]).toBe(sent[0]!); // may be paid: the same bytes
+      expect(sent[2]).toBe(sent[0]!); // a refusal of the resend says nothing about the first attempt
+      await ask("four");
+      await ask("four");
+      expect(sent[4]).not.toBe(sent[3]!); // refused at once: nothing to come back for
+      // The bytes kept are limited in total: five big failures push out the oldest, the newest stays.
+      sent.length = 0;
+      failure = "status";
+      const big = (n: number): string => String(n).repeat(5_000_000);
+      for (let n = 1; n <= 5; n++) await ask(big(n));
+      await ask(big(5));
+      await ask(big(1));
+      expect(sent[5] === sent[4]).toBe(true);
+      expect(sent[6] === sent[0]).toBe(false);
+    } finally {
+      await proxy.close();
+    }
+  });
+
   test("fails closed and never forwards prompt when enclave attestation fails", async () => {
     let upstreamCalled = false;
     const proxy = await startTimpE2eeProxy({

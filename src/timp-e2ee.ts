@@ -36,6 +36,10 @@ const TD_QE_MRSIGNER = "dc9e2a7c6f948f17474e34a7fc43ed030f7c1563f1babddf6340c82e
 const TD_QE_ISVPRODID = 2;
 const P256_SPKI_PREFIX = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d03010703420004", "hex");
 const MAX_LOCAL_BODY_BYTES = 8 * 1024 * 1024;
+const RESEAL_AFTER_MS = 10 * 60_000;
+const MAX_UNANSWERED = 16;
+/** Total ciphertext kept for them, in characters; one request may be up to MAX_LOCAL_BODY_BYTES. */
+const MAX_UNANSWERED_CHARS = 32 * 1024 * 1024;
 
 export interface X25519KeyPair {
   publicKey: Uint8Array;
@@ -841,8 +845,15 @@ export async function startTimpE2eeProxy(opts: TimpE2eeProxyOptions): Promise<Ti
     return pending;
   }
 
+  // Sealed requests that got no complete answer, by the hash of their plaintext. Freepi may have paid for one already, and it knows a
+  // resend only by identical ciphertext, so a retry must send the same sealed bytes: sealing again would buy a second answer. Taken on
+  // use and dropped after RESEAL_AFTER_MS, so asking the same thing again later is a new request.
+  type Sealed = ReturnType<typeof sealE2eeRequest>;
+  const unanswered = new Map<string, { sealed: Sealed; at: number }>();
+
   const server: Server = createServer(async (req, res) => {
     const ac = new AbortController();
+    let pending: { key: string; sealed: Sealed; at: number } | undefined;
     // Observe premature response close from the start of request handling (req "close" fires as soon as
     // readBodyLimited finishes reading the request body, NOT when the client later aborts the response).
     res.on("close", () => {
@@ -892,7 +903,11 @@ export async function startTimpE2eeProxy(opts: TimpE2eeProxyOptions): Promise<Ti
         return;
       }
 
-      const { messages: sealedMessages, requestId } = sealE2eeRequest({
+      const key = createHash("sha256").update(`${proof.e2eePubkeyHex}\n${rawBody}`).digest("hex");
+      const earlier = unanswered.get(key);
+      unanswered.delete(key);
+      const reuse = earlier && Date.now() - earlier.at < RESEAL_AFTER_MS ? earlier : undefined;
+      const sealed = reuse?.sealed ?? sealE2eeRequest({
         enclavePubkey: proof.e2eePubkeyHex,
         clientKeyPair,
         messages: rawMessages,
@@ -908,6 +923,8 @@ export async function startTimpE2eeProxy(opts: TimpE2eeProxyOptions): Promise<Ti
               : undefined,
         cacheSalt: sessionSalt,
       });
+      const { messages: sealedMessages, requestId } = sealed;
+      pending = { key, sealed, at: reuse?.at ?? Date.now() };
 
       const clientWantsStream = body.stream === true;
       const upstreamStream = Boolean(clientWantsStream && target.streamSupported);
@@ -942,8 +959,11 @@ export async function startTimpE2eeProxy(opts: TimpE2eeProxyOptions): Promise<Ti
 
       if (!upstreamRes.ok) {
         const errText = await upstreamRes.text().catch(() => "");
+        const noRetry = upstreamRes.headers.get("x-should-retry") === "false";
+        if (upstreamRes.status < 500 && !noRetry && !reuse) pending = undefined; // refused at once: no earlier attempt to come back for
         res.writeHead(upstreamRes.status, {
           "Content-Type": upstreamRes.headers.get("content-type") ?? "application/json; charset=utf-8",
+          ...(noRetry ? { "x-should-retry": "false" } : {}),
         });
         res.end(errText);
         return;
@@ -970,6 +990,7 @@ export async function startTimpE2eeProxy(opts: TimpE2eeProxyOptions): Promise<Ti
         const decoder = new TextDecoder();
         let buffer = "";
         let chunkLineBuffer = "";
+        let failed = false;
         try {
           while (!ac.signal.aborted) {
             const { done, value } = await reader.read();
@@ -982,6 +1003,7 @@ export async function startTimpE2eeProxy(opts: TimpE2eeProxyOptions): Promise<Ti
               if (!line.startsWith("data:")) continue;
               const dataStr = line.slice(5).trim();
               if (dataStr === "[DONE]") {
+                if (!failed) pending = undefined;
                 res.write("data: [DONE]\n\n");
                 continue;
               }
@@ -991,6 +1013,7 @@ export async function startTimpE2eeProxy(opts: TimpE2eeProxyOptions): Promise<Ti
               } catch {
                 continue;
               }
+              if (parsedChunk.error) failed = true;
               const choices = parsedChunk.choices as Array<Record<string, unknown>> | undefined;
               const delta = choices?.[0]?.delta as Record<string, unknown> | undefined;
               const wireDelta = typeof delta?.content === "string" ? delta.content : "";
@@ -1035,6 +1058,7 @@ export async function startTimpE2eeProxy(opts: TimpE2eeProxyOptions): Promise<Ti
 
       // Non-streaming JSON response containing TIMP-E2EE-v1 ciphertext
       const respJson = (await upstreamRes.json()) as Record<string, unknown>;
+      if (!ac.signal.aborted) pending = undefined; // a whole answer, even one that cannot be opened: the same again would not help
       const choices = respJson.choices as Array<Record<string, unknown>> | undefined;
       const msg = choices?.[0]?.message as Record<string, unknown> | undefined;
       const wireOut = typeof msg?.content === "string" ? msg.content : "";
@@ -1101,6 +1125,16 @@ export async function startTimpE2eeProxy(opts: TimpE2eeProxyOptions): Promise<Ti
         sendJsonError(res, 500, "timp_e2ee_proxy_error", msg);
       } else if (!res.writableEnded) {
         res.end();
+      }
+    } finally {
+      if (pending) {
+        unanswered.set(pending.key, pending);
+        let kept = 0;
+        // Newest first: drop the expired ones, and the oldest past the limits.
+        [...unanswered].reverse().forEach(([k, u], i) => {
+          kept += u.sealed.messages[0].content.length;
+          if (i >= MAX_UNANSWERED || kept > MAX_UNANSWERED_CHARS || Date.now() - u.at >= RESEAL_AFTER_MS) unanswered.delete(k);
+        });
       }
     }
   });

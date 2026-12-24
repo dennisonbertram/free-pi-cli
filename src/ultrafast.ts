@@ -6,7 +6,7 @@ import { MAX_OUTPUT_TOKENS } from "./output-limit";
  * pi defaults a virtual model to thinking "off" only. Catalog models are registered with reasoning: true and no
  * level map (provider.ts), which pi turns into these levels, so the alias offers the same Shift+Tab choices.
  */
-export const ULTRAFAST_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high"] as const;
+export const ULTRAFAST_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 /** Server catalog/request id. The server bills and gates this exact id. */
 export const ULTRAFAST_CATALOG_ID = "deepseek-v4.1-flash-1017-ultrafast";

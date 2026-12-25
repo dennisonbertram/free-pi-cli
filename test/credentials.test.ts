@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync } from "node:fs";
-import { mkdir, open, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, open, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { clearJwt, CredentialsChangedError, loadCredentials, loadJwt, normalizeOrigin, saveJwt } from "../src/credentials";
@@ -219,5 +219,44 @@ describe("credentials lock — replace and logout are atomic against other termi
     await saveJwt(path, "new", { replaceToken: "old" });
     expect(await loadJwt(path)).toBe("new");
     expect(existsSync(`${path}.lock`)).toBe(false);
+  });
+});
+
+// Android's untrusted_app SELinux domain denies linkat(2) inside the app's own data dir, so every
+// link() fails with EACCES there while rename() works. The publish path has to survive that.
+describe("publishExclusive — kernels without hard links (Android/Termux)", () => {
+  const errno = (code: string): NodeJS.ErrnoException =>
+    Object.assign(new Error(`${code}: permission denied, link`), { code });
+
+  test("a first-run save still lands when the kernel denies link()", async () => {
+    const credentialsPath = tempCredentialsPath();
+    await saveJwt(credentialsPath, "tok", {
+      issuer: "https://api.freepi.ai",
+      onlyIfMissing: true,
+      linkImpl: async () => {
+        throw errno("EACCES");
+      },
+    });
+
+    expect(await loadCredentials(credentialsPath)).toEqual({ token: "tok", issuer: "https://api.freepi.ai" });
+    // Same 0600 the temp file had: the fallback must not widen permissions.
+    expect((await stat(credentialsPath)).mode & 0o777).toBe(0o600);
+    // No temp files left behind either way.
+    expect(readdirSync(dirname(credentialsPath)).filter((n) => n.includes(".save-"))).toHaveLength(0);
+  });
+
+  test("the fallback still reports a concurrent sign-in instead of overwriting it", async () => {
+    const credentialsPath = tempCredentialsPath();
+    await saveJwt(credentialsPath, "theirs");
+
+    await expect(
+      saveJwt(credentialsPath, "mine", {
+        onlyIfMissing: true,
+        linkImpl: async () => {
+          throw errno("EACCES");
+        },
+      }),
+    ).rejects.toThrow(CredentialsChangedError);
+    expect(await loadJwt(credentialsPath)).toBe("theirs");
   });
 });

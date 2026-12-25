@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { link, lstat, mkdir, open, stat, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, readFile, stat, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { atomicRename } from "./atomic-rename";
 
@@ -22,6 +22,57 @@ export function normalizeOrigin(url: string): string | undefined {
 
 const errorCode = (err: unknown): string | undefined =>
   typeof err === "object" && err !== null && "code" in err ? String(err.code) : undefined;
+
+/**
+ * Errnos a kernel uses when it refuses hard links outright rather than because of a race.
+ * Android's untrusted_app SELinux domain denies linkat(2) inside the app's own data dir on
+ * f2fs/ext4 mounts, so every link() fails with EACCES there even though rename() works.
+ */
+const LINK_UNAVAILABLE_CODES = new Set(["EACCES", "EPERM", "ENOTSUP", "EOPNOTSUPP", "EMLINK", "ENOSYS"]);
+
+export interface PublishExclusiveOptions {
+  /** Override async link implementation for testing. */
+  linkImpl?: (existingPath: string, newPath: string) => Promise<void>;
+}
+
+/**
+ * Publishes `source` at `destination` only if the destination is still absent.
+ *
+ * link() is the preferred primitive: it is atomic and fails with EEXIST if another writer won the race.
+ * Where the kernel refuses hard links altogether (Android/Termux), fall back to an exclusive create of the
+ * destination and copy the bytes. `wx` keeps the same EEXIST semantics, so callers cannot tell the difference.
+ */
+export async function publishExclusive(
+  source: string,
+  destination: string,
+  opts: PublishExclusiveOptions = {},
+): Promise<void> {
+  const linkFn = opts.linkImpl ?? link;
+  try {
+    await linkFn(source, destination);
+    return;
+  } catch (err) {
+    const code = errorCode(err);
+    if (code === undefined || !LINK_UNAVAILABLE_CODES.has(code)) throw err;
+  }
+
+  const entry = await lstat(source);
+  const mode = entry.mode & 0o777;
+  const bytes = await readFile(source);
+  // `wx` fails with EEXIST if the destination appeared between the failed link and here.
+  const handle = await open(destination, "wx", mode);
+  try {
+    await handle.chmod(mode);
+    await handle.writeFile(bytes);
+    await handle.chmod(mode);
+    await handle.sync();
+  } catch (err) {
+    await handle.close().catch(() => {});
+    await unlink(destination).catch(() => {});
+    throw err;
+  }
+  await handle.close();
+}
 
 async function regularFileAt(path: string): Promise<Stats | null> {
   try {
@@ -126,7 +177,13 @@ export class CredentialsChangedError extends Error {
 export async function saveJwt(
   credentialsPath: string,
   token: string,
-  opts: { issuer?: string; onlyIfMissing?: boolean; replaceToken?: string } = {},
+  opts: {
+    issuer?: string;
+    onlyIfMissing?: boolean;
+    replaceToken?: string;
+    /** Test seam for kernels that refuse hard links; production leaves it unset. */
+    linkImpl?: PublishExclusiveOptions["linkImpl"];
+  } = {},
 ): Promise<void> {
   const issuer = opts.issuer === undefined ? undefined : normalizeOrigin(opts.issuer);
   const record: StoredCredentials = issuer === undefined ? { token } : { token, issuer };
@@ -146,7 +203,7 @@ export async function saveJwt(
     if (opts.onlyIfMissing) {
       // An atomic link fails if another writer published a file after our read.
       try {
-        await link(temporaryPath, credentialsPath);
+        await publishExclusive(temporaryPath, credentialsPath, { linkImpl: opts.linkImpl });
       } catch (err) {
         if (errorCode(err) === "EEXIST") throw new CredentialsChangedError();
         throw err;
@@ -229,7 +286,7 @@ async function clearLocked(
 
   // Restore a changed or unreadable file without overwriting a later sign-in.
   try {
-    await link(quarantinePath, credentialsPath);
+    await publishExclusive(quarantinePath, credentialsPath);
   } catch (err) {
     if (errorCode(err) === "EEXIST") {
       throw new Error(

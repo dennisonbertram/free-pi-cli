@@ -1,8 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  createAgentSessionFromServices,
+  createAgentSessionServices,
+  SessionManager,
+  type ExtensionAPI,
+  type InlineExtension,
+} from "@earendil-works/pi-coding-agent";
 import { readAutoUpdate, readSecretShield, writeSecretShield } from "../src/cli-config";
+import { buildRuntimeOptions, type LaunchOptions } from "../src/pi-launch";
 import { scanCryptoSpans } from "../src/secret-bip39";
 import {
   formatSecretShieldPrompt,
@@ -286,4 +294,79 @@ describe("cli-config secretShield & prompt key parser", () => {
     await handler!("status", ctx);
     expect(notices.at(-1)).toContain("Secret Shield: ON");
   });
+});
+
+describe("Secret Shield in a real pi session", () => {
+  test("preserves context_with_system messages and adds the shield hint once", async () => {
+    const bodies: Array<{ messages: Array<{ role: string; content: unknown }>; tools?: Array<{ function: { name: string } }> }> = [];
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+    const sse = (delta: object, finish: string | null) =>
+      `data: ${JSON.stringify({ id: "r", object: "chat.completion.chunk", created: 1, model: "test", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+    const stub = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        if (new URL(request.url).pathname !== "/v1/chat/completions") return new Response("not found", { status: 404 });
+        bodies.push((await request.json()) as (typeof bodies)[number]);
+        return new Response(
+          sse({ role: "assistant", content: "ok" }, null) + sse({}, "stop") + "data: [DONE]\n\n",
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    });
+    let cwd: string | undefined;
+    let agentDir: string | undefined;
+    let session: Awaited<ReturnType<typeof createAgentSessionFromServices>>["session"] | undefined;
+    try {
+      cwd = mkdtempSync(join(tmpdir(), "free-pi-shield-cwd-"));
+      agentDir = mkdtempSync(join(tmpdir(), "free-pi-shield-agentdir-"));
+      const shield = new SecretShield({ vault: new SecretVault(join(agentDir, "secret-vault.json"), { persist: false }), enabled: true });
+      const contextExtension: InlineExtension = {
+        name: "test-context-with-system",
+        factory(pi: ExtensionAPI) {
+          pi.on("context_with_system", (event) => ({
+            messages: [
+              ...event.messages,
+              { role: "system" as const, content: "MODULATOR_SYSTEM_MARKER", timestamp: Date.now() },
+            ],
+          }));
+        },
+      };
+      const opts: LaunchOptions = { baseUrl: stub.url.toString().replace(/\/$/, ""), jwt: "t", agentDir, secretShield: shield };
+      const { settingsManager, resourceLoaderOptions, tools } = buildRuntimeOptions(opts, "s-shield");
+      resourceLoaderOptions.extensionFactories.push(contextExtension);
+      const services = await createAgentSessionServices({ cwd, agentDir, settingsManager, resourceLoaderOptions });
+      ({ session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory(cwd), tools: [...tools] }));
+      await session.prompt("hello");
+
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]!.messages.filter((message) => message.role === "user")).toHaveLength(1);
+      expect(bodies[0]!.tools?.map((tool) => tool.function.name)).toContain("read");
+      const system = bodies[0]!.messages
+        .filter((message) => message.role === "system")
+        .map((message) => (typeof message.content === "string" ? message.content : JSON.stringify(message.content)))
+        .join("\n");
+      expect(system).toContain("## Working rules");
+      expect(system).toContain("MODULATOR_SYSTEM_MARKER");
+      expect(system.match(/Secret Shield is active locally/g) ?? []).toHaveLength(1);
+    } finally {
+      try {
+        session?.dispose();
+      } finally {
+        try {
+          await stub.stop(true);
+        } finally {
+          if (previousAgentDir === undefined) {
+            delete process.env.PI_CODING_AGENT_DIR;
+          } else {
+            process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+          }
+          try {
+            if (cwd) rmSync(cwd, { recursive: true, force: true });
+          } finally {
+            if (agentDir) rmSync(agentDir, { recursive: true, force: true });
+          }
+        }
+      }
+    }
+  }, 20_000);
 });

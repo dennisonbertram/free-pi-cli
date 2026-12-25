@@ -45,6 +45,7 @@ session.
 - \`/spend-bonus-credits\` — ask before a message uses credits you bought or were given
 - \`/close-other-session\` — free a stuck session on another machine
 - \`/status\` — whether Freepi's services are up, with recent uptime
+- \`/3d [file]\` — open the interactive 3D view of a model in your browser (default: the last one checked). Ask for something to 3D print and the agent builds, checks and saves it as .3mf and .stl
 - \`/update\` — get the latest Freepi
 - \`/whats-new\` — what changed in recent releases
 - \`/todos\` — show the agent's todo list

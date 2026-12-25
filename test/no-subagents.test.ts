@@ -38,6 +38,7 @@ import { CREATE_WEBSITE_TOOL_NAME, MANAGE_WEBSITES_TOOL_NAME } from "../src/site
 import { VISION_TOOL_NAME } from "../src/vision-tool";
 import { SCREENSHOT_TOOL_NAME } from "../src/screenshot-tool";
 import { PREVIEW_3D_TOOL_NAME } from "../src/render-3d";
+import { CHECK_3D_TOOL_NAME } from "../src/model3d-tool";
 import { MOBILE_DEVICE_EXT_NAME, MOBILE_DEVICE_TOOL_NAME } from "../src/mobile-tool";
 import { SVG_TOOL_NAME } from "../src/svg-tool";
 import { TWEET_TOOL_NAME } from "../src/tweet-tool";
@@ -116,6 +117,7 @@ describe("closed extension list", () => {
         "free-pi-second-task-hint",
         "free-pi-secret-shield",
         "free-pi-preview-3d",
+        "free-pi-model3d-tool",
         MOBILE_DEVICE_EXT_NAME,
         "free-pi-image-tool",
         "free-pi-artifact-tool",
@@ -175,6 +177,7 @@ describe("closed extension list", () => {
         VISION_TOOL_NAME,
         SCREENSHOT_TOOL_NAME,
         PREVIEW_3D_TOOL_NAME,
+        CHECK_3D_TOOL_NAME,
         MOBILE_DEVICE_TOOL_NAME,
         SVG_TOOL_NAME,
         TWEET_TOOL_NAME,
@@ -237,7 +240,7 @@ describe("closed extension list", () => {
   });
 
   test("codemode and tool_search are the only new non-MCP names beyond the 2026-10-13 todo tool", () => {
-    const known = [...SAFE_TOOLS, ...BG_TOOL_NAMES, USAGE_TOOL_NAME, BUY_TOOL_NAME, DOCS_TOOL_NAME, STACK_TOOL_NAME, WEB_SEARCH_TOOL_NAME, DOCS_LOOKUP_TOOL_NAME, "find_skill", IMAGE_TOOL_NAME, VISION_TOOL_NAME, SCREENSHOT_TOOL_NAME, PREVIEW_3D_TOOL_NAME, MOBILE_DEVICE_TOOL_NAME, SVG_TOOL_NAME, TWEET_TOOL_NAME, ARTIFACT_TOOL_NAME, CREATE_WEBSITE_TOOL_NAME, MANAGE_WEBSITES_TOOL_NAME, ...AGENT_DRIVE_TOOL_NAMES, TODO_TOOL_NAME, FUSION_PLAN_TOOL, SUBAGENT_TOOL, SEND_MESSAGE_TOOL, DELEGATE_EXTERNAL_AGENT_TOOL];
+    const known = [...SAFE_TOOLS, ...BG_TOOL_NAMES, USAGE_TOOL_NAME, BUY_TOOL_NAME, DOCS_TOOL_NAME, STACK_TOOL_NAME, WEB_SEARCH_TOOL_NAME, DOCS_LOOKUP_TOOL_NAME, "find_skill", IMAGE_TOOL_NAME, VISION_TOOL_NAME, SCREENSHOT_TOOL_NAME, PREVIEW_3D_TOOL_NAME, CHECK_3D_TOOL_NAME, MOBILE_DEVICE_TOOL_NAME, SVG_TOOL_NAME, TWEET_TOOL_NAME, ARTIFACT_TOOL_NAME, CREATE_WEBSITE_TOOL_NAME, MANAGE_WEBSITES_TOOL_NAME, ...AGENT_DRIVE_TOOL_NAMES, TODO_TOOL_NAME, FUSION_PLAN_TOOL, SUBAGENT_TOOL, SEND_MESSAGE_TOOL, DELEGATE_EXTERNAL_AGENT_TOOL];
     expect(ALLOWED_TOOL_NAMES.filter((n) => !known.includes(n)).sort()).toEqual(["codemode", "tool_search"]);
     expect(ALLOWED_TOOL_NAMES.some((n) => n.startsWith("mcp__"))).toBe(false);
   });

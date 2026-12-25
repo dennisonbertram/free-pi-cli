@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { FREE_OFFER_ACCEPT, FREE_OFFER_CODES, FREE_OFFER_DECLINE, FREE_OFFER_SWITCHED, FREE_OFFER_TITLE, createErrorNoticeExtension } from "../src/error-notice";
+import { buildSettingsManager, installModelAndThinkingPersistence } from "../src/pi-launch";
 
 // A refused prompt is a pause, not a dead end: for limits the free model would not hit, offer to switch and resend. The extension continues at most once per offer; pi's normal retries still apply to the resent request.
 const FREE = { provider: "free-pi", id: "particle" };
 const PAID = { provider: "free-pi", id: "deepseek-v4-pro" };
+const CATALOG = [{ id: "particle", name: "Particle-1" }, { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro" }, { id: "premium-model", name: "Premium" }];
 const envFor = (code: string, status: number) =>
   `${status}: ${JSON.stringify({ code, message: `refused: ${code}`, ...(status === 429 ? { remaining_credits_today: 0, allowance_credits: 6000 } : {}) })}`;
 const errTurn = (code: string, entryId: string, status = 409) => ({ type: "turn_end", messageEntryId: entryId, message: { stopReason: "error", errorMessage: envFor(code, status) } });
@@ -218,5 +223,49 @@ describe("free-model offer on a refused prompt", () => {
     const h = harness();
     await h.handlers["turn_end"]!({ type: "turn_end", messageEntryId: "e", message: { stopReason: "error", errorMessage: "socket hang up" } }, h.ctx);
     expect(h.selects).toEqual([]);
+  });
+});
+
+describe("a recovery switch after an error leaves the saved default alone", () => {
+  const PREMIUM = { provider: "free-pi", id: "premium-model", name: "Premium" };
+
+  test.each<[string, Record<string, unknown>, ReturnType<typeof errTurn> | Record<string, unknown>, string]>([
+    ["free offer", { freeModels: () => [FREE] }, errTurn("daily_cap", "err-1", 429), FREE_OFFER_ACCEPT],
+    ["paid offer", { freeModels: () => [PAID], paidModels: () => [PREMIUM], premiumCredits: async () => 100 }, errTurn("model_at_capacity", "err-1"), "accept"],
+    [
+      "no-serving offer",
+      { freeModels: () => [FREE], noServingRecovery: true, modelDisplayName: () => "Particle-1" },
+      { type: "turn_end", messageEntryId: "err-1", message: { stopReason: "error", errorMessage: `409: ${JSON.stringify({ code: "model_unavailable", message: "no seller", reason: "route_unavailable", suggested_model: "particle" })}` } },
+      "accept",
+    ],
+  ])("%s: the session switches, the next start keeps the user's model; /model still saves", async (_label, extra, turn, choice) => {
+    const dir = mkdtempSync(join(tmpdir(), "fp-recovery-"));
+    const build = () => buildSettingsManager({ agentDir: dir, models: CATALOG } as never, CATALOG as never, false);
+    const sm = build();
+    sm.setDefaultModelAndProvider("free-pi", "deepseek-v4-pro");
+    await sm.flush();
+
+    const session = { model: PAID as { provider: string; id: string }, settingsManager: sm, async setModel(m: { provider: string; id: string }) { session.model = m; } };
+    installModelAndThinkingPersistence({ session, settingsManager: sm }, { session }, dir);
+    const h = harness();
+    const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+    const ext = createErrorNoticeExtension({ now: () => 0, terminal: true, ...extra });
+    (ext as { factory: (pi: ExtensionAPI) => void }).factory({
+      on: (name: string, fn: (event: unknown, ctx: unknown) => unknown) => { handlers[name] = fn; },
+      // pi's own extension API calls session.setModel with no options, exactly like this.
+      setModel: async (m: { provider: string; id: string }) => { await session.setModel(m); return true; },
+    } as unknown as ExtensionAPI);
+    let asked = 0;
+    const ui = { notify: () => {}, select: async (_t: string, options: string[]) => { asked++; return choice === "accept" ? options[0] : choice; } };
+    await handlers["turn_end"]!(turn, { ...h.ctx, ui });
+    await sm.flush();
+
+    expect(asked).toBe(1);
+    expect(session.model.id).not.toBe("deepseek-v4-pro");
+    expect(build().getDefaultModel()).toBe("deepseek-v4-pro");
+    // A deliberate pick afterwards is saved as before.
+    await session.setModel({ provider: "free-pi", id: "particle" });
+    await sm.flush();
+    expect(build().getDefaultModel()).toBe("particle");
   });
 });

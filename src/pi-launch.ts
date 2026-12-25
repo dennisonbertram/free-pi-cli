@@ -31,6 +31,7 @@ import { getConfigPath } from "./paths";
 import { createVisionToolExtension, VISION_TOOL_NAME } from "./vision-tool";
 import { createScreenshotToolExtension, SCREENSHOT_TOOL_NAME } from "./screenshot-tool";
 import { createPreview3dToolExtension, PREVIEW_3D_TOOL_NAME } from "./render-3d";
+import { CHECK_3D_TOOL_NAME, createModel3dExtension } from "./model3d-tool";
 import { createMobileDeviceToolExtension, MOBILE_DEVICE_TOOL_NAME } from "./mobile-tool";
 import { defaultPasteCacheDir } from "./image-paste";
 import { createSvgToolExtension, SVG_TOOL_NAME } from "./svg-tool";
@@ -98,6 +99,7 @@ import { byoProviderLabel, byoScopedModels, byoSetup, createGuardedModelRuntime,
 import { createFusionExtension, fetchHasPremium, premiumFromMe, FUSION_PICKER_ID, FUSION_PLAN_TOOL, resolveFusionIds } from "./fusion";
 import {
   clearSavedDefaultModel,
+  resetSavedGlmDefault,
   DefaultModelStorage,
   isModelPersistenceSuppressed,
   readDefaultModel,
@@ -417,6 +419,7 @@ export const ALLOWED_TOOL_NAMES: readonly string[] = [
   VISION_TOOL_NAME,
   SCREENSHOT_TOOL_NAME,
   PREVIEW_3D_TOOL_NAME,
+  CHECK_3D_TOOL_NAME,
   MOBILE_DEVICE_TOOL_NAME,
   SVG_TOOL_NAME,
   TWEET_TOOL_NAME,
@@ -1102,6 +1105,7 @@ export function buildRuntimeOptions(
     visionToolExtension,
     createScreenshotToolExtension(),
     createPreview3dToolExtension(),
+    createModel3dExtension(),
     createMobileDeviceToolExtension(),
     svgToolExtension,
     tweetToolExtension,
@@ -1172,15 +1176,18 @@ export function buildRuntimeOptions(
     adsExtension.toolGate,
   ];
 
+  const modelDisplayName = (id: string) => opts.models?.find((m) => m.id === id)?.display_name ?? pickerModelName(opts, id, PROVIDER_NAME) ?? id;
+  // One-time GLM reset, on a new session with a served list; a resumed session keeps its model, so it waits for the next new one.
+  const startModel = models.find((m) => !m.unavailable);
+  if (!opts.session && opts.models?.length && startModel && resetSavedGlmDefault(opts.agentDir, startModel.id)) {
+    opts.startupNotes?.push(`GLM 5.3 Flash has limited capacity, so you're starting on ${modelDisplayName(startModel.id)}. Use /model to switch back.`);
+  }
+
   let unavailableNotified = false;
   const settingsManager = buildSettingsManager(opts, models, opts.projectTrusted === true, (saved, fallbackId) => {
     if (unavailableNotified || !opts.startupNotes) return;
     unavailableNotified = true;
-    const fallbackName =
-      opts.models?.find((m) => m.id === fallbackId)?.display_name ??
-      pickerModelName(opts, fallbackId, PROVIDER_NAME) ??
-      fallbackId;
-    opts.startupNotes.push(`Saved model "${saved.model}" is no longer available; using ${fallbackName}.`);
+    opts.startupNotes.push(`Saved model "${saved.model}" is no longer available; using ${modelDisplayName(fallbackId)}.`);
   });
 
   return {

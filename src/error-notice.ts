@@ -13,6 +13,7 @@
 //
 // Lives in packages/cli, not packages/pi-ads: the ads package's structural
 // gate pins its hook surface; this is a separate, closed-listed extension.
+import { withoutModelPersistence } from "./default-model";
 import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { formatLimitNotice } from "@freepi/shared";
 import type { ExtensionAPI, ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
@@ -573,6 +574,9 @@ export function rewriteNonRetryableLimitMessage<T extends { role?: string; provi
   return { ...msg, errorMessage: text, [RAW_ERROR_FIELD]: msg.errorMessage };
 }
 
+/** A switch made to recover from a refusal is for this session only; the saved default stays the user's own pick. */
+const switchForRecovery = (pi: ExtensionAPI, model: Parameters<ExtensionAPI["setModel"]>[0]) => withoutModelPersistence(() => pi.setModel(model));
+
 export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}): InlineExtension {
   const lastAt = new Map<string, number>();
   const now = opts.now ?? Date.now;
@@ -665,7 +669,7 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
       return true;
     }
     const model = ctx.modelRegistry.find(picked.target.provider, picked.target.id);
-    if (!model || !(await pi.setModel(model))) return true;
+    if (!model || !(await switchForRecovery(pi, model))) return true;
     opts.reportNoServing?.("offer_accepted");
     ctx.ui.notify(targetLabel ? freeOfferSwitched(targetLabel) : FREE_OFFER_SWITCHED, "info");
     acceptedEntryId = entryId;
@@ -699,7 +703,7 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
     }
     if (!accepted) return;
     const model = ctx.modelRegistry.find(picked.target.provider, picked.target.id);
-    if (!model || !(await pi.setModel(model))) return;
+    if (!model || !(await switchForRecovery(pi, model))) return;
     ctx.ui.notify(targetLabel ? freeOfferSwitched(targetLabel) : FREE_OFFER_SWITCHED, "info");
     acceptedEntryId = entryId;
   }
@@ -720,7 +724,7 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
     const choice = await ctx.ui.select(paidOfferTitle(target.name, credits), [PAID_OFFER_ACCEPT, PAID_OFFER_DECLINE]).catch(() => undefined);
     if (choice !== PAID_OFFER_ACCEPT) return;
     const model = ctx.modelRegistry.find(target.provider, target.id);
-    if (!model || !(await pi.setModel(model))) return;
+    if (!model || !(await switchForRecovery(pi, model))) return;
     opts.onPaidAccepted?.();
     ctx.ui.notify(paidOfferSwitched(target.name), "info");
     acceptedEntryId = entryId;

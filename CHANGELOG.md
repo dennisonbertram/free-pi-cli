@@ -5,6 +5,17 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.46] - 2026-12-25
+
+### Added
+- Text to 3D: describe something to 3D print and the agent writes a model file, checks it with `check_3d_model` (sizes, walls, overhangs, slicing), shows its picture and saves `.3mf` and `.stl` files for your slicer. `/3d` opens an interactive view in your browser with a slider for each size, saving and 3MF, STL, GLB and drawing exports. The model code runs in a locked-down child process that can read only its own file.
+
+### Changed
+- GLM 5.3 Flash has limited capacity. If it was your saved model, the first start after updating puts you on Particle-1 and says so. Pick GLM again with `/model` and it stays.
+
+### Fixed
+- Switching models to get past a refused request now applies to that session only. Your saved model stays the one you picked.
+
 ## [0.6.45] - 2026-12-22
 
 ### Added

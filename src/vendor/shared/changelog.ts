@@ -11,6 +11,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.46",
+    highlights: [
+      "Text to 3D: describe a part and Freepi designs it, checks it for printing and saves files for your slicer.",
+      "/3d opens your model in the browser, with a slider for each size.",
+    ],
+  },
+  {
     version: "0.6.45",
     highlights: [
       "/status shows whether Freepi's services are up, with recent uptime and the last outage.",

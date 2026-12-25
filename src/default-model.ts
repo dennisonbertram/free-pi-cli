@@ -9,6 +9,8 @@ import { dirname, join } from "node:path";
 import { atomicRenameSync } from "./atomic-rename";
 import { PRIVATE_PROVIDER_NAME, PROVIDER_NAME } from "./provider";
 
+const GLM_RESET_MODEL = "glm-5.3-flash";
+
 export const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const isThinkingLevel = (v: unknown): v is string => typeof v === "string" && THINKING_LEVELS.has(v);
 
@@ -196,6 +198,32 @@ export class DefaultModelStorage {
   }
 }
 
+// A file of its own: older CLI versions ignore it, and saving a default never touches it.
+const glmResetPath = (agentDir: string): string => join(agentDir, "glm-reset-done");
+
+/** Claims the one-time GLM reset. False when it already ran or cannot be recorded (never reset without a record). */
+function claimGlmReset(agentDir: string): boolean {
+  try {
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(glmResetPath(agentDir), "", { flag: "wx" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * One time only: a saved GLM 5.3 Flash default (it has limited capacity now) is cleared so the session starts on `startId`,
+ * the server default. True when it cleared one. A later pick of GLM is kept.
+ */
+export function resetSavedGlmDefault(agentDir: string | undefined, startId: string): boolean {
+  if (!agentDir || startId === GLM_RESET_MODEL || !claimGlmReset(agentDir)) return false;
+  const saved = readDefaultModel(agentDir);
+  if (saved?.provider !== PROVIDER_NAME || saved.model !== GLM_RESET_MODEL) return false;
+  clearSavedDefaultModel(agentDir);
+  return true;
+}
+
 /**
  * `--model <id>`: save `id` as the default model when the served catalog lists it, so the session starts on it (buildSettingsManager
  * reads the saved default). Returns a note for the user when the id is not served; nothing is saved then.
@@ -222,6 +250,7 @@ export function applyStartModel(
     };
     mkdirSync(dirname(getDefaultModelPath(agentDir)), { recursive: true });
     writeFileSync(getDefaultModelPath(agentDir), JSON.stringify(out));
+    claimGlmReset(agentDir); // an explicit pick wins over the one-time reset
   } catch {
     return "--model: could not save the model choice; starting on your usual model. Pick one with /model.";
   }

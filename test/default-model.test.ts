@@ -189,3 +189,70 @@ test("interactive model (Enter, /model, Ctrl+P) and thinking (Shift+Tab, /thinki
   await sm.flush();
   expect(build(dir).getDefaultModel()).toBe("b");
 });
+
+const GLM = "glm-5.3-flash";
+const GLM_NOTICE = "GLM 5.3 Flash has limited capacity, so you're starting on Particle-1. Use /model to switch back.";
+const glmCatalog = [{ id: "particle", name: "Particle-1 · free", display_name: "Particle-1" }, { id: GLM, name: "GLM 5.3 Flash" }];
+const start = (dir: string, extra: Record<string, unknown> = {}) => {
+  const notes: string[] = [];
+  const rt = buildRuntimeOptions({ baseUrl: "http://127.0.0.1:1", jwt: "test", agentDir: dir, models: glmCatalog, startupNotes: notes, ...extra } as never, "sess");
+  return { model: rt.settingsManager.getDefaultModel(), thinking: rt.settingsManager.getDefaultThinkingLevel(), sm: rt.settingsManager, notes };
+};
+const saveGlm = (dir: string) => writeFileSync(getDefaultModelPath(dir), JSON.stringify({ provider: "free-pi", model: GLM, thinkingLevel: "high" }));
+const tmp = () => mkdtempSync(join(tmpdir(), "fp-glm-"));
+
+test("a saved GLM default is reset once, keeping the thinking level; choosing GLM again sticks", async () => {
+  const dir = tmp();
+  saveGlm(dir);
+  const first = start(dir);
+  expect(first.model).toBe("particle");
+  expect(first.thinking).toBe("high");
+  expect(first.notes).toEqual([GLM_NOTICE]);
+  expect(readDefaultModel(dir)).toEqual({ thinkingLevel: "high" });
+
+  first.sm.setDefaultModelAndProvider("free-pi", GLM);
+  await first.sm.flush();
+  const second = start(dir);
+  expect(second.model).toBe(GLM);
+  expect(second.notes).toEqual([]);
+});
+
+test("a first start without GLM saved still uses up the reset", () => {
+  const dir = tmp();
+  expect(start(dir).notes).toEqual([]);
+  saveGlm(dir);
+  expect(start(dir).model).toBe(GLM);
+});
+
+test("--model on the first start wins, with no notice", () => {
+  const dir = tmp();
+  saveGlm(dir);
+  expect(applyStartModel(dir, GLM, glmCatalog)).toBeUndefined();
+  const s = start(dir);
+  expect(s.model).toBe(GLM);
+  expect(s.notes).toEqual([]);
+});
+
+test("with only GLM to start on, the saved choice is left alone", () => {
+  const dir = tmp();
+  saveGlm(dir);
+  const s = start(dir, { models: [glmCatalog[1]] });
+  expect(s.model).toBe(GLM);
+  expect(s.notes).toEqual([]);
+  expect(start(dir).notes).toEqual([GLM_NOTICE]);
+});
+
+test("a resumed session changes nothing; the reset runs on the next new session", () => {
+  const dir = tmp();
+  saveGlm(dir);
+  expect(start(dir, { session: "abc" }).notes).toEqual([]);
+  expect(readDefaultModel(dir)?.model).toBe(GLM);
+  expect(start(dir).notes).toEqual([GLM_NOTICE]);
+});
+
+test("another saved model is not touched", () => {
+  const dir = tmp();
+  writeFileSync(getDefaultModelPath(dir), JSON.stringify({ provider: "openrouter", model: GLM }));
+  start(dir, { byoConnected: ["openrouter"] });
+  expect(readDefaultModel(dir)).toEqual({ provider: "openrouter", model: GLM });
+});

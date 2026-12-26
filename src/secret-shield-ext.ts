@@ -33,9 +33,10 @@ export function createSecretShieldExtension(shield?: SecretShield): InlineExtens
 
       pi.on("before_agent_start", (event) => {
         if (!shield?.isEnabled()) return;
-        return {
-          systemPrompt: `${event.systemPrompt}\n\n${SHIELD_SYSTEM_HINT}`,
-        };
+        const options = event.systemPromptOptions;
+        options.appendSystemPrompt = options.appendSystemPrompt
+          ? `${options.appendSystemPrompt}\n\n${SHIELD_SYSTEM_HINT}`
+          : SHIELD_SYSTEM_HINT;
       });
 
       // Belt-and-braces: ensure any placeholder in tool call arguments is restored locally

@@ -355,7 +355,12 @@ describe("pi-coding-agent / pi-tui monkey-patch contract", () => {
       expect(renderFooter120()).toContain("thinking: medium");
       runtime.session.setThinkingLevel("high");
       expect(renderFooter120()).toContain("thinking: high");
-      (mode as unknown as { cycleThinkingLevel(): void }).cycleThinkingLevel();
+      const cycle = () => (mode as unknown as { cycleThinkingLevel(): void }).cycleThinkingLevel();
+      cycle();
+      expect(renderFooter120()).toContain("thinking: xhigh");
+      cycle();
+      expect(renderFooter120()).toContain("thinking: max");
+      cycle();
       expect(renderFooter120()).toContain("thinking: off");
       const currentModel = runtime.session.model!;
       (runtime.session as unknown as { agent: { state: { model: unknown } } }).agent.state.model = {

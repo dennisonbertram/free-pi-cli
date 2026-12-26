@@ -176,6 +176,9 @@ export function buildProviderConfig(
       name: m.name,
       // true so pi's thinking-level control works (shift+tab); the level starts at medium (buildSettingsManager).
       reasoning: true,
+      // pi only offers xhigh/max when the model names the effort to send for them, so the
+      // control reaches the full range the request accepts and the server clamps per model.
+      thinkingLevelMap: { xhigh: "xhigh", max: "max" },
       // pi switches the system prompt to the `developer` role for reasoning models; keep `system`,
       // which the server's prompt-cache breakpoint and the upstream models expect.
       compat: { supportsDeveloperRole: false },

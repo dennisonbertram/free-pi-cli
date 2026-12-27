@@ -247,7 +247,7 @@ export interface LaunchOptions {
    * (today's path, no extra extension). Mutable report is filled in here.
    */
   autoCompactOnPromptCap?: AutoCompactState;
-  /** Local loopback TIMP-E2EE-v1 blind-proxy handle when private TEE models are enabled. */
+  /** Local loopback TIMP-E2EE-v2 blind-proxy handle when private TEE models are enabled. */
   timpProxy?: TimpE2eeProxyHandle;
   /** Client-side reversible Secret Shield instance (created by run.ts). */
   secretShield?: SecretShield;
@@ -282,7 +282,7 @@ export function headerModelName(opts: LaunchOptions, model: { provider?: string;
   return pickerModelName(opts, model.id, model.provider);
 }
 
-/** Footer tag for the active model: "🔥 <name> · free" on a free free-pi model, "🔒 <name> · private TEE" on TIMP-E2EE-v1, "your <Provider> key" on a BYO model. */
+/** Footer tag for the active model: "🔥 <name> · free" on a free free-pi model, "🔒 <name> · private TEE" on TIMP-E2EE-v2, "your <Provider> key" on a BYO model. */
 export function footerTag(opts: LaunchOptions, model: { provider?: string; id?: string } | undefined): string | undefined {
   // Not "no ads": a turn that also uses a free-pi tool shows an ad.
   if (isByoProvider(model?.provider)) return `your ${byoProviderLabel(model!.provider)} key`;

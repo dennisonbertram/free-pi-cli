@@ -101,7 +101,7 @@ export interface CreateCommandsOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Sticky guest-handoff variant. Missing = control. */
   variant?: ExperimentVariant | (() => ExperimentVariant | undefined);
-  /** Verified TIMP-E2EE-v1 enclave proofs for /proof (when private TEE models are active). */
+  /** Verified TIMP-E2EE-v2 enclave proofs for /proof (when private TEE models are active). */
   getTimpProofs?: () => VerifiedEnclaveProof[];
   /** The default model id, used for /import's summary call. */
   model?: string;
@@ -1389,7 +1389,7 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
       if (opts.getTimpProofs) {
         const getProofs = opts.getTimpProofs;
         pi.registerCommand("proof", {
-          description: "Show verified Intel TDX / TIMP-E2EE-v1 enclave attestation for private models.",
+          description: "Show verified Intel TDX / TIMP-E2EE-v2 enclave attestation for private models.",
           handler: async (_args, ctx) => {
             const proofs = getProofs();
             if (proofs.length === 0) {
@@ -1400,7 +1400,7 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
               return;
             }
             const lines = proofs.flatMap((p) => [
-              `🔒 Verified TIMP-E2EE-v1 Enclave (${p.modelId})`,
+              `🔒 Verified TIMP-E2EE-v2 Enclave (${p.modelId})`,
               `  Enclave: ${p.enclaveUrl}`,
               `  MRTD:    ${p.mrtd}`,
               `  RTMR0:   ${p.rtmr0}`,

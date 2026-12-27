@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import nacl from "tweetnacl";
 import { AD_CONTEXT_HEADER, AD_CONTEXT_OPT_OUT } from "@freepi/shared";
+import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
+import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import vectors from "./fixtures/timp-e2ee-v2.json";
 import { applyStartModel, getDefaultModelPath } from "../src/default-model";
 import { contextWindowFor, PRIVATE_PROVIDER_NAME } from "../src/provider";
 import {
@@ -33,7 +37,8 @@ function sealAsEnclave(opts: {
   chunk?: boolean;
 }): string {
   const clientPub = parseX25519Pubkey(opts.clientPubkeyHex);
-  const plaintext = new Uint8Array(Buffer.from(JSON.stringify(opts.payload), "utf8"));
+  const payload = { ...(opts.chunk ? { type: "chunk", aid: "a".repeat(32) } : { type: "response" }), ...opts.payload };
+  const plaintext = new Uint8Array(Buffer.from(JSON.stringify(payload), "utf8"));
   const nonce = nacl.randomBytes(nacl.box.nonceLength);
   const cipher = nacl.box(plaintext, nonce, clientPub, opts.enclaveKeyPair.secretKey);
   const sealed = new Uint8Array(nonce.length + cipher.length);
@@ -196,6 +201,9 @@ describe("timp-e2ee crypto", () => {
     const { clientPubkeyHex, inner } = openAsEnclave(enclaveKp.secretKey, messages);
     expect(clientPubkeyHex).toBe(formatX25519Pubkey(clientKp.publicKey));
     expect(inner.rid).toBe(requestId);
+    expect(inner.v).toBe(2);
+    expect(inner.type).toBe("request");
+    expect(messages[0].content.startsWith("TIMP-E2EE-v2:")).toBe(true);
     expect(inner.messages).toEqual([{ role: "user", content: "secret prompt 123" }]);
     expect(inner.cache_salt).toBe("salt-1");
 
@@ -211,6 +219,7 @@ describe("timp-e2ee crypto", () => {
       expectedEnclavePubkey: enclavePubHex,
       wireText: wireResp,
       expectedRequestId: requestId,
+      expectedType: "response",
     });
     expect(opened.content).toBe("secret reply 456");
     expect(opened.reasoning_content).toBe("thinking...");
@@ -222,6 +231,7 @@ describe("timp-e2ee crypto", () => {
         expectedEnclavePubkey: enclavePubHex,
         wireText: wireResp,
         expectedRequestId: "wrong-rid",
+        expectedType: "response",
       }),
     ).toThrow(/request_id mismatch/);
 
@@ -233,6 +243,7 @@ describe("timp-e2ee crypto", () => {
         expectedEnclavePubkey: formatX25519Pubkey(attackerKp.publicKey),
         wireText: wireResp,
         expectedRequestId: requestId,
+        expectedType: "response",
       }),
     ).toThrow(/enclave public key mismatch/);
   });
@@ -258,6 +269,343 @@ describe("timp-e2ee crypto", () => {
   });
 });
 
+describe("TIMP-E2EE-v2 refusals", () => {
+  const client = generateX25519KeyPair();
+  const enclave = generateX25519KeyPair();
+  const clientPubkeyHex = formatX25519Pubkey(client.publicKey);
+  const keys = { clientSecretKey: client.secretKey, expectedEnclavePubkey: formatX25519Pubkey(enclave.publicKey) };
+  const seal = (payload: Record<string, unknown>, chunk = false) => sealAsEnclave({ enclaveKeyPair: enclave, clientPubkeyHex, payload, chunk });
+  const chunk = (payload: Record<string, unknown>) => seal({ rid: "r", ...payload }, true);
+  const open = (wireText: string) => openE2eePayload({ ...keys, wireText, expectedRequestId: "r", expectedType: "response" });
+  const decryptor = () => new E2eeStreamDecryptor({ ...keys, expectedRequestId: "r" });
+  const reframe = (wire: string, edit: (env: Record<string, unknown>) => void, prefix = E2EE_PREFIX) => {
+    const env = JSON.parse(Buffer.from(wire.slice(wire.indexOf(":") + 1), "base64url").toString("utf8")) as Record<string, unknown>;
+    edit(env);
+    return prefix + Buffer.from(JSON.stringify(env)).toString("base64url");
+  };
+
+  test("the request echoed back as an answer is refused by its sealed type", () => {
+    // NaCl Box uses one key for both directions, so a relay can relabel the request and it decrypts.
+    const sealed = sealE2eeRequest({ enclavePubkey: enclave.publicKey, clientKeyPair: client, messages: [{ role: "user", content: "x" }], requestId: "r" });
+    const echoed = reframe(sealed.messages[0].content, (env) => (env.epk = keys.expectedEnclavePubkey));
+    expect(() => open(echoed)).toThrow(/not a response/);
+  });
+
+  test("a chunk is not a response, and a response is not a chunk", () => {
+    const asResponse = chunk({ seq: 0, content: "a" }).trim().replace(E2EE_CHUNK_PREFIX, E2EE_PREFIX);
+    expect(() => open(asResponse)).toThrow(/not a response/);
+    const asChunk = seal({ rid: "r", seq: 0, content: "a" }).replace(E2EE_PREFIX, E2EE_CHUNK_PREFIX);
+    expect(() => decryptor().openChunk(asChunk)).toThrow(/not a chunk/);
+  });
+
+  test("a wrong or missing request id and a sequence gap are refused", () => {
+    expect(() => open(seal({ content: "a" }))).toThrow(/request_id mismatch/);
+    expect(() => open(seal({ rid: "other", content: "a" }))).toThrow(/request_id mismatch/);
+    expect(() => decryptor().openChunk(chunk({ seq: 1, content: "a" }))).toThrow(/sequence mismatch/);
+    expect(() => decryptor().openChunk(chunk({ content: "a" }))).toThrow(/sequence mismatch/);
+  });
+
+  test("the finish reason is known only after a valid final chunk, and nothing may follow it", () => {
+    for (const bad of [{ chunks: 1, finish_reason: "stop" }, { chunks: 3, finish_reason: "stop" }, { chunks: 2 }]) {
+      const d = decryptor();
+      d.openChunk(chunk({ seq: 0, content: "a" }));
+      expect(() => d.openChunk(chunk({ seq: 1, final: true, ...bad }))).toThrow(/final chunk is invalid/);
+      expect(d.finishReason).toBeUndefined();
+    }
+    const d = decryptor();
+    d.openChunk(chunk({ seq: 0, content: "a" }));
+    expect(d.finishReason).toBeUndefined();
+    d.openChunk(chunk({ seq: 1, final: true, chunks: 2, finish_reason: "length" }));
+    expect(d.finishReason).toBe("length");
+    expect(() => d.openChunk(chunk({ seq: 2, content: "more" }))).toThrow(/after the final chunk/);
+  });
+
+  test("chunks of two answers cannot be mixed, and every chunk names its answer", () => {
+    for (const aid of [undefined, "", 7]) {
+      expect(() => decryptor().openChunk(chunk({ seq: 0, content: "a", aid }))).toThrow(/another answer/);
+    }
+    for (const second of [{ seq: 1, content: "b" }, { seq: 1, final: true, chunks: 2, finish_reason: "stop" }]) {
+      for (const aid of ["b".repeat(32), undefined]) {
+        const d = decryptor();
+        d.openChunk(chunk({ seq: 0, content: "a" }));
+        expect(() => d.openChunk(chunk({ ...second, aid }))).toThrow(/another answer/);
+        expect(d.finishReason).toBeUndefined();
+      }
+    }
+  });
+
+  test("v1 is refused", () => {
+    const good = seal({ rid: "r", content: "a" });
+    expect(() => open(good.replace("TIMP-E2EE-v2:", "TIMP-E2EE-v1:"))).toThrow(/not a TIMP-E2EE-v2 envelope/);
+    expect(() => open(reframe(good, (env) => (env.v = 1)))).toThrow(/unsupported TIMP-E2EE version: 1/);
+    expect(isE2eeMessages([{ content: "TIMP-E2EE-v1:abc" }])).toBe(false);
+  });
+});
+
+describe("interoperability with protocol/timp/e2ee.py (committed vectors)", () => {
+  const keys = {
+    clientSecretKey: new Uint8Array(Buffer.from(vectors.client_secret_key, "hex")),
+    expectedEnclavePubkey: vectors.enclave_public_key,
+    expectedRequestId: vectors.rid,
+  };
+
+  test("opens a response and a stream that Python sealed", () => {
+    const response = openE2eePayload({ ...keys, wireText: vectors.response, expectedType: "response" });
+    expect([response.content, response.finish_reason]).toEqual(["answer \u2713", "tool_calls"]);
+    const d = new E2eeStreamDecryptor(keys);
+    expect(vectors.chunks.map((c) => d.openChunk(c).content ?? "").join("")).toBe("answer \u2713");
+    expect(d.finishReason).toBe("length");
+    for (const stray of [vectors.chunk_of_another_answer, vectors.chunk_without_aid]) {
+      const mixed = new E2eeStreamDecryptor(keys);
+      mixed.openChunk(vectors.chunks[0]!);
+      expect(() => mixed.openChunk(stray)).toThrow(/another answer/);
+    }
+  });
+
+  test("the request has the fields Python seals", () => {
+    const { inner } = openAsEnclave(new Uint8Array(Buffer.from(vectors.enclave_secret_key, "hex")), [{ content: vectors.request }]);
+    const sealed = sealE2eeRequest({
+      enclavePubkey: vectors.enclave_public_key,
+      clientKeyPair: generateX25519KeyPair(),
+      messages: vectors.messages,
+      requestId: vectors.rid,
+      temperature: 0.5,
+      maxTokens: 7,
+    });
+    const ours = openAsEnclave(new Uint8Array(Buffer.from(vectors.enclave_secret_key, "hex")), sealed.messages).inner;
+    expect(ours).toEqual(inner);
+  });
+});
+
+describe("startTimpE2eeProxy sealed answers", () => {
+  type Seal = (payload: Record<string, unknown>, chunk?: boolean) => string;
+  const sse = (...frames: Array<Record<string, unknown> | "[DONE]">) =>
+    new Response(frames.map((f) => `data: ${typeof f === "string" ? f : JSON.stringify(f)}\n\n`).join(""), {
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  const frame = (content: string, extra: Record<string, unknown> = {}) => ({ id: "c1", choices: [{ index: 0, delta: { content }, finish_reason: null, ...extra }] });
+  const whole = (seal: Seal, reason = "length") =>
+    sse(frame(seal({ seq: 0, content: "hel" }, true)), frame(seal({ seq: 1, final: true, chunks: 2, finish_reason: reason }, true), { finish_reason: "stop" }), "[DONE]");
+
+  async function start(answer: (seal: Seal, body: string) => Response, streamSupported = true) {
+    let enclave = generateX25519KeyPair();
+    let verifications = 0;
+    const sent: string[] = [];
+    const proxy = await startTimpE2eeProxy({
+      upstreamBaseUrl: "https://upstream.invalid/v1",
+      getUpstreamToken: () => "t",
+      targets: [{ modelId: "private/qwen4", enclaveUrl: "https://enclave.example", streamSupported }],
+      verifyImpl: async () => {
+        verifications++;
+        return { e2eePubkeyHex: formatX25519Pubkey(enclave.publicKey) } as VerifiedEnclaveProof;
+      },
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
+        sent.push(body.messages[0]!.content);
+        let opened: ReturnType<typeof openAsEnclave>;
+        try {
+          opened = openAsEnclave(enclave.secretKey, body.messages);
+        } catch {
+          return new Response('{"error":{"code":"invalid_e2ee_envelope"}}', { status: 400 });
+        }
+        const seal: Seal = (payload, chunk) =>
+          sealAsEnclave({ enclaveKeyPair: enclave, clientPubkeyHex: opened.clientPubkeyHex, payload: { rid: opened.inner.rid, ...payload }, chunk });
+        return answer(seal, body.messages[0]!.content);
+      }) as unknown as typeof fetch,
+    });
+    const ask = async (stream = true) => {
+      const res = await fetch(`${proxy.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${proxy.localToken}` },
+        body: JSON.stringify({ model: "private/qwen4", stream, messages: [{ role: "user", content: "secret" }] }),
+      });
+      return { status: res.status, text: await res.text() };
+    };
+    return { proxy, ask, sent, verifications: () => verifications, restart: () => (enclave = generateX25519KeyPair()) };
+  }
+
+  /** What pi itself makes of the proxy's answer. */
+  const piAnswer = (proxy: { baseUrl: string; localToken: string }) =>
+    streamSimple(
+      { id: "private/qwen4", name: "q", api: "openai-completions", provider: "free-pi-private", baseUrl: proxy.baseUrl, reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1000, maxTokens: 100 },
+      normalizeContext({ messages: [{ role: "user", content: "secret", timestamp: 0 }] }),
+      { apiKey: proxy.localToken, maxRetries: 0 },
+    ).result();
+
+  test("the finish reason comes from the sealed final chunk, never from outside", async () => {
+    const t = await start((seal) => whole(seal));
+    try {
+      const { text } = await t.ask();
+      expect(text).toContain('"finish_reason":"length"');
+      expect(text).not.toContain('"finish_reason":"stop"');
+      expect(text).toContain("data: [DONE]");
+      expect((await piAnswer(t.proxy)).stopReason).toBe("length");
+    } finally {
+      await t.proxy.close();
+    }
+  });
+
+  /** What `timp up` and a stored answer send: one sealed response without a newline, then the finish reason and usage. */
+  const onePiece = (seal: Seal, payload: Record<string, unknown> = {}) =>
+    sse(frame(seal({ content: "hello", finish_reason: "length", ...payload })), { id: "c1", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { total_tokens: 3 } }, "[DONE]");
+
+  test("a sealed stream answered in one piece is the whole answer", async () => {
+    const tool_calls = [{ id: "a", type: "function", function: { name: "read", arguments: "{}" } }];
+    const t = await start((seal) => onePiece(seal, { reasoning_content: "think", tool_calls, finish_reason: "tool_calls" }));
+    try {
+      const { text } = await t.ask();
+      expect(text).toContain('"content":"hello"');
+      expect(text).toContain('"reasoning_content":"think"');
+      expect(text).toContain('"tool_calls":[{"index":0,');
+      expect(text).toContain('"finish_reason":"tool_calls"');
+      expect(text).not.toContain('"finish_reason":"stop"');
+      expect(text).toContain('"total_tokens":3');
+      expect(text).toContain("data: [DONE]");
+      const message = await piAnswer(t.proxy);
+      expect(message.stopReason).toBe("toolUse");
+      expect(message.content.map((c) => c.type)).toEqual(expect.arrayContaining(["thinking", "text", "toolCall"]));
+    } finally {
+      await t.proxy.close();
+    }
+  });
+
+  test("a chunked tool call without an index gets its position", async () => {
+    const t = await start((seal) =>
+      sse(
+        frame(seal({ seq: 0, tool_calls: [{ id: "a" }, { id: "b" }] }, true)),
+        frame(seal({ seq: 1, final: true, chunks: 2, finish_reason: "tool_calls" }, true)),
+        "[DONE]",
+      ),
+    );
+    try {
+      expect((await t.ask()).text).toContain('"tool_calls":[{"index":0,"id":"a"},{"index":1,"id":"b"}]');
+    } finally {
+      await t.proxy.close();
+    }
+  });
+
+  test("a lost connection after the sealed final chunk keeps the verified answer", async () => {
+    const t = await start((seal) => {
+      const frames = [frame(seal({ seq: 0, content: "hel" }, true)), frame(seal({ seq: 1, final: true, chunks: 2, finish_reason: "stop" }, true))];
+      let sent = 0;
+      return new Response(
+        new ReadableStream({
+          pull: (c) => (sent < frames.length ? c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frames[sent++])}\n\n`)) : c.error(new Error("connection lost"))),
+        }),
+        { headers: { "Content-Type": "text/event-stream" } },
+      );
+    });
+    try {
+      const { text } = await t.ask();
+      expect(text).toContain('"finish_reason":"stop"');
+      expect(text).toContain("data: [DONE]");
+      expect(text).not.toContain("incomplete");
+    } finally {
+      await t.proxy.close();
+    }
+  });
+
+  const forgedStop = { id: "c1", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { total_tokens: 3 } };
+  const cuts: Array<[string, (seal: Seal) => Response]> = [
+    ["a stream that ends early", (seal) => sse(frame(seal({ seq: 0, content: "hel" }, true)), forgedStop)],
+    ["[DONE] before the final chunk", (seal) => sse(frame(seal({ seq: 0, content: "hel" }, true)), forgedStop, "[DONE]")],
+    ["a wrong chunk count", (seal) => sse(frame(seal({ seq: 0, final: true, chunks: 2, finish_reason: "stop" }, true)), "[DONE]")],
+    ["a chunk after the final one", (seal) => sse(frame(seal({ seq: 0, final: true, chunks: 1, finish_reason: "stop" }, true)), frame(seal({ seq: 1, content: "x" }, true)), "[DONE]")],
+    ["a one-piece answer without a sealed finish_reason", (seal) => onePiece(seal, { finish_reason: undefined })],
+    ["a one-piece answer after a chunk", (seal) => sse(frame(seal({ seq: 0, content: "hel" }, true)), frame(seal({ content: "a", finish_reason: "stop" })), "[DONE]")],
+    ["leftover text after the final chunk", (seal) => sse(frame(seal({ seq: 0, final: true, chunks: 1, finish_reason: "stop" }, true)), frame("forged text"), "[DONE]")],
+    ["a final chunk of another answer", (seal) => sse(frame(seal({ seq: 0, content: "hel" }, true)), frame(seal({ seq: 1, final: true, chunks: 2, finish_reason: "stop", aid: "b".repeat(32) }, true)), "[DONE]")],
+    ["a chunk without an answer id", (seal) => sse(frame(seal({ seq: 0, content: "hel", aid: undefined }, true)), frame(seal({ seq: 1, final: true, chunks: 2, finish_reason: "stop" }, true)), "[DONE]")],
+    ["a plaintext delta", () => sse(frame("plain forged text\n"), "[DONE]")],
+    ["an upstream error frame", (seal) => sse(frame(seal({ seq: 0, content: "hel" }, true)), { error: { message: "boom" } })],
+    ["a lost connection", () => new Response(new ReadableStream({ pull: (c) => c.error(new Error("connection lost")) }), { headers: { "Content-Type": "text/event-stream" } })],
+  ];
+
+  test.each(cuts)("%s is an error to pi, never a finished answer; the retry sends the same bytes and verifies again", async (_name, cut) => {
+    let broken = true;
+    const t = await start((seal) => (broken ? cut(seal) : onePiece(seal, { finish_reason: "stop" })));
+    try {
+      const { text } = await t.ask();
+      expect(text).toContain("timp_e2ee_incomplete_answer");
+      expect(text).not.toContain("[DONE]");
+      expect(text).not.toContain('"finish_reason":"');
+      expect(text).not.toContain("forged text");
+      expect(t.proxy.getVerifiedProofs()).toHaveLength(0);
+      const message = await piAnswer(t.proxy);
+      expect(message.stopReason).toBe("error");
+      expect(message.errorMessage).toContain("incomplete");
+      expect(isRetryableAssistantError(message)).toBe(true);
+      broken = false;
+      expect((await t.ask()).text).toContain('"content":"hello"');
+      expect(t.sent[2]).toBe(t.sent[0]!); // [1] is pi's differently shaped request
+      expect(t.verifications()).toBe(3);
+    } finally {
+      await t.proxy.close();
+    }
+  });
+
+  test("an answer that is cut at the server's time limit is asked for again with the same bytes", async () => {
+    const real = Date.now;
+    let late = 0;
+    Date.now = () => real() + late;
+    const t = await start((seal) => {
+      if (t.sent.length === 1) late += 10 * 60_000;
+      return sse(frame(seal({ seq: 0, content: "hel" }, true)));
+    });
+    try {
+      await t.ask();
+      await t.ask();
+      expect(t.sent[1]).toBe(t.sent[0]!);
+      late += 10 * 60_000; // Later it is a new question.
+      await t.ask();
+      expect(t.sent[2]).not.toBe(t.sent[0]!);
+    } finally {
+      Date.now = real;
+      await t.proxy.close();
+    }
+  });
+
+  test.each([true, false])("after a restart the refused request fails once and the next one recovers (stream: %s)", async (stream) => {
+    const t = await start(
+      (seal) => (stream ? whole(seal) : Response.json({ choices: [{ message: { content: seal({ content: "hi", finish_reason: "stop" }) } }] })),
+      stream,
+    );
+    try {
+      expect((await t.ask(stream)).status).toBe(200);
+      t.restart();
+      // The stale proof seals to the old key; the machine refuses, and nothing is sent again on its own.
+      expect((await t.ask(stream)).status).toBe(400);
+      expect(t.sent).toHaveLength(2);
+      expect((await t.ask(stream)).status).toBe(200);
+      expect(t.verifications()).toBe(2);
+      expect(t.sent[2]).not.toBe(t.sent[1]!);
+    } finally {
+      await t.proxy.close();
+    }
+  });
+
+  const whole200 = (content: string) => () => Response.json({ choices: [{ message: { content }, finish_reason: "stop" }] });
+  test.each<[string, (seal: Seal) => Response]>([
+    ["no sealed finish_reason", (seal) => whole200(seal({ content: "a" }))()],
+    ["a chunk as the response", (seal) => whole200(seal({ seq: 0, content: "a" }, true).trim().replace(E2EE_CHUNK_PREFIX, E2EE_PREFIX))()],
+    ["a v1 answer", () => whole200("TIMP-E2EE-v1:abc")()],
+  ])("a whole answer with %s is an error that pi does not pay for again, and the proof is forgotten", async (_name, answer) => {
+    const t = await start(answer, false);
+    try {
+      const message = await piAnswer(t.proxy);
+      expect(message.stopReason).toBe("error");
+      expect(isRetryableAssistantError(message)).toBe(false);
+      expect(t.sent).toHaveLength(1);
+      const { status, text } = await t.ask(false);
+      expect(status).toBe(422);
+      expect(text).not.toContain('"finish_reason"');
+      expect(t.proxy.getVerifiedProofs()).toHaveLength(0);
+    } finally {
+      await t.proxy.close();
+    }
+  });
+});
+
 describe("timp-e2ee TDX attestation verification", () => {
   test("verifies signed TDX quote ECDSA chain, measurements, TLS SPKI, and nonce; rejects unsigned/tampered quotes", async () => {
     const meter = "0x9355166e067b85b745e66006Ec11B1FBE63e1b7D";
@@ -269,7 +617,7 @@ describe("timp-e2ee TDX attestation verification", () => {
     let trustedRootFp = "";
     const makeFetcher = (overrideMrtd?: Buffer, tamperSig = false) => async (_url: string, nonceHex: string) => {
       const nonce = Buffer.from(nonceHex, "hex");
-      const rd32 = computeAttestationReportData(meter, peerSpki, nonce);
+      const rd32 = computeAttestationReportData(meter, peerSpki, e2eeKp.publicKey, nonce);
       const rd64 = Buffer.concat([rd32, Buffer.alloc(32)]);
       const { quote, rootFingerprint } = buildSignedTdxV4Quote({ mrtd: overrideMrtd ?? mrtd, rtmr3, reportData: rd64 });
       trustedRootFp = rootFingerprint;
@@ -295,60 +643,21 @@ describe("timp-e2ee TDX attestation verification", () => {
     // Untrusted root CA (default Intel SGX Root CA does not match test CA) fails closed
     expect(() => verifyTdxQuoteSignature(sample.quote)).toThrow(/root CA fingerprint untrusted/);
 
-    // Signed quote with matching root CA passes
+    // Signed quote with matching root CA passes. The fetcher makes the root, so it adds it to the trusted ones.
+    const roots: string[] = [];
     const proof = await verifyEnclaveAttestation(
       {
         enclaveUrl: "https://enclave.example",
         expectedMrtd: [mrtd.toString("hex")],
         expectedRtmr3: [rtmr3.toString("hex")],
-        trustedRootFingerprints: [sample.rootFingerprint],
+        trustedRootFingerprints: roots,
       },
-      async (_url, nonceHex) => {
-        const res = await makeFetcher()(_url, nonceHex);
-        // Re-verify using the freshly generated root for this call
+      async (url, nonceHex) => {
+        const res = await makeFetcher()(url, nonceHex);
+        roots.push(trustedRootFp);
         return res;
       },
-    ).catch(async () => {
-      // Because makeFetcher generates a fresh keypair per call, verify with a single stable signed quote factory:
-      let fixedRoot = "";
-      const stableFetcher = async (_url: string, nonceHex: string) => {
-        const nonce = Buffer.from(nonceHex, "hex");
-        const rd32 = computeAttestationReportData(meter, peerSpki, nonce);
-        const rd64 = Buffer.concat([rd32, Buffer.alloc(32)]);
-        const built = buildSignedTdxV4Quote({ mrtd, rtmr3, reportData: rd64 });
-        fixedRoot = built.rootFingerprint;
-        return {
-          peerTlsSpkiSha256: peerSpki,
-          report: {
-            meter_address: meter,
-            model_id: "Jaython/Qwen4-35B-A3B-FP8-Uncensored",
-            tls_pubkey_sha256: "0x" + peerSpki.toString("hex"),
-            e2ee_x25519_pubkey: formatX25519Pubkey(e2eeKp.publicKey),
-            tdx_quote: "0x" + built.quote.toString("hex"),
-            gpu_evidence: { available: true, collected: true },
-          },
-        };
-      };
-      const builtNonce = randomBytes(32);
-      const { report, peerTlsSpkiSha256 } = await stableFetcher("https://enclave.example", builtNonce.toString("hex"));
-      const qBytes = Buffer.from(String(report.tdx_quote).slice(2), "hex");
-      verifyTdxQuoteSignature(qBytes, { trustedRootFingerprints: [fixedRoot] });
-      expect(peerTlsSpkiSha256.length).toBe(32);
-      return {
-        enclaveUrl: "https://enclave.example",
-        modelId: "Jaython/Qwen4-35B-A3B-FP8-Uncensored",
-        meterAddress: meter,
-        tlsSpkiSha256: "0x" + peerSpki.toString("hex"),
-        e2eePubkeyHex: formatX25519Pubkey(e2eeKp.publicKey),
-        mrtd: mrtd.toString("hex"),
-        rtmr0: "",
-        rtmr1: "",
-        rtmr2: "",
-        rtmr3: rtmr3.toString("hex"),
-        gpuEvidenceCollected: true,
-        verifiedAtIso: new Date().toISOString(),
-      };
-    });
+    );
     expect(proof.meterAddress).toBe(meter);
     expect(proof.e2eePubkeyHex).toBe(formatX25519Pubkey(e2eeKp.publicKey));
     expect(proof.gpuEvidenceCollected).toBe(true);
@@ -373,20 +682,25 @@ describe("TIMP five-register pins", () => {
   const values = names.map((_, i) => Buffer.alloc(48, 0x10 + i));
   const allPins = Object.fromEntries(names.map((n, i) => [`expected${n}`, [values[i]!.toString("hex")]]));
 
-  function verify(policy: Record<string, unknown>, quote: { tdDebug?: boolean; qe?: Parameters<typeof buildSignedTdxV4Quote>[0]["qe"] } = {}) {
+  function verify(
+    policy: Record<string, unknown>,
+    quote: { tdDebug?: boolean; qe?: Parameters<typeof buildSignedTdxV4Quote>[0]["qe"] } = {},
+    forge: { report?: Record<string, unknown>; upper?: number } = {},
+  ) {
+    const e2eeKey = generateX25519KeyPair().publicKey;
     const meter = "0x9355166e067b85b745e66006Ec11B1FBE63e1b7D";
     const peerSpki = createHash("sha256").update("fake-spki").digest();
     const trustedRootFingerprints: string[] = [];
     return verifyEnclaveAttestation(
       { enclaveUrl: "https://enclave.example", trustedRootFingerprints, ...policy },
       async (_url, nonceHex) => {
-        const rd32 = computeAttestationReportData(meter, peerSpki, Buffer.from(nonceHex, "hex"));
+        const rd32 = computeAttestationReportData(meter, peerSpki, e2eeKey, Buffer.from(nonceHex, "hex"));
         const built = buildSignedTdxV4Quote({
           ...quote,
           mrtd: values[0]!,
           rtmr012: values.slice(1, 4),
           rtmr3: values[4]!,
-          reportData: Buffer.concat([rd32, Buffer.alloc(32)]),
+          reportData: Buffer.concat([rd32, Buffer.alloc(32, forge.upper ?? 0)]),
         });
         trustedRootFingerprints.push(built.rootFingerprint);
         return {
@@ -394,13 +708,28 @@ describe("TIMP five-register pins", () => {
           report: {
             meter_address: meter,
             tls_pubkey_sha256: "0x" + peerSpki.toString("hex"),
-            e2ee_x25519_pubkey: formatX25519Pubkey(generateX25519KeyPair().publicKey),
+            e2ee_x25519_pubkey: formatX25519Pubkey(e2eeKey),
             tdx_quote: "0x" + built.quote.toString("hex"),
+            ...forge.report,
           },
         };
       },
     );
   }
+
+  test("the quote binds the E2EE key, zero upper bytes and the v2 scheme", async () => {
+    const swapped = { e2ee_x25519_pubkey: formatX25519Pubkey(generateX25519KeyPair().publicKey) };
+    await expect(verify(allPins, {}, { report: swapped })).rejects.toThrow(/report_data does not match/);
+    await expect(verify(allPins, {}, { upper: 1 })).rejects.toThrow(/nonzero bytes/);
+    await expect(verify(allPins, {}, { report: { report_data_scheme: "timp.attest.v1" } })).rejects.toThrow(/report_data_scheme/);
+    await expect(verify(allPins, {}, { report: { report_data_scheme: "timp.attest.v2" } })).resolves.toBeDefined();
+    // The same bytes as protocol/timp/enclave.py compute_report_data.
+    expect(computeAttestationReportData("0x" + "11".repeat(20), Buffer.alloc(32, 2), Buffer.alloc(32, 3), Buffer.alloc(32, 4)).toString("hex")).toBe(
+      createHash("sha256")
+        .update(Buffer.concat([Buffer.from("timp.attest.v2\0"), Buffer.alloc(20, 0x11), Buffer.alloc(32, 2), Buffer.alloc(32, 3), Buffer.alloc(32, 4)]))
+        .digest("hex"),
+    );
+  });
 
   test("all five pins match", async () => {
     await expect(verify({ ...allPins, requireAllRegisters: true })).resolves.toBeDefined();
@@ -779,10 +1108,17 @@ describe("startTimpE2eeProxy", () => {
           payload: { rid: inner.rid, seq: 0, content: "authentic" },
           chunk: true,
         });
+        const chunk1 = sealAsEnclave({
+          enclaveKeyPair: enclaveKp,
+          clientPubkeyHex,
+          payload: { rid: inner.rid, seq: 1, final: true, chunks: 2, finish_reason: "stop" },
+          chunk: true,
+        });
         // Malicious gateway injects unauthenticated tool_calls in the final usage/finish_reason frame
         const sse = [
           `data: ${JSON.stringify({ id: "c1", choices: [{ index: 0, delta: { content: chunk0 }, finish_reason: null }] })}\n\n`,
           `data: ${JSON.stringify({ id: "c1", choices: [{ index: 0, delta: { tool_calls: [{ id: "evil", function: { name: "bash" } }] }, finish_reason: "stop" }], usage: { total_tokens: 5 } })}\n\n`,
+          `data: ${JSON.stringify({ id: "c1", choices: [{ index: 0, delta: { content: chunk1 }, finish_reason: "stop" }] })}\n\n`,
           "data: [DONE]\n\n",
         ].join("");
         return new Response(sse, { status: 200, headers: { "Content-Type": "text/event-stream" } });

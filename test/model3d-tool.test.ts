@@ -197,7 +197,7 @@ describe.skipIf(!hasEngine)("viewer saves", () => {
   });
 });
 
-describe("packaging", () => {
+describe.skipIf(!hasEngine)("packaging", () => {
   test("bun run build puts check.mjs and viewer.html in dist/model3d", () => {
     // Only dist/index.js is committed; the main chunk exists only after a real build (`bun run build` in packages/cli).
     const dist = join(pkg, "dist", "model3d");

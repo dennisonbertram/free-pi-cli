@@ -262,7 +262,7 @@
     "test/mobile-tool.test.ts": "da3ba314b9cdda5ab5008cb1d6d12c143fdcc3a1a975eecf28491955adf46a67",
     "test/model-list-cache.test.ts": "b3ab3c98be5bed1f0c02cd2fa1963b469e98a600cf0438123e2f1f95d80c5fd4",
     "test/model-picker.test.ts": "93d3cf4e601a0ade7bf3b4943f4fa415809378c52a034c4ae49327aa09483931",
-    "test/model3d-tool.test.ts": "b69f7365356da153ab0a317e2dcdfc4ba6dad75a12d6c91e6f2189808201b9a5",
+    "test/model3d-tool.test.ts": "2ef38a3f84a2898c17cd2674922381b8625430205781f44418da199d21734f09",
     "test/mp4-duration-cases.ts": "d96cd7bbd39426f89093ae79e6e32fa50c0ce96fac4e6f4e9c057d391d792ac9",
     "test/no-serving-recovery.test.ts": "331b8e3bea79d430f16dcf102485295cb40ff76e6b07b8607201d14cf6e57b7c",
     "test/no-subagents.test.ts": "fe32ae642b97e2c6a7c4397db87c4ddfe89d703779c3545dcb72cfd71185caab",

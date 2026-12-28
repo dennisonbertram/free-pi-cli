@@ -620,6 +620,10 @@ export const ClientVersionResponseSchema = z.object({
         checkpoint: z.string().optional(),
         // Only OpenRouter-routed rows; lets the website look up public model stats.
         stats_id: z.string().optional(),
+        // The model's route limits in tokens (model_catalog, migration 0363): its output limit, and its context window lowered
+        // to the model's prompt cap when it has one. Absent = not recorded; the client then keeps its own default.
+        max_output_tokens: z.number().int().positive().optional(),
+        context_window: z.number().int().positive().optional(),
         // Prompt cache on the model's normal route, in seconds (docs/prompt-cache-metadata.md). Absent = unknown; no `short` = lifetime unknown.
         prompt_cache: z
           .object({

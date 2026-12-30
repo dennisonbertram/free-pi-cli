@@ -13,6 +13,8 @@ import { Type } from "typebox";
 import { createClickableFileResult, maybeOpenGeneratedFile } from "./local-open";
 import { callMediaJob, mediaJobResult } from "./media-job";
 import { load as loadLocalImage, type VisionFs } from "./vision-tool";
+import { creditCostLine } from "./tool-cost";
+import type { SpendCheck } from "./tool-spend";
 
 export const SVG_TOOL_NAME = "image_to_svg";
 
@@ -26,6 +28,8 @@ export interface CreateSvgToolOptions {
   openFile?: (absPath: string) => boolean;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
+  /** Asks on screen before a call would spend saved credits (daily allowance used up). */
+  spendCheck?: SpendCheck;
 }
 
 export const SVG_QUALITY_GUIDELINE =
@@ -99,7 +103,9 @@ export function createSvgToolExtension(opts: CreateSvgToolOptions): InlineExtens
         renderResult: (res, _o, theme, ctx) => {
           const d = res.details as { ok?: boolean; path?: string; absPath?: string } | undefined;
           const filePath = d?.absPath || d?.path;
-          const text = d?.ok && filePath ? `Saved SVG to ${filePath}` : (res.content.find((c) => c.type === "text")?.text ?? "");
+          const baseText = d?.ok && filePath ? `Saved SVG to ${filePath}` : (res.content.find((c) => c.type === "text")?.text ?? "");
+          const cost = creditCostLine(res.details);
+          const text = cost ? `${baseText}\n${theme.fg("dim", cost)}` : baseText;
           return createClickableFileResult({
             text,
             absPath: d?.ok ? d.absPath : undefined,
@@ -112,6 +118,8 @@ export function createSvgToolExtension(opts: CreateSvgToolOptions): InlineExtens
           });
         },
         async execute(_id, params, signal, _onUpdate, ctx) {
+          const spend = await opts.spendCheck?.(ctx, "image-to-SVG conversion", signal);
+          if (spend && !spend.ok) return fail(spend.text);
           const cwd = resolve((ctx as { cwd?: string } | undefined)?.cwd ?? opts.cwd ?? process.cwd());
           const loaded = loadLocalImage(cwd, params.path, opts.fs);
           if (!loaded.ok) return fail(loaded.text);

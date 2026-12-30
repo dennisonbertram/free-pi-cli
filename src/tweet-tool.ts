@@ -7,6 +7,7 @@ import { formatTweetDraftsText, type ToolTweetDraft } from "@freepi/shared";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { callMediaJob, mediaJobResult } from "./media-job";
+import type { SpendCheck } from "./tool-spend";
 
 export const TWEET_TOOL_NAME = "draft_tweet";
 
@@ -14,6 +15,8 @@ export interface CreateTweetToolOptions {
   baseUrl: string;
   getToken: () => string | Promise<string>;
   fetchImpl?: typeof fetch;
+  /** Asks on screen before a call would spend saved credits (daily allowance used up). */
+  spendCheck?: SpendCheck;
 }
 
 export const TWEET_GUIDELINES = [
@@ -79,7 +82,9 @@ export function createTweetToolExtension(opts: CreateTweetToolOptions): InlineEx
             }),
           ),
         }),
-        async execute(_id, params, signal) {
+        async execute(_id, params, signal, _onUpdate, ctx) {
+          const spend = await opts.spendCheck?.(ctx, "tweet drafting", signal);
+          if (spend && !spend.ok) return fail(spend.text);
           const result = await mediaJobResult(async () =>
             callMediaJob({
               fetchImpl: opts.fetchImpl ?? fetch,

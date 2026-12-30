@@ -42,6 +42,7 @@ import { createSvgToolExtension, SVG_TOOL_NAME } from "./svg-tool";
 import { createTweetToolExtension, TWEET_TOOL_NAME } from "./tweet-tool";
 import { createVideoToolExtension, fetchVideoCatalog, RESUME_VIDEO_TOOL_NAME, VIDEO_TOOL_NAME } from "./video-tool";
 import { createWebToolsExtension, DOCS_LOOKUP_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from "./web-tools";
+import { createToolSpendCheck } from "./tool-spend";
 import { createBuyToolExtension, BUY_TOOL_NAME } from "./buy-tool";
 import { AGENT_DRIVE_TOOL_NAMES, createAgentDriveToolExtension } from "./agent-drive-tool";
 import { createDocsSectionExtension, createDocsToolExtension, DOCS_TOOL_NAME } from "./docs-tool";
@@ -776,17 +777,26 @@ export function buildRuntimeOptions(
   // login`) for the free-pi one above.
   const docsSectionExtension: InlineExtension = createDocsSectionExtension();
 
+  // Shared pre-call consent for the paid server tools: once today's allowance is used up, a call
+  // would spend saved credits, so ask on screen first (fails open if /me is unreadable).
+  const toolSpendCheck = createToolSpendCheck({
+    baseUrl: opts.baseUrl,
+    getToken: () => auth.getJwt(),
+  });
+
   // web_search + docs_lookup: server-executed, metered against the daily allowance.
   const webToolsExtension: InlineExtension = createWebToolsExtension({
     baseUrl: opts.baseUrl,
     getToken: () => auth.getJwt(),
     webSearchHeaders: webSearchAdHeaders(opts.adContext),
+    spendCheck: toolSpendCheck,
   });
 
   // generate_image: server-generated, saved under <cwd>/images/, metered like web tools.
   const imageToolExtension: InlineExtension = createImageToolExtension({
     baseUrl: opts.baseUrl,
     getToken: () => auth.getJwt(),
+    spendCheck: toolSpendCheck,
   });
 
   // create_artifact: saves a self-contained HTML page into artifacts/ in the project folder and rebuilds
@@ -816,18 +826,21 @@ export function buildRuntimeOptions(
     baseUrl: opts.baseUrl,
     getToken: () => auth.getJwt(),
     allowedRoots: [defaultPasteCacheDir(opts.agentDir)],
+    spendCheck: toolSpendCheck,
   });
 
   // image_to_svg: deferred tool (behind tool_search) that vectorizes a project image via POST /tools/svg.
   const svgToolExtension: InlineExtension = createSvgToolExtension({
     baseUrl: opts.baseUrl,
     getToken: () => auth.getJwt(),
+    spendCheck: toolSpendCheck,
   });
 
   // draft_tweet: deferred tool (behind tool_search) that drafts & ranks human-voice tweets via POST /tools/tweet.
   const tweetToolExtension: InlineExtension = createTweetToolExtension({
     baseUrl: opts.baseUrl,
     getToken: () => auth.getJwt(),
+    spendCheck: toolSpendCheck,
   });
 
   // freepi_stack: the six GEO tools through POST /tools/stack; reports cost $0.10 of premium credits, tracking is free.

@@ -14,6 +14,7 @@ import { dirname } from "node:path";
 import { ToolExecutionComponent, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { installThinkingFold } from "./thinking-fold";
 import { toolCostLine } from "./web-tools";
+import { creditCostLine } from "./tool-cost";
 import { Box, Text, truncateToWidth, visibleWidth, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 
 export type ToolMode = "compact" | "full" | "hidden";
@@ -205,9 +206,18 @@ function sponsoredDetail(details: unknown): { title: string; url: string } | nul
   return { title: title || "Sponsored", url: sp.url };
 }
 
-/** The cost line for the metered web tools, else null. */
+/** Server tools whose calls spend the daily allowance / credits; their compact rows and full views show what the call cost. */
+const PAID_COST_TOOLS = new Set(["look_at_image", "generate_image", "image_to_svg", "draft_tweet"]);
+
+/** The cost line for a paid server tool, else null. */
 const chargeLine = (name: string, details: unknown): string | null =>
-  name === "web_search" ? toolCostLine(details, "Searches") : name === "docs_lookup" ? toolCostLine(details, "Docs lookups") : null;
+  name === "web_search"
+    ? toolCostLine(details, "Searches")
+    : name === "docs_lookup"
+      ? toolCostLine(details, "Docs lookups")
+      : PAID_COST_TOOLS.has(name)
+        ? creditCostLine(details)
+        : null;
 
 /** Rows for one call (the first is the call itself; a failure adds its first error line). */
 export function toolLines(i: ToolLineInput): ToolRow[] {
@@ -230,16 +240,15 @@ export function toolLines(i: ToolLineInput): ToolRow[] {
     const urlRows = out.split("\n").filter((l) => /https?:\/\//.test(l)).slice(0, 3);
     return [...done, ...urlRows.map((l) => ({ text: `  ${l.trim()}`, error: false, raw: true }))];
   }
-  if (i.name === "web_search" || i.name === "docs_lookup") {
-    // What the call cost stays visible even collapsed; the noun matches the expanded renderResult line.
-    const cost = chargeLine(i.name, i.result.details);
-    const costRow = cost ? [{ text: `  ${cost}`, error: false, raw: true }] : [];
-    if (i.name === "web_search") {
-      const sp = sponsoredDetail(i.result.details);
-      if (sp) return [...done, { text: `  Sponsored · ${sp.title} — ${sp.url}`, error: false, raw: true, link: sp.url }, ...costRow];
-    }
+  // What the call cost stays visible even collapsed; the noun matches the expanded renderResult line.
+  const cost = chargeLine(i.name, i.result.details);
+  const costRow = cost ? [{ text: `  ${cost}`, error: false, raw: true }] : [];
+  if (i.name === "web_search") {
+    const sp = sponsoredDetail(i.result.details);
+    if (sp) return [...done, { text: `  Sponsored · ${sp.title} — ${sp.url}`, error: false, raw: true, link: sp.url }, ...costRow];
     return [...done, ...costRow];
   }
+  if (i.name === "docs_lookup" || costRow.length > 0) return [...done, ...costRow];
   return done;
 }
 

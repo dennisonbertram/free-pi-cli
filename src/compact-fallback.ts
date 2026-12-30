@@ -48,6 +48,14 @@ const CONTEXT_OVERFLOW_ERROR =
 export const TIGHT_RESERVE_TOKENS = 8_192;
 /** Max chunks in chunked summarization fallback so retries stay strictly bounded. */
 export const MAX_SUMMARY_CHUNKS = 3;
+/**
+ * Once the primary summarization failed, the fallback stages (image retry excluded) may issue at most this many
+ * model calls in total: every one resends the conversation, so a failing endpoint must not multiply them without
+ * bound. Enough for a tight re-summary, all chunks and the split-turn prefix.
+ */
+export const MAX_FALLBACK_SUMMARY_CALLS = MAX_SUMMARY_CHUNKS + 2;
+/** Per-call retries inside the fallback stages: the stage fallback is the retry, so pi's full retry budget is not stacked on top. */
+const FALLBACK_MAX_RETRIES = 1;
 const MIN_USABLE_PARTIAL_CHARS = 8;
 
 const PRIVATE_NOT_COMPACTED =
@@ -456,6 +464,15 @@ export function buildDeterministicCheckpoint(preparation: Preparation): Compacti
   };
 }
 
+/** Counts one model call per invocation and refuses further ones once the fallback budget is spent. */
+function budgetedStreamFn(baseStreamFn: StreamFn | undefined, take: () => boolean): StreamFn | undefined {
+  if (!baseStreamFn) return undefined;
+  return ((m: unknown, ctx: unknown, opts: unknown) => {
+    if (!take()) throw new Error("compaction summary call budget reached");
+    return baseStreamFn(m as never, ctx as never, opts as never);
+  }) as StreamFn;
+}
+
 function wrapStreamFnForCompaction(
   baseStreamFn: StreamFn | undefined,
   onPartial: (text: string) => void,
@@ -662,6 +679,15 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
     const retrySettings = this.settingsManager.getRetrySettings();
     const callbacks = this._summarizationRetryCallbacks({ source: "compaction", reason });
     const streamFn = wrappedStreamFn ?? origStreamFn;
+    // Bounded fallback: one shared call budget across the stages below, and at most FALLBACK_MAX_RETRIES extra
+    // attempts per stage call instead of pi's full retry budget (which stacks with the stage fallback).
+    let fallbackCallsLeft = MAX_FALLBACK_SUMMARY_CALLS;
+    const fallbackStreamFn = budgetedStreamFn(streamFn, () => {
+      if (fallbackCallsLeft <= 0) return false;
+      fallbackCallsLeft--;
+      return true;
+    });
+    const fallbackRetrySettings = { ...retrySettings, maxRetries: Math.min(retrySettings.maxRetries, FALLBACK_MAX_RETRIES) };
     const tightReserve = Math.min(activePrep.settings.reserveTokens, TIGHT_RESERVE_TOKENS);
     const briefCombined = [activeInstructions, BRIEF_INSTRUCTIONS].filter(Boolean).join("\n\n");
     const { readFiles, modifiedFiles } = fileLists(activePrep.fileOps);
@@ -682,9 +708,9 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
           briefCombined,
           signal,
           "off",
-          streamFn,
+          fallbackStreamFn,
           request.env,
-          retrySettings,
+          fallbackRetrySettings,
           callbacks,
           undefined,
         );
@@ -723,9 +749,9 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
               briefCombined,
               rollingSummary,
               "off",
-              streamFn,
+              fallbackStreamFn,
               request.env,
-              retrySettings,
+              fallbackRetrySettings,
               callbacks,
               undefined,
             );
@@ -757,9 +783,9 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
                 briefCombined,
                 undefined,
                 "off",
-                streamFn,
+                fallbackStreamFn,
                 request.env,
-                retrySettings,
+                fallbackRetrySettings,
                 callbacks,
                 undefined,
               );

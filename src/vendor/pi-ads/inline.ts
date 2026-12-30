@@ -26,7 +26,7 @@ export function createInlineRenderer(screen: AdScreen = {}): InlineRenderer {
   let lastPostedToken: string | undefined;
 
   const clearInline = (ctx: ExtensionContext) => {
-    if (inlineVisible) ctx.ui.setWidget(INLINE_WIDGET_ID, undefined);
+    if (inlineVisible) ctx.ui.setWidget?.(INLINE_WIDGET_ID, undefined);
     inlineVisible = false;
     screen.inline = undefined;
   };
@@ -51,7 +51,7 @@ export function createInlineRenderer(screen: AdScreen = {}): InlineRenderer {
       if (isGravity && screen.banner) screen.clearBanner?.();
 
       const fetchedTurn = currentTurnId();
-      ctx.ui.setWidget(INLINE_WIDGET_ID, adWidget(ad.creative, ad.click_url, config.adMinColumns, () => noteRenderedAd(ad.click_token, fetchedTurn)), { placement: "belowEditor" });
+      ctx.ui.setWidget?.(INLINE_WIDGET_ID, adWidget(ad.creative, ad.click_url, config.adMinColumns, () => noteRenderedAd(ad.click_token, fetchedTurn)), { placement: "belowEditor" });
       inlineVisible = true;
       screen.inline = isGravity ? "gravity" : "own";
       screen.clearInline = () => clearInline(ctx);

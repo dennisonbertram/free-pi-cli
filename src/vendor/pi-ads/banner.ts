@@ -51,7 +51,7 @@ export function createBannerRenderer(opts: BannerRendererOptions = {}): BannerRe
       if (!ad) {
         screen.banner = undefined;
         screen.bannerAdId = undefined;
-        ctx.ui.setWidget(BANNER_WIDGET_ID, undefined);
+        ctx.ui.setWidget?.(BANNER_WIDGET_ID, undefined);
         opts.onBannerAd?.(undefined);
         return false;
       }
@@ -61,7 +61,7 @@ export function createBannerRenderer(opts: BannerRendererOptions = {}): BannerRe
       const isGravity = ad.source === "gravity";
       if (screen.inline === "gravity") {
         screen.banner = undefined;
-        ctx.ui.setWidget(BANNER_WIDGET_ID, undefined);
+        ctx.ui.setWidget?.(BANNER_WIDGET_ID, undefined);
         opts.onBannerAd?.(undefined);
         return false;
       }
@@ -71,22 +71,25 @@ export function createBannerRenderer(opts: BannerRendererOptions = {}): BannerRe
       screen.clearBanner = () => {
         screen.banner = undefined;
         screen.bannerAdId = undefined;
-        ctx.ui.setWidget(BANNER_WIDGET_ID, undefined);
+        ctx.ui.setWidget?.(BANNER_WIDGET_ID, undefined);
         opts.onBannerAd?.(undefined);
       };
 
       // Stamp the token with the turn this ad was fetched for: a widget painted after the
       // turn moved on must not authenticate the new turn with the old turn's ad.
       const fetchedTurn = currentTurnId();
-      ctx.ui.setWidget(BANNER_WIDGET_ID, adWidget(ad.creative, ad.click_url, config.adMinColumns, () => noteRenderedAd(ad.click_token, fetchedTurn)));
+      // A UI without setWidget (print mode, a headless session) cannot show the ad: the
+      // guarded calls below no-op there instead of throwing out of a fire-and-forget render.
+      const canShow = typeof ctx.ui.setWidget === "function";
+      ctx.ui.setWidget?.(BANNER_WIDGET_ID, adWidget(ad.creative, ad.click_url, config.adMinColumns, () => noteRenderedAd(ad.click_token, fetchedTurn)));
       opts.onBannerAd?.(ad.click_url);
 
-      if (lastPostedToken !== ad.click_token) {
+      if (canShow && lastPostedToken !== ad.click_token) {
         lastPostedToken = ad.click_token;
         const impFired = fireGravityImpression(deps, ad);
         await postImpression(deps, ad.ad_id, ad.click_token, impFired);
       }
-      return true;
+      return canShow;
     },
   };
 }

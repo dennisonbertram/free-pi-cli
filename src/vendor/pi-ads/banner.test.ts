@@ -65,6 +65,15 @@ describe("createBannerRenderer onBannerAd", () => {
     await expect(banner.render({ ...deps, fetchImpl }, fakeCtx(), config)).resolves.toBe(true);
   });
 
+  test("a UI without setWidget (print/headless) does not throw and reports not shown", async () => {
+    const banner = createBannerRenderer();
+    const fetchOk = (async () => adResponse("https://api.freepi.ai/c/tok-5")) as unknown as typeof fetch;
+    const headless = { ui: { theme: { fg: (_c: string, t: string) => t, bold: (t: string) => t } } } as unknown as ExtensionContext;
+    await expect(banner.render({ ...deps, fetchImpl: fetchOk }, headless, config)).resolves.toBe(false);
+    const fetch204 = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+    await expect(banner.render({ ...deps, fetchImpl: fetch204 }, headless, config)).resolves.toBe(false);
+  });
+
   test("render resolves whether an ad actually showed (#64 launch cadence)", async () => {
     const noFill = createBannerRenderer();
     const fetch204 = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;

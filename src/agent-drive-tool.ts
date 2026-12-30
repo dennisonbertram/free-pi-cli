@@ -216,7 +216,39 @@ export async function readDriveState(path: string): Promise<DriveState | null> {
   return parsed;
 }
 
-/** Atomic 0600 write. `onlyIfMissing` publishes with link(), so two terminals provisioning at once keep one key. */
+/**
+ * Publish `tmp` at `path` without ever replacing an existing file: link() is atomic and fails with EEXIST,
+ * but some kernels refuse hard links outright (Android/Termux under SELinux: EACCES, some network filesystems:
+ * EPERM/ENOTSUP). There, an exclusive create ("wx") keeps the same never-replace guarantee; the copy is not
+ * atomic, so a crash mid-copy can leave a partial file, but a wrong key is never published over a good one.
+ */
+async function publishExclusive(tmp: string, path: string): Promise<"written" | "exists"> {
+  try {
+    await link(tmp, path);
+    return "written";
+  } catch (e) {
+    const code = errorCode(e);
+    if (code === "EEXIST") return "exists";
+    if (code !== "EACCES" && code !== "EPERM" && code !== "ENOTSUP" && code !== "EOPNOTSUPP") throw e;
+  }
+  let dest: Awaited<ReturnType<typeof open>>;
+  try {
+    dest = await open(path, "wx", 0o600);
+  } catch (e) {
+    if (errorCode(e) === "EEXIST") return "exists";
+    throw e;
+  }
+  try {
+    await dest.chmod(0o600);
+    await dest.writeFile(await readFile(tmp));
+    await dest.sync(); // the key must be on disk before anything is encrypted with it
+  } finally {
+    await dest.close();
+  }
+  return "written";
+}
+
+/** Atomic 0600 write. `onlyIfMissing` publishes exclusively (see publishExclusive), so two terminals provisioning at once keep one key. */
 async function writeDriveState(path: string, state: DriveState, onlyIfMissing = false): Promise<"written" | "exists"> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = join(dirname(path), `.agent-drive.json.${randomUUID()}`);
@@ -229,18 +261,10 @@ async function writeDriveState(path: string, state: DriveState, onlyIfMissing = 
     await handle.close();
   }
   try {
-    if (onlyIfMissing) {
-      try {
-        await link(tmp, path);
-      } catch (e) {
-        if (errorCode(e) === "EEXIST") return "exists";
-        throw e;
-      }
-    } else {
-      const cur = await lstat(path).catch(() => null);
-      if (cur && !cur.isFile()) throw new Error(`${path} is not a regular file`);
-      await atomicRename(tmp, path);
-    }
+    if (onlyIfMissing) return await publishExclusive(tmp, path);
+    const cur = await lstat(path).catch(() => null);
+    if (cur && !cur.isFile()) throw new Error(`${path} is not a regular file`);
+    await atomicRename(tmp, path);
     return "written";
   } finally {
     await unlink(tmp).catch(() => {});
@@ -592,13 +616,8 @@ export async function getFile(o: AgentDriveOptions, cwd: string, p: { remote_pat
       if (prior && !prior.isFile()) return { ok: false, text: `${p.local_path} exists and is not a regular file. Nothing was written.` };
       await chmod(tmp, prior && p.overwrite === true ? prior.mode & 0o777 : 0o600);
       if (p.overwrite === true) await atomicRename(tmp, final);
-      else {
-        try {
-          await link(tmp, final); // fails if a file appeared meanwhile: never replaced without overwrite
-        } catch (e) {
-          if (errorCode(e) === "EEXIST") return { ok: false, text: `${p.local_path} already exists. Pass overwrite: true to replace it. Nothing was written.` };
-          throw e;
-        }
+      else if ((await publishExclusive(tmp, final)) === "exists") {
+        return { ok: false, text: `${p.local_path} already exists. Pass overwrite: true to replace it. Nothing was written.` };
       }
     } finally {
       await unlink(tmp).catch(() => {});

@@ -687,7 +687,9 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
       fallbackCallsLeft--;
       return true;
     });
-    const fallbackRetrySettings = { ...retrySettings, maxRetries: Math.min(retrySettings.maxRetries, FALLBACK_MAX_RETRIES) };
+    const fallbackRetrySettings: RetrySettings = retrySettings
+      ? { ...retrySettings, maxRetries: Math.min(retrySettings.maxRetries, FALLBACK_MAX_RETRIES) }
+      : undefined;
     const tightReserve = Math.min(activePrep.settings.reserveTokens, TIGHT_RESERVE_TOKENS);
     const briefCombined = [activeInstructions, BRIEF_INSTRUCTIONS].filter(Boolean).join("\n\n");
     const { readFiles, modifiedFiles } = fileLists(activePrep.fileOps);

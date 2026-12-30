@@ -10,7 +10,7 @@ import type { AdScreen } from "./screen";
 import { renderMeter } from "./meter";
 import { isByoModel, isFreePiRequest } from "./byo";
 import { BYO_INPUT_ENTRY, byoInputData, latestPairIsPrivate } from "./api";
-import { TURN_HEADER, createTurnHeaderExtension, currentTurnId, setByoRun, startTurn, takeRenderedAdToken } from "./turn";
+import { TURN_HEADER, clearRenderedAdToken, createTurnHeaderExtension, currentTurnId, peekRenderedAdToken, setByoRun, startTurn } from "./turn";
 import { AD_CONTEXT_HEADER, AD_CONTEXT_OPT_OUT, AD_TOKEN_HEADER, type MeResponse } from "@freepi/shared";
 
 export { createTurnHeaderExtension };
@@ -124,15 +124,15 @@ export function createAdsExtension(opts: CreateAdsExtensionOptions): InlineExten
       // The current run (from a user message until pi settles: queued follow-ups and retries included) started on the user's own key.
       // `escalated`: it has since used something free-pi serves, so it shows an ad. Counted once, when the run settles.
       let byoRun: { provider: string; escalated: boolean } | undefined;
-      const renderBanner = async (ctx: ExtensionContext, trigger: AdTrigger, force = false, prompt?: string, noContext = false) => {
-        if (stopped) return;
-        if (!force && (bannerInFlight || Date.now() - lastBannerAt < BANNER_MIN_REFRESH_MS)) return;
+      const renderBanner = async (ctx: ExtensionContext, trigger: AdTrigger, force = false, prompt?: string, noContext = false): Promise<boolean> => {
+        if (stopped) return false;
+        if (!force && (bannerInFlight || Date.now() - lastBannerAt < BANNER_MIN_REFRESH_MS)) return false;
         bannerInFlight = true;
         // The response paints only while it still belongs to the turn that asked for it and that turn still shows ads.
         const turn = currentTurnId();
         const isCurrent = () => currentTurnId() === turn && !(byoRun && !byoRun.escalated);
         try {
-          await banner.render(deps, ctx, config, trigger, prompt, { noContext, isCurrent });
+          return await banner.render(deps, ctx, config, trigger, prompt, { noContext, isCurrent });
         } finally {
           bannerInFlight = false;
           lastBannerAt = Date.now();
@@ -147,7 +147,7 @@ export function createAdsExtension(opts: CreateAdsExtensionOptions): InlineExten
         escalate(ctx, "a Freepi model");
         const id = currentTurnId();
         if (id) event.headers[TURN_HEADER] = id;
-        const adToken = takeRenderedAdToken();
+        const adToken = peekRenderedAdToken();
         if (adToken) event.headers[AD_TOKEN_HEADER] = adToken;
         // The server keeps each completion's latest user/assistant pair for later ads (and inline ads use it): not when that pair, or
         // the run, is on the user's own key.
@@ -175,12 +175,15 @@ export function createAdsExtension(opts: CreateAdsExtensionOptions): InlineExten
         explained = false;
         inline.reset(ctx);
         startTurn();
-        launchTurnUnused = true;
         launchAt = Date.now();
         launchToken = await Promise.resolve(deps.getToken()).catch(() => undefined);
 
         opts.registerMeterRefresh?.(() => renderMeter(deps, ctx));
-        await Promise.all([renderBanner(ctx, "launch", true), renderMeter(deps, ctx, { me: opts.initialMe?.() })]);
+        const [launchShown] = await Promise.all([renderBanner(ctx, "launch", true), renderMeter(deps, ctx, { me: opts.initialMe?.() })]);
+        // The launch ad covers the first message only if an ad actually showed: a 204
+        // no-fill or a failed fetch must not spend it, or the whole first turn runs
+        // with no ad on screen and no token to send (#64).
+        launchTurnUnused = launchShown;
       });
 
       // A run started by a user message (not a tool-result continuation, which is the same run).
@@ -254,6 +257,7 @@ export function createAdsExtension(opts: CreateAdsExtensionOptions): InlineExten
 
       pi.on("session_shutdown", () => {
         stopped = true;
+        clearRenderedAdToken();
       });
     },
   };

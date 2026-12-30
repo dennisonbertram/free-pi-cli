@@ -5,7 +5,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Config } from "./config";
 import type { AdsDeps, AdTrigger } from "./api";
-import { noteRenderedAd } from "./turn";
+import { currentTurnId, noteRenderedAd } from "./turn";
 import { fetchAdNext, fireGravityImpression, postImpression } from "./api";
 import type { AdScreen } from "./screen";
 import { adWidget } from "./style";
@@ -24,8 +24,11 @@ export interface BannerRendererOptions {
 }
 
 export interface BannerRenderer {
-  /** Fetch + show the banner slot. The widget lays itself out at the width pi renders it at. */
-  render(deps: AdsDeps, ctx: ExtensionContext, config: Config, trigger?: AdTrigger, prompt?: string, opts?: { noContext?: boolean; isCurrent?: () => boolean }): Promise<void>;
+  /** Fetch + show the banner slot. The widget lays itself out at the width pi renders it at.
+   * Resolves true only when an ad was actually put on screen (false on 204 no-fill, fetch
+   * failure, or a stale response) — the launch cadence spends its one free first-message
+   * fetch only on a shown ad (#64). */
+  render(deps: AdsDeps, ctx: ExtensionContext, config: Config, trigger?: AdTrigger, prompt?: string, opts?: { noContext?: boolean; isCurrent?: () => boolean }): Promise<boolean>;
 }
 
 /**
@@ -42,15 +45,15 @@ export function createBannerRenderer(opts: BannerRendererOptions = {}): BannerRe
   return {
     async render(deps, ctx, config, trigger, prompt, per) {
       const ad = await fetchAdNext(deps, "banner", trigger, ctx, prompt, per?.noContext);
-      if (opts.isActive && !opts.isActive()) return;
+      if (opts.isActive && !opts.isActive()) return false;
       // A response for an earlier turn (the user has since moved to a BYO-only turn) is dropped, not painted.
-      if (per?.isCurrent && !per.isCurrent()) return;
+      if (per?.isCurrent && !per.isCurrent()) return false;
       if (!ad) {
         screen.banner = undefined;
         screen.bannerAdId = undefined;
         ctx.ui.setWidget(BANNER_WIDGET_ID, undefined);
         opts.onBannerAd?.(undefined);
-        return;
+        return false;
       }
 
       // Gravity's rule: no other ad (of any source) on screen beside a Gravity ad.
@@ -60,7 +63,7 @@ export function createBannerRenderer(opts: BannerRendererOptions = {}): BannerRe
         screen.banner = undefined;
         ctx.ui.setWidget(BANNER_WIDGET_ID, undefined);
         opts.onBannerAd?.(undefined);
-        return;
+        return false;
       }
       if (isGravity && screen.inline) screen.clearInline?.();
       screen.banner = isGravity ? "gravity" : "own";
@@ -72,7 +75,10 @@ export function createBannerRenderer(opts: BannerRendererOptions = {}): BannerRe
         opts.onBannerAd?.(undefined);
       };
 
-      ctx.ui.setWidget(BANNER_WIDGET_ID, adWidget(ad.creative, ad.click_url, config.adMinColumns, () => noteRenderedAd(ad.click_token)));
+      // Stamp the token with the turn this ad was fetched for: a widget painted after the
+      // turn moved on must not authenticate the new turn with the old turn's ad.
+      const fetchedTurn = currentTurnId();
+      ctx.ui.setWidget(BANNER_WIDGET_ID, adWidget(ad.creative, ad.click_url, config.adMinColumns, () => noteRenderedAd(ad.click_token, fetchedTurn)));
       opts.onBannerAd?.(ad.click_url);
 
       if (lastPostedToken !== ad.click_token) {
@@ -80,6 +86,7 @@ export function createBannerRenderer(opts: BannerRendererOptions = {}): BannerRe
         const impFired = fireGravityImpression(deps, ad);
         await postImpression(deps, ad.ad_id, ad.click_token, impFired);
       }
+      return true;
     },
   };
 }

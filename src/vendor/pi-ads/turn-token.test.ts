@@ -1,13 +1,32 @@
 import { expect, test } from "bun:test";
 import { adWidget } from "./style";
-import { noteRenderedAd, takeRenderedAdToken } from "./turn";
+import { currentTurnId, noteRenderedAd, peekRenderedAdToken, startTurn } from "./turn";
 
 const theme = { fg: (_: string, t: string) => t, bold: (t: string) => t } as never;
 
-test("token is taken once, then cleared", () => {
+test("the token rides on every request of its turn, not just the first (#64)", () => {
+  startTurn();
   noteRenderedAd("tok-1");
-  expect(takeRenderedAdToken()).toBe("tok-1");
-  expect(takeRenderedAdToken()).toBeUndefined();
+  expect(peekRenderedAdToken()).toBe("tok-1");
+  expect(peekRenderedAdToken()).toBe("tok-1");
+  expect(peekRenderedAdToken()).toBe("tok-1");
+});
+test("a new turn forgets the previous turn's token instead of leaking it forward", () => {
+  startTurn();
+  noteRenderedAd("tok-1");
+  startTurn();
+  expect(peekRenderedAdToken()).toBeUndefined();
+});
+test("a token stamped for an older turn never authenticates the current one", () => {
+  const t1 = startTurn();
+  const t2 = startTurn();
+  // a widget painted late (after the turn moved on) stamps the turn it was fetched for
+  noteRenderedAd("tok-1", t1);
+  expect(currentTurnId()).toBe(t2);
+  expect(peekRenderedAdToken()).toBeUndefined();
+  // …and the current turn's own ad still works
+  noteRenderedAd("tok-2", t2);
+  expect(peekRenderedAdToken()).toBe("tok-2");
 });
 test("widget reports painted only on the first non-empty render", () => {
   let n = 0;

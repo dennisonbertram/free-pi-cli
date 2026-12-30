@@ -62,6 +62,15 @@ describe("createBannerRenderer onBannerAd", () => {
   test("onBannerAd not passed → render still works (option is optional)", async () => {
     const fetchImpl = (async () => adResponse("https://api.freepi.ai/c/tok-3")) as unknown as typeof fetch;
     const banner = createBannerRenderer();
-    await expect(banner.render({ ...deps, fetchImpl }, fakeCtx(), config)).resolves.toBeUndefined();
+    await expect(banner.render({ ...deps, fetchImpl }, fakeCtx(), config)).resolves.toBe(true);
+  });
+
+  test("render resolves whether an ad actually showed (#64 launch cadence)", async () => {
+    const noFill = createBannerRenderer();
+    const fetch204 = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+    await expect(noFill.render({ ...deps, fetchImpl: fetch204 }, fakeCtx(), config)).resolves.toBe(false);
+    const filled = createBannerRenderer();
+    const fetchOk = (async () => adResponse("https://api.freepi.ai/c/tok-4")) as unknown as typeof fetch;
+    await expect(filled.render({ ...deps, fetchImpl: fetchOk }, fakeCtx(), config)).resolves.toBe(true);
   });
 });

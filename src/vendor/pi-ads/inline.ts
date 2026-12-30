@@ -7,7 +7,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Config } from "./config";
 import type { AdsDeps } from "./api";
-import { noteRenderedAd } from "./turn";
+import { currentTurnId, noteRenderedAd } from "./turn";
 import { fetchAdNext, fireGravityImpression, postImpression } from "./api";
 import type { AdScreen } from "./screen";
 import { adWidget } from "./style";
@@ -50,7 +50,8 @@ export function createInlineRenderer(screen: AdScreen = {}): InlineRenderer {
       if (!isGravity && screen.banner && screen.bannerAdId === ad.ad_id) return;
       if (isGravity && screen.banner) screen.clearBanner?.();
 
-      ctx.ui.setWidget(INLINE_WIDGET_ID, adWidget(ad.creative, ad.click_url, config.adMinColumns, () => noteRenderedAd(ad.click_token)), { placement: "belowEditor" });
+      const fetchedTurn = currentTurnId();
+      ctx.ui.setWidget(INLINE_WIDGET_ID, adWidget(ad.creative, ad.click_url, config.adMinColumns, () => noteRenderedAd(ad.click_token, fetchedTurn)), { placement: "belowEditor" });
       inlineVisible = true;
       screen.inline = isGravity ? "gravity" : "own";
       screen.clearInline = () => clearInline(ctx);

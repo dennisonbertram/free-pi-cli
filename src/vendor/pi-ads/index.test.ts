@@ -26,7 +26,7 @@ function adResponse() {
 }
 
 /** `bannerGate`, when it returns a promise, holds that banner fetch until it resolves. */
-async function setup(bannerGate?: () => Promise<void> | undefined, tools = ["web_search", "subagent"]) {
+async function setup(bannerGate?: () => Promise<void> | undefined, tools = ["web_search", "subagent"], launchNoFill = false) {
   const handlers = new Map<string, Handler>();
   // The session, as pi keeps it: appendEntry adds a custom entry, like pi's SessionManager.
   const branch: Array<Record<string, unknown>> = [];
@@ -46,6 +46,7 @@ async function setup(bannerGate?: () => Promise<void> | undefined, tools = ["web
     if (url.pathname === "/ads/next") {
       const h = new Headers(init?.headers);
       adRequests.push({ slot: url.searchParams.get("slot"), turn: h.get("x-turn-id"), session: h.get("x-session-id"), trigger: h.get("x-ad-trigger"), context: h.get("x-ad-context") });
+      if (launchNoFill && h.get("x-ad-trigger") === "launch") return new Response(null, { status: 204 });
       await bannerGate?.();
       return adResponse();
     }
@@ -144,6 +145,34 @@ describe("one ad request per user message", () => {
     await t.userMessage();
     expect(t.adRequests).toHaveLength(1);
     expect(t.completionTurn()).toBe(t.adRequests[0]!.turn!);
+    t.shutdown();
+  });
+
+  test("a launch no-fill (204) does not spend the first message's ad fetch (#64)", async () => {
+    const t = await setup(undefined, undefined, true);
+    expect(t.adRequests).toHaveLength(1);
+    await t.userMessage();
+    expect(t.adRequests).toHaveLength(2);
+    expect(t.adRequests[1]!.trigger).toBe("user_message");
+    expect(t.completionTurn()).toBe(t.adRequests[1]!.turn!);
+    t.shutdown();
+  });
+
+  test("the rendered ad's token rides on every completion of the turn, not just the first (#64)", async () => {
+    const t = await setup();
+    await t.userMessage();
+    // Paint the banner widget the way pi would (the harness records factories, never renders them).
+    const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s } as never;
+    const factories = t.widgets.filter((w) => typeof w === "function");
+    const widget = factories.at(-1)!(undefined, theme) as { render(w: number): string[] };
+    widget.render(80);
+    const first = t.completionHeaders();
+    const second = t.completionHeaders();
+    const third = t.completionHeaders();
+    expect(first["x-freepi-ad-token"]).toBeTruthy();
+    expect(second["x-freepi-ad-token"]).toBe(first["x-freepi-ad-token"]);
+    expect(third["x-freepi-ad-token"]).toBe(first["x-freepi-ad-token"]);
+    expect(second["x-turn-id"]).toBe(first["x-turn-id"]);
     t.shutdown();
   });
 

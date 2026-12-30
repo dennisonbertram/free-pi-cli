@@ -149,6 +149,74 @@ describe("treatment one-key retry", () => {
     expect(settleAgain).toBeUndefined();
   });
 
+  test("a successful turn on the free-model recovery route keeps that route for the session (no auto-restore)", async () => {
+    const harness = async () => {
+      const handlers: Record<string, (e: unknown, c: unknown) => unknown> = {};
+      const setModels: Array<{ provider: string; id: string }> = [];
+      const sm = SessionManager.inMemory("/tmp/nsr-restore-test");
+      sm.appendMessage({ role: "user", content: [{ type: "text", text: "fix the router" }], timestamp: 1 });
+      const failedId = sm.appendMessage({
+        role: "assistant",
+        content: [],
+        api: "openai-completions",
+        provider: PROVIDER_NAME,
+        model: "gemini-4-hydrogen",
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: "error",
+        errorMessage: noServingRaw,
+        timestamp: 2,
+      } as never);
+      const ext = createErrorNoticeExtension({
+        now: () => 0,
+        terminal: true,
+        noServingRecovery: true,
+        freeModels: () => [{ provider: PROVIDER_NAME, id: "particle", name: "Particle-1" }],
+        modelDisplayName: (m) => (m.id === "particle" ? "Particle-1" : undefined),
+      });
+      (ext as { factory: (pi: ExtensionAPI) => void }).factory({
+        on: (name: string, h: (e: unknown, c: unknown) => unknown) => {
+          handlers[name] = h;
+        },
+        setModel: async (m: { provider: string; id: string }) => {
+          setModels.push(m);
+          return true;
+        },
+      } as unknown as ExtensionAPI);
+      const ctx: { mode: string; hasUI: boolean; model: { provider: string; id: string }; modelRegistry: { find(provider: string, id: string): { provider: string; id: string } }; sessionManager: typeof sm; ui: Record<string, unknown> } = {
+        mode: "tui",
+        hasUI: true,
+        model: { provider: PROVIDER_NAME, id: "gemini-4-hydrogen" },
+        modelRegistry: { find: (provider, id) => ({ provider, id }) },
+        sessionManager: sm,
+        ui: {
+          notify: () => {},
+          custom: async (factory: (tui: { requestRender(): void }, theme: { fg(c: string, t: string): string; bold(t: string): string }, kb: unknown, done: (r: unknown) => void) => { handleInput(d: string): void }) => {
+            let resolved: unknown;
+            const comp = factory({ requestRender() {} }, { fg: (_c, t) => t, bold: (t) => t }, {}, (r) => {
+              resolved = r;
+            });
+            comp.handleInput("\r");
+            return resolved;
+          },
+        },
+      };
+      const msg = { role: "assistant", provider: PROVIDER_NAME, stopReason: "error", errorMessage: noServingRaw };
+      const rewritten = (handlers["message_end"]!({ type: "message_end", message: msg }, ctx) as { message: typeof msg } | undefined)?.message ?? msg;
+      await handlers["turn_end"]!({ type: "turn_end", messageEntryId: failedId, message: rewritten }, ctx);
+      return { handlers, setModels, ctx };
+    };
+
+    const restored = await harness();
+    expect(restored.setModels).toEqual([{ provider: PROVIDER_NAME, id: "particle" }]);
+    restored.ctx.model = { provider: PROVIDER_NAME, id: "particle" };
+    await restored.handlers["turn_end"]!(
+      { type: "turn_end", messageEntryId: "retry-ok", message: { role: "assistant", provider: PROVIDER_NAME, stopReason: "stop" } },
+      restored.ctx,
+    );
+    // The recovery route stays selected: restoring the dead/limited model would fail again next turn.
+    expect(restored.setModels).toEqual([{ provider: PROVIDER_NAME, id: "particle" }]);
+  });
+
   test("m opens the picker without switching models", async () => {
     const handlers: Record<string, (e: unknown, c: unknown) => unknown> = {};
     const setModels: unknown[] = [];

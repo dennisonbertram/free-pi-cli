@@ -336,13 +336,33 @@ export const STILL_TOO_LONG_NOTICE =
 export const HOURLY_LIMIT_FALLBACK = "This account hit its hourly limit; try again after it resets.";
 export const CAP_LIMIT_FALLBACK = "This account reached its usage limit; try again after it resets or use /buy-credits.";
 export const CONCURRENT_SESSION_FALLBACK = "Another Freepi session is already active; close it with /close-other-session or wait for it to finish.";
+/** Fixed line for an upstream throttle ("retry after the Retry-After header"): the wording must not trip pi's retry matcher. */
+export const UPSTREAM_THROTTLED_FALLBACK = "The upstream provider is throttling requests right now; try again after it resets, or switch models with /model.";
+/** Fixed line for a model_at_capacity wall whose server wording itself ever looks transient to pi's matcher. */
+export const MODEL_BUSY_FALLBACK = "This model is busy right now. Try again in a few minutes, or switch models with /model.";
+
+/**
+ * Server-stated waits at or over this floor are terminal: pi's three retries land within ~14s
+ * (2s base, doubling), so every retry of a longer wait is a guaranteed re-refusal whose only
+ * effect is re-printing the error 4 times (#65: "no healthy route" x4 per message). 60s is the
+ * tracker's own cooldown floor (`DEFAULT_LIMIT_COOLDOWN_MS`), so the two agree. Shorter waits
+ * (queue_wait, concurrent) keep pi's retries, which can clear inside the backoff.
+ */
+export const TERMINAL_RETRY_AFTER_SECONDS = 60;
+
+/** Upstream-side throttles: retrying the same model seconds later cannot help, whatever wait the server states. */
+export const NON_RETRYABLE_UPSTREAM_CODES = new Set(["upstream_rate_limited", "rate_limited"]);
 
 function nonRetryableFallbackFor(code: string): string {
   if (code === "concurrent_session") return CONCURRENT_SESSION_FALLBACK;
+  if (code === "hourly_ceiling") return HOURLY_LIMIT_FALLBACK;
   if (code === "daily_cap" || code === "rolling_cap" || code === "cap_hit") return CAP_LIMIT_FALLBACK;
+  if (code === "upstream_rate_limited" || code === "rate_limited") return UPSTREAM_THROTTLED_FALLBACK;
+  if (code === "upstream_error") return PROVIDER_FAILING_NOTICE;
+  if (code === "model_at_capacity") return MODEL_BUSY_FALLBACK;
   if (PAID_MODEL_REFUSAL_CODES.has(code)) return PREMIUM_MODEL_NOTICE;
   if (NON_RETRYABLE_UNAVAILABLE_CODES.has(code)) return IMAGE_SCREEN_UNAVAILABLE_FALLBACK;
-  return HOURLY_LIMIT_FALLBACK;
+  return CAP_LIMIT_FALLBACK;
 }
 
 /** Fixed non-retryable line for image screening / attribution 503 outages so pi prints it once instead of retrying 4 times (#2307). */
@@ -550,11 +570,21 @@ export function nonRetryableErrorText(msg: { errorMessage?: unknown }, friendly:
   return !isRetryableAssistantError(next) && isContextOverflow(next, 0) === isContextOverflow(msg as never, 0) ? text : undefined;
 }
 
-function isNonRetryableTerminalEnvelope(env: ParsedEnvelope): boolean {
+/**
+ * Walls pi must not retry: the fixed limit codes, the 503 image/attribution outages, paid-model
+ * 429 refusals — plus, since #65, no-serving `route_unavailable` (the requested model's route
+ * itself has no healthy server; same-model retries in seconds only re-print the refusal), upstream
+ * throttles, and any envelope whose server-stated wait outlasts pi's whole backoff window.
+ * The turn_end offer flow reads the raw envelope (`RAW_ERROR_FIELD`), so recovery is unaffected.
+ */
+export function isNonRetryableTerminalEnvelope(env: ParsedEnvelope): boolean {
   return (
     NON_RETRYABLE_LIMIT_CODES.has(env.code) ||
     (env.status === 503 && NON_RETRYABLE_UNAVAILABLE_CODES.has(env.code)) ||
-    (env.status === 429 && isPaidModelRefusal(env))
+    (env.status === 429 && isPaidModelRefusal(env)) ||
+    env.reason === "route_unavailable" ||
+    NON_RETRYABLE_UPSTREAM_CODES.has(env.code) ||
+    (env.retry_after_seconds !== undefined && env.retry_after_seconds >= TERMINAL_RETRY_AFTER_SECONDS)
   );
 }
 
@@ -784,9 +814,17 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
           let text = hint && !isInteractiveTerminal(ctx) ? `${friendly}\n${hint}` : friendly;
           const retryable = isRetryableAssistantError(msg as never);
           const overflow = isContextOverflow(msg as never, 0);
-          if (retryable && !isRetryableAssistantError({ ...msg, errorMessage: text } as never)) text += ` (HTTP ${env.status})`;
+          // A terminal wall (e.g. route_unavailable) flips the classification instead of preserving
+          // it: the reason line above stays, but pi stops after this one attempt and the turn_end
+          // offer takes over recovery. If the line still reads retryable, fall through to the
+          // non-retryable rewrite below, which swaps in a fixed fallback.
+          const terminal = isNonRetryableTerminalEnvelope(env);
+          if (!terminal && retryable && !isRetryableAssistantError({ ...msg, errorMessage: text } as never)) text += ` (HTTP ${env.status})`;
           const next = { ...msg, errorMessage: text } as never;
-          if (isRetryableAssistantError(next) === retryable && isContextOverflow(next, 0) === overflow) {
+          const keepsDecision = terminal
+            ? !isRetryableAssistantError(next) && isContextOverflow(next, 0) === overflow
+            : isRetryableAssistantError(next) === retryable && isContextOverflow(next, 0) === overflow;
+          if (keepsDecision) {
             return { message: { ...msg, errorMessage: text, [RAW_ERROR_FIELD]: msg.errorMessage } as unknown as typeof event.message };
           }
         }

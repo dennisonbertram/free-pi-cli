@@ -4,6 +4,7 @@
 // one-line notice. Never blocks. Credits are whole integers; the rates come from /client-version (server-computed), the balance from /me.
 import { accessNow } from "./model-picker";
 import type { CatalogModel } from "./provider";
+import { isUnconfirmedFreeUnlimited } from "./saved-credits";
 
 /** A turn estimated above this share of the premium balance is asked about first. */
 export const BIG_TURN_PERCENT = 10;
@@ -61,7 +62,13 @@ export interface BigTurnGuard {
   startFresh(): Promise<void>;
 }
 
-export function createBigTurnGuard(opts: { providerName: string; models: () => CatalogModel[]; getBalance: () => Promise<number | undefined> }): BigTurnGuard {
+export function createBigTurnGuard(opts: {
+  providerName: string;
+  models: () => CatalogModel[];
+  getBalance: () => Promise<number | undefined>;
+  /** True while the model list is the saved copy: a free_unlimited label is then unconfirmed (#62). */
+  listIsSaved?: () => boolean;
+}): BigTurnGuard {
   let mode: { handleClearCommand?: () => Promise<void> } | undefined;
   // Once per conversation and model, unless a later turn is at least twice as large as the one asked about.
   const asked = new Map<string, number>();
@@ -96,8 +103,17 @@ export function createBigTurnGuard(opts: { providerName: string; models: () => C
       const modelId = model.id;
       const afterSwitch = lastSentModel.get(sessionId) !== undefined && lastSentModel.get(sessionId) !== modelId;
       const entry = opts.models().find((m) => m.id === modelId);
+      let listIsSaved = false;
+      try {
+        listIsSaved = opts.listIsSaved?.() === true;
+      } catch {
+        // keep false
+      }
+      // An unconfirmed free_unlimited row (#62) is treated like a free model for the warnings below.
+      const access = entry && accessNow(entry);
+      const unconfirmedUnlimited = access === "free_unlimited" && isUnconfirmedFreeUnlimited({ ...entry!, access }, listIsSaved);
       const maybeWarnLongSession = () => {
-        if (!entry || accessNow(entry) === "free_unlimited") return;
+        if (!entry || (access === "free_unlimited" && !unconfirmedUnlimited)) return;
         const threshold = highestLongThreshold(inputTokens);
         if (threshold === undefined) return;
         if (threshold <= (warnedLongThreshold.get(sessionId) ?? 0)) return;
@@ -143,9 +159,9 @@ export function createBigTurnGuard(opts: { providerName: string; models: () => C
         maybeWarnLongSession();
         return send();
       }
-      // A free model after a switch also resends the conversation — worth a one-line notice, not a question. free_unlimited and
-      // anything else: nothing (they cost the user nothing).
-      if (entry?.access === "free" && afterSwitch && inputTokens >= SWITCH_MIN_TOKENS && !notified.has(key)) {
+      // A free model after a switch also resends the conversation — worth a one-line notice, not a question. Confirmed
+      // free_unlimited and anything else: nothing (they cost the user nothing).
+      if (entry && (entry.access === "free" || unconfirmedUnlimited) && afterSwitch && inputTokens >= SWITCH_MIN_TOKENS && !notified.has(key)) {
         notified.add(key);
         const n = (Math.round(inputTokens / 1_000) * 1_000).toLocaleString("en-US");
         notify?.(`You switched to ${entry.display_name ?? entry.name}. This first message reloads the prompt cache and sends the whole conversation again (about ${n} tokens), so it uses more of today's credits than usual. /new starts fresh.`, "info");

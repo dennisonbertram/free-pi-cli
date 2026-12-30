@@ -91,7 +91,7 @@ import type { BackgroundUpdateStatus } from "./self-update";
 import { createYearRecapExtension } from "./year-recap";
 import { resolveFreePiScope } from "./provider-lock";
 import { createBigTurnGuard, fetchPremiumBalance, type BigTurnGuard } from "./big-turn";
-import { createSavedCreditsGuard, fetchSavedCreditBalances, type SavedCreditsGuard } from "./saved-credits";
+import { createSavedCreditsGuard, fetchSavedCreditBalances, isUnconfirmedFreeUnlimited, type SavedCreditsGuard } from "./saved-credits";
 import { readSpendBonusCredits, writeSpendBonusCredits } from "./cli-config";
 import { byoProviderLabel, byoScopedModels, byoSetup, createGuardedModelRuntime, noKeyBackend, postByoTurn, type ByoController, type KeyBackend } from "./byo";
 import { createFusionExtension, fetchHasPremium, premiumFromMe, FUSION_PICKER_ID, FUSION_PLAN_TOOL, resolveFusionIds } from "./fusion";
@@ -397,7 +397,9 @@ export function timpTargetsFor(models: CatalogModel[]): TimpModelTarget[] {
 /** The completely free models the server is serving (it labels them FREE_LABEL), main section first in the server's order. */
 export function freeCatalogModels(opts: LaunchOptions): Array<{ provider: string; id: string; unavailable?: boolean }> {
   const candidates = (opts.models ?? [])
-    .filter((m) => m.section !== "private" && !m.promo_until && (m.access === "free_unlimited" || m.name.includes(FREE_LABEL)));
+    // The name label is only a fallback for older servers that send no `access`; an explicit
+    // other access ("free", "premium_only") is never promoted to free_unlimited by its name (#62).
+    .filter((m) => m.section !== "private" && !m.promo_until && (m.access === "free_unlimited" || (m.access === undefined && m.name.includes(FREE_LABEL))));
   const main = candidates.filter((m) => m.section !== "defense");
   const defense = candidates.filter((m) => m.section === "defense");
   return [...main, ...defense].map((m) => ({
@@ -1099,7 +1101,15 @@ export function buildRuntimeOptions(
       }
       return false;
     },
-    isFreeUnlimited: (modelId) => !!modelId && models.some((m) => m.id === modelId && m.access === "free_unlimited" && !m.promo_until),
+    isFreeUnlimited: (modelId) =>
+      !!modelId &&
+      models.some(
+        (m) =>
+          m.id === modelId &&
+          m.access === "free_unlimited" &&
+          !m.promo_until &&
+          !isUnconfirmedFreeUnlimited(m, opts.listIsSaved?.() === true),
+      ),
     subscribe: onAllowanceChange,
     // The same key store, origin guard and free-pi binding as the lead, never pi's default auth.json runtime.
     createModelRuntime: () =>
@@ -1673,6 +1683,7 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     providerName: PROVIDER_NAME,
     models: () => opts.models ?? [],
     getBalance: () => fetchPremiumBalance({ baseUrl: opts.baseUrl, getToken: () => auth.getJwt() }),
+    listIsSaved: opts.listIsSaved,
   });
   // Same dependencies as bigTurn, plus the config file's spendBonusCredits mode (cli-config.ts).
   const configPath = getConfigPath();

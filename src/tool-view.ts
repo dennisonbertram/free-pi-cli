@@ -14,7 +14,7 @@ import { dirname } from "node:path";
 import { ToolExecutionComponent, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { installThinkingFold } from "./thinking-fold";
 import { toolCostLine } from "./web-tools";
-import { Box, Text, truncateToWidth, visibleWidth, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
+import { Box, Text, sliceByColumn, truncateToWidth, visibleWidth, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 
 export type ToolMode = "compact" | "full" | "hidden";
 export const TOOL_MODES: readonly ToolMode[] = ["compact", "full", "hidden"];
@@ -59,7 +59,10 @@ function outputText(r: ResultLike | undefined): string {
 function oneLine(text: string, max = MAX_ARG): string {
   const flat = text.replace(/\s+/g, " ").trim();
   const multi = text.trim().includes("\n");
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : multi ? `${flat} …` : flat;
+  // By terminal columns, not JS length: 100 CJK characters are 200 columns, and pi's
+  // renderer throws when a line is one column too wide. sliceByColumn keeps the cut plain
+  // text (truncateToWidth appends an ANSI reset, which callers of this summary never expect).
+  return visibleWidth(flat) > max ? `${sliceByColumn(flat, 0, max - 1, true)}…` : multi ? `${flat} …` : flat;
 }
 
 export function shortPath(p: string, home: string = homedir(), platform: NodeJS.Platform = process.platform): string {

@@ -17,6 +17,15 @@ test("wrapByWidth keeps every character of a plain URL", () => {
   expect(wrapByWidth(url, 30).join("")).toBe(url);
 });
 
+test("a compact row whose one-line summary is all CJK stays within the width (columns, not JS length)", () => {
+  // 70 wide characters = 140 columns: a JS-length check would pass it through as 70 < 100.
+  for (const w of [40, 76, 120]) {
+    for (const l of component([{ text: "漢".repeat(70), error: false }], theme, 2).render(w)) {
+      expect(visibleWidth(l)).toBeLessThanOrEqual(w);
+    }
+  }
+});
+
 test("a compact row (non-raw) is truncated to the width", () => {
   for (const w of [10, 76]) {
     for (const l of component([{ text: "✓ Ran " + "🔥".repeat(100), error: false }], theme, 2).render(w)) expect(visibleWidth(l)).toBeLessThanOrEqual(w);

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { COMPACTION_NOTE, CONSENT_NOTICE_LINE, createHeaderExtension, fitTail, freeModelBase, gitBranch, headerLines, helpLines, placeLine, type ThemeLike } from "../src/header";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -72,6 +73,14 @@ describe("headerLines: title and consent notice", () => {
     for (const l of lines) {
       expect(plain(l).length).toBeLessThanOrEqual(80);
     }
+  });
+
+  test("a CJK model name is measured in columns, not JS length, when truncating", () => {
+    // 20 wide characters = 40 columns: a length check would call this 20 and keep it all.
+    const name = "漢".repeat(20);
+    const width = 30;
+    const line = headerLines(fakeTheme(), name, width, "0.6.15")[0]!;
+    expect(visibleWidth(plain(line))).toBeLessThanOrEqual(width);
   });
 });
 

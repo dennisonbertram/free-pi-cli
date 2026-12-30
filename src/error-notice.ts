@@ -291,6 +291,15 @@ export function formatLimitEnvelope(env: ParsedEnvelope, opts?: { timeZone?: str
   );
 }
 
+/**
+ * Server prompt-size-cap codes: the request itself is too big for the model's server-side cap.
+ * pi's own overflow matcher does not recognise the server's wording, so these route explicitly
+ * (turn_end prompt-cap hook, auto-compact trigger) instead of falling through to a dead retry
+ * of the identical oversized history (#60, #65). `first_prompt_too_long` is deliberately absent:
+ * a single oversized first prompt has no history to compact.
+ */
+export const PROMPT_CAP_CODES = new Set(["context_too_long", "context_too_long_for_fallback", "context_ceiling"]);
+
 /** Expected walls (wait, buy, sign in): information with a next step, not a warning or error. */
 const LIMIT_CODES = new Set([
   "guest_allowance", "daily_cap", "queue_wait", "rolling_cap", "hourly_ceiling", "concurrent",
@@ -823,7 +832,7 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
         );
         if (
           opts.onPromptCapOrOverflow &&
-          ((env && (env.code === "context_too_long" || env.code === "context_length_exceeded")) || overflow)
+          ((env && (PROMPT_CAP_CODES.has(env.code) || env.code === "context_length_exceeded")) || overflow)
         ) {
           const capEnv: ParsedEnvelope = env ?? {
             status: 400,

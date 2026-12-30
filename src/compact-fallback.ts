@@ -34,11 +34,15 @@ import { friendlyStatus } from "./friendly-error";
 /** pi's wording for a "length" stop (getSummarizationFailure in pi-coding-agent's compaction). */
 export const TOKEN_CAP_ERROR = /token cap/i;
 
+// The last alternatives are the server's own cap envelopes (raw `413: {"code":"context_too_long",…}`
+// or its friendly "This conversation is too long"): pi's overflow wording never appears in them,
+// so without these the summarization failure that most needs the chunked/deterministic stages is
+// the one classed unrecoverable and thrown (#60, #65).
 const RECOVERABLE_SUMMARY_ERROR =
-  /token cap|incomplete|attempted to call a tool|empty summary|context.*overflow|too many tokens|maximum context length|prompt is too long|exceeds.*context/i;
+  /token cap|incomplete|attempted to call a tool|empty summary|context.*overflow|too many tokens|maximum context length|prompt is too long|exceeds.*context|context_too_long|context_ceiling|payload_too_large|conversation is too long/i;
 
 const CONTEXT_OVERFLOW_ERROR =
-  /context.*overflow|too many tokens|maximum context length|prompt is too long|exceeds.*context/i;
+  /context.*overflow|too many tokens|maximum context length|prompt is too long|exceeds.*context|context_too_long|context_ceiling|payload_too_large|conversation is too long/i;
 
 /** Tighter reserveTokens on retry so 0.8 * reserve caps output to a concise summary budget. */
 export const TIGHT_RESERVE_TOKENS = 8_192;

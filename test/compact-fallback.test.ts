@@ -15,12 +15,27 @@ import {
   TIGHT_RESERVE_TOKENS,
   buildDeterministicCheckpoint,
   formatCompactionError,
+  isRecoverableCompactionFailure,
   splitMessagesIntoChunks,
   stripImagesFromContext,
   stripImagesFromPreparation,
 } from "../src/compact-fallback";
 import { buildRuntimeOptions, type LaunchOptions } from "../src/pi-launch";
 import { PROVIDER_NAME } from "../src/provider";
+
+describe("isRecoverableCompactionFailure", () => {
+  test("the server's own cap envelopes are recoverable, so compaction reaches its fallback stages (#60, #65)", () => {
+    const friendly = "This conversation is too long. Run /compact or start a new session with /new.";
+    for (const code of ["context_too_long", "context_too_long_for_fallback", "context_ceiling", "payload_too_large"]) {
+      const raw = `413: ${JSON.stringify({ message: friendly, code, type: "free_pi_error" })}`;
+      expect(isRecoverableCompactionFailure(raw), code).toBe(true);
+    }
+    expect(isRecoverableCompactionFailure(friendly)).toBe(true);
+    // pi's own overflow wording stays recoverable, and unrelated failures stay terminal
+    expect(isRecoverableCompactionFailure("prompt is too long: 900000 > 850000")).toBe(true);
+    expect(isRecoverableCompactionFailure("401: unauthorized")).toBe(false);
+  });
+});
 
 // CLI tests run against a throwaway HOME.
 const previousHome = process.env.HOME;

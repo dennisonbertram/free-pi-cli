@@ -12,7 +12,7 @@
 // Telegram/Hive retry cannot run tools after Remote clears remoteTurn.
 import type { ExtensionAPI, ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_MAX_AUTONOMOUS_COMPACTIONS } from "./loop-guard";
-import type { ParsedEnvelope } from "./error-notice";
+import { PROMPT_CAP_CODES, type ParsedEnvelope } from "./error-notice";
 
 export const AUTO_COMPACT_ON_PROMPT_CAP = "auto_compact_on_prompt_cap";
 export const AUTO_COMPACT_EXTENSION_NAME = "free-pi-auto-compact-on-prompt-cap";
@@ -73,8 +73,10 @@ export function createAutoCompactState(opts: {
 }
 
 export function promptCapTriggerOf(env: ParsedEnvelope): AutoCompactTrigger | null {
-  if (env.code === "context_too_long" && env.status === 413) return "prompt_cap";
-  if (env.code === "context_too_long") return "overflow";
+  // 413 is the server's prompt-size cap proper; the same codes at other statuses (and
+  // context_length_exceeded) are overflow-shaped. All of them mean "compact and retry".
+  if (PROMPT_CAP_CODES.has(env.code) && env.status === 413) return "prompt_cap";
+  if (PROMPT_CAP_CODES.has(env.code)) return "overflow";
   if (env.code === "context_length_exceeded") return "overflow";
   if (env.status === 400 && /context.?length|maximum context|too long/i.test(env.message)) return "overflow";
   return null;

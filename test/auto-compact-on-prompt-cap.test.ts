@@ -87,6 +87,15 @@ describe("promptCapTriggerOf", () => {
     expect(promptCapTriggerOf({ status: 400, code: "context_too_long", message: "too long" })).toBe("overflow");
     expect(promptCapTriggerOf({ status: 429, code: "hourly_ceiling", message: "wait" })).toBeNull();
   });
+
+  test("the server's other prompt-cap codes trigger too, at 413 and at overflow statuses (#60, #65)", () => {
+    for (const code of ["context_too_long_for_fallback", "context_ceiling"]) {
+      expect(promptCapTriggerOf({ status: 413, code, message: "This conversation is too long. Run /compact or start a new session with /new." }), code).toBe("prompt_cap");
+      expect(promptCapTriggerOf({ status: 400, code, message: "This conversation is too long. Run /compact or start a new session with /new." }), code).toBe("overflow");
+    }
+    // a single oversized first prompt has no history to compact: not a trigger
+    expect(promptCapTriggerOf({ status: 413, code: "first_prompt_too_long", message: "too long" })).toBeNull();
+  });
 });
 
 describe("lastUserPromptText", () => {
@@ -301,6 +310,16 @@ describe("error-notice prompt-cap hook", () => {
     );
     expect(h.notes).toEqual([{ m: AUTO_COMPACT_RETRYING_NOTICE, t: "info" }]);
     expect(h.notes.some((n) => n.m === CAP_ENV.message)).toBe(false);
+  });
+
+  test("context_ceiling in treatment routes to compact instead of bricking the session (#60)", async () => {
+    const state = createAutoCompactState({ variant: "treatment" });
+    const h = noticeHarness(state);
+    await h.handlers["turn_end"]!(
+      { type: "turn_end", message: { stopReason: "error", errorMessage: envelope(413, { code: "context_ceiling", message: CAP_ENV.message }) } },
+      h.ctx,
+    );
+    expect(h.notes).toEqual([{ m: AUTO_COMPACT_RETRYING_NOTICE, t: "info" }]);
   });
 
   test("overflow 400 in treatment is handled when no auto-compact has run", async () => {

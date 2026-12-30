@@ -41,6 +41,29 @@ test("installWidthGuard cuts an over-wide line in a pi container and leaves imag
   expect(visibleWidth(out[0]!)).toBeLessThanOrEqual(10);
   expect(out[1]).toBe("ok");
   expect(out[2]).toBe(img);
+  // idempotent: a second install does not wrap the same container again
+  const once = mode.chatContainer.render;
+  installWidthGuard(mode);
+  expect(mode.chatContainer.render).toBe(once);
+});
+
+test("installWidthGuard also guards fullscreen roots and unknown *Container fields, including ones added later", async () => {
+  const { installWidthGuard } = await import("../src/footer-align");
+  const wide = "漢".repeat(40);
+  const mode: Record<string, unknown> = {
+    documentContainer: { render: () => [wide] },
+    fullscreenLayoutRoot: { render: () => [wide] },
+    customContainer: { render: () => [wide] },
+  };
+  installWidthGuard(mode);
+  for (const k of ["documentContainer", "fullscreenLayoutRoot", "customContainer"]) {
+    const out = (mode[k] as { render(w: number): string[] }).render(10);
+    expect(visibleWidth(out[0]!), k).toBeLessThanOrEqual(10);
+  }
+  // a container pi creates after install is picked up by the next scan
+  mode.lateContainer = { render: () => [wide] };
+  installWidthGuard(mode);
+  expect(visibleWidth((mode.lateContainer as { render(w: number): string[] }).render(10)[0]!)).toBeLessThanOrEqual(10);
 });
 
 test("wrapByWidth drops ANSI color and OSC 8 sequences instead of showing their payload", () => {

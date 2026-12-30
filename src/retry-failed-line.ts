@@ -99,8 +99,9 @@ export function withCount(lines: string[], count: number, width: number, fits: (
   return [...lines.slice(0, i + 1), ` ${mark}`, ...lines.slice(i + 1)];
 }
 
-/** Optional per-child cache key (chat-cache.ts): equal keys mean equal lines; undefined means draw it every frame. */
-export type CacheKey = { key(child: object): unknown[] | undefined; same(a: unknown[], b: unknown[]): boolean };
+/** Optional per-child cache key (chat-cache.ts): equal keys mean equal lines; undefined means draw it every frame.
+ * Receives the render width, so a cached child drawn at one width is never reused at another. */
+export type CacheKey = { key(child: object, width?: number): unknown[] | undefined; same(a: unknown[], b: unknown[]): boolean };
 
 export interface RetryCollapseHandle {
   /** Marks the cached transcript snapshot dirty so the next render re-evaluates children. */
@@ -169,14 +170,14 @@ export function installRetryErrorCollapse(
       if (!hidden.has(child)) {
         const count = counts.get(child) ?? 1;
         const o = child as object & Drawable;
-        const key = cache?.key(o);
+        const key = cache?.key(o, w);
         const hit = key && drawn.get(o);
         if (hit && hit.count === count && cache!.same(hit.key, key!)) out = hit.lines;
         else {
           // Clamped here, per child, so a cached child is not measured again every frame (footer-align skips the chat).
           out = clamp(count > 1 ? withCount(o.render(w), count, w, widthOf) : o.render(w), w);
           // Keyed after the draw: the draw itself may change what the key reads (the fold adopts and counts rows).
-          const after = cache?.key(o);
+          const after = cache?.key(o, w);
           if (after) drawn.set(o, { key: after, count, lines: out });
           else drawn.delete(o);
         }

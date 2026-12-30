@@ -38,6 +38,12 @@ const tool = (id: string) => {
 };
 
 describe("chat render cache", () => {
+  test("the width is part of the cache key, so lines drawn at one width are never reused at another", () => {
+    const u = new UserMessageComponent("hello");
+    expect(sameKey(chatCacheKey(u, 80)!, chatCacheKey(u, 80)!)).toBe(true);
+    expect(sameKey(chatCacheKey(u, 80)!, chatCacheKey(u, 120)!)).toBe(false);
+  });
+
   test("a finished transcript is drawn once: later frames render no message again", () => {
     start();
     const kids: object[] = [];

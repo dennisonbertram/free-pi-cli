@@ -86,8 +86,9 @@ function kids(o: Node, out: unknown[]): boolean {
   return true;
 }
 
-/** The cache key of a top-level chat child, or undefined when it must be drawn every frame. */
-export function chatCacheKey(child: object): unknown[] | undefined {
+/** The cache key of a top-level chat child, or undefined when it must be drawn every frame.
+ * `width`, when given, is part of the key: lines drawn at another width can never be reused. */
+export function chatCacheKey(child: object, width?: number): unknown[] | undefined {
   const ctor = child.constructor;
   // Static structural rows (spacers, user prompts, dividers) never stream or depend on thinking-fold state.
   if (ctor !== Spacer && ctor !== UserMessageComponent && ctor !== DynamicBorder) {
@@ -95,7 +96,7 @@ export function chatCacheKey(child: object): unknown[] | undefined {
     const turn = bornIn.get(child) as { end?: number } | null;
     if (turn && turn.end === undefined) return undefined;
   }
-  const out: unknown[] = [(globalThis as Record<symbol, unknown>)[THEME]];
+  const out: unknown[] = [(globalThis as Record<symbol, unknown>)[THEME], width];
   return walk(child, out) ? out : undefined;
 }
 

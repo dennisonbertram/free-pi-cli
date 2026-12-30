@@ -408,15 +408,37 @@ export function createLineClamp(max = CLAMP_CACHE_MAX, clampOne: (lines: string[
  * Guard for lines free-pi does not own. pi's renderer throws "Rendered line N exceeds terminal width" and
  * ends the session when a line is a column too wide (wide characters, emoji or tabs in tool or HTML output).
  * Wrapping the section containers' render keeps that to a cut line.
+ *
+ * Idempotent: already-wrapped containers carry `clampsWidth` and are skipped, and each call re-scans the
+ * mode for `*Container` fields, so containers pi creates after install (fullscreen roots, future layout
+ * containers) are picked up by the next call. The known list includes the fullscreen `documentContainer`
+ * and the viewport `fullscreenLayoutRoot`, which used to rely only on their children being guarded.
  */
 export function installWidthGuard(mode: object): void {
   const m = mode as unknown as Record<string, Renderable | undefined>;
-  for (const k of ["headerContainer", "loadedResourcesContainer", "chatContainer", "pendingMessagesContainer", "statusContainer", "widgetContainerAbove", "editorContainer", "widgetContainerBelow", "footerContainer"]) {
+  const keys = new Set([
+    "documentContainer",
+    "fullscreenLayoutRoot",
+    "headerContainer",
+    "loadedResourcesContainer",
+    "chatContainer",
+    "pendingMessagesContainer",
+    "statusContainer",
+    "widgetContainerAbove",
+    "editorContainer",
+    "widgetContainerBelow",
+    "footerContainer",
+  ]);
+  for (const k of Object.keys(m)) if (k.endsWith("Container")) keys.add(k);
+  for (const k of keys) {
     const c = m[k];
-    if (!c || (c.render as { clampsWidth?: boolean }).clampsWidth) continue; // the chat clamps each child once (retry-failed-line.ts)
+    if (!c || typeof c.render !== "function") continue;
+    if ((c.render as { clampsWidth?: boolean }).clampsWidth) continue; // already guarded; the chat clamps each child once (retry-failed-line.ts)
     const render = c.render.bind(c);
     const { clamp } = createLineClamp();
-    c.render = (w: number) => clamp(render(w), w);
+    const clamped = (w: number) => clamp(render(w), w);
+    (clamped as { clampsWidth?: boolean }).clampsWidth = true;
+    c.render = clamped;
   }
 }
 

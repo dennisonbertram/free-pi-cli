@@ -5,8 +5,10 @@
 
 import { formatTweetDraftsText, type ToolTweetDraft } from "@freepi/shared";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { callMediaJob, mediaJobResult } from "./media-job";
+import { creditCostLine } from "./tool-cost";
 import type { SpendCheck } from "./tool-spend";
 
 export const TWEET_TOOL_NAME = "draft_tweet";
@@ -82,6 +84,18 @@ export function createTweetToolExtension(opts: CreateTweetToolOptions): InlineEx
             }),
           ),
         }),
+        renderResult(res, options, theme) {
+          const all = (res.content.find((c) => c.type === "text")?.text ?? "").split("\n");
+          const cap = options.expanded ? all.length : 12;
+          const more = all.length - cap;
+          const lines = [
+            ...all.slice(0, cap).map((l) => theme.fg("toolOutput", l)),
+            ...(more > 0 ? [theme.fg("muted", `... (${more} more lines, ctrl+o to expand)`)] : []),
+          ];
+          const cost = creditCostLine(res.details);
+          if (cost) lines.push(theme.fg("dim", cost));
+          return new Text(lines.join("\n"), 0, 0);
+        },
         async execute(_id, params, signal, _onUpdate, ctx) {
           const spend = await opts.spendCheck?.(ctx, "tweet drafting", signal);
           if (spend && !spend.ok) return fail(spend.text);

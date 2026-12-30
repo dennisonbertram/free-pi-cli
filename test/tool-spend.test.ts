@@ -136,6 +136,19 @@ describe("paid tools ask before spending saved credits", () => {
     expect(fetched).toBe(0);
   });
 
+  test("draft_tweet full view shows the cost line", async () => {
+    const tools: Record<string, any> = {};
+    register(createTweetToolExtension({ baseUrl: "https://api.test", getToken: () => "jwt" }), tools);
+    const theme = { fg: (_c: string, s: string) => s };
+    const comp = tools[TWEET_TOOL_NAME].renderResult(
+      { content: [{ type: "text", text: "Draft 1" }], details: { ok: true, cost_usd: "0.001" } },
+      { expanded: true },
+      theme,
+      {},
+    );
+    expect(comp.render(80).join("\n")).toContain("Used 10 credits.");
+  });
+
   test("compact cost rows: look_at_image and generate_image cost stays visible when collapsed", async () => {
     const { toolLines } = await import("../src/tool-view");
     const details = { ok: true, cost_usd: "0.0001" };

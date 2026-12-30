@@ -19,6 +19,9 @@ import {
   CAP_LIMIT_FALLBACK,
   CONCURRENT_SESSION_FALLBACK,
   NON_RETRYABLE_LIMIT_CODES,
+  UPSTREAM_THROTTLED_FALLBACK,
+  TERMINAL_RETRY_AFTER_SECONDS,
+  isNonRetryableTerminalEnvelope,
   PREMIUM_MODEL_NOTICE,
   NOTICE_DEDUPE_MS,
   parseErrorEnvelope,
@@ -410,6 +413,65 @@ describe("inline error rewrite (message_end)", () => {
     }
     expect(rewrite(h, err("daily_cap", "server busy, try your request again", 429))!.errorMessage).toBe(CAP_LIMIT_FALLBACK);
     expect(rewrite(h, err("concurrent_session", "rate limit, try your request again", 429))!.errorMessage).toBe(CONCURRENT_SESSION_FALLBACK);
+  });
+  test("long-wait walls flip to non-retryable: every pi retry lands before the stated reset (#65)", () => {
+    const h = setup();
+    const walls: Array<[string, number, object]> = [
+      ["upstream_rate_limited", 429, { retry_after_seconds: 720 }],
+      ["rate_limited", 429, { retry_after_seconds: 720 }],
+      ["global_cap", 503, { retry_after_seconds: 43_200 }],
+      ["queue_wait", 429, { retry_after_seconds: 120, remaining_credits_today: 100, allowance_credits: 4000 }],
+      ["guest_allowance", 429, { retry_after_seconds: 3600 }],
+      ["concurrent", 429, { retry_after_seconds: 300 }],
+    ];
+    for (const [code, status, extra] of walls) {
+      const msg = err(code, "rate limit exceeded, try your request again", status, extra);
+      expect(isRetryableAssistantError(msg as never), code).toBe(true);
+      const out = rewrite(h, msg)!;
+      expect(out, code).toBeDefined();
+      expect(isRetryableAssistantError(out as never), code).toBe(false);
+      expect(isContextOverflow(out as never, 0), code).toBe(isContextOverflow(msg as never, 0));
+    }
+    // wording that still reads transient falls back to the fixed upstream line
+    expect(rewrite(h, err("upstream_rate_limited", "rate limit exceeded, try your request again", 429, { retry_after_seconds: 720 }))!.errorMessage).toBe(UPSTREAM_THROTTLED_FALLBACK);
+  });
+  test("short waits keep pi's retries: a queue_wait under the terminal floor stays retryable", () => {
+    const h = setup();
+    const msg = err("queue_wait", "Freepi is busy right now", 429, { retry_after_seconds: TERMINAL_RETRY_AFTER_SECONDS - 30, remaining_credits_today: 100, allowance_credits: 4000 });
+    expect(isNonRetryableTerminalEnvelope(parseErrorEnvelope(msg.errorMessage)!)).toBe(false);
+    expect(isRetryableAssistantError(rewrite(h, msg)! as never)).toBe(true);
+    const longMsg = err("queue_wait", "Freepi is busy right now", 429, { retry_after_seconds: TERMINAL_RETRY_AFTER_SECONDS, remaining_credits_today: 100, allowance_credits: 4000 });
+    expect(isNonRetryableTerminalEnvelope(parseErrorEnvelope(longMsg.errorMessage)!)).toBe(true);
+  });
+  test("502 route_unavailable flips to non-retryable in control; treatment keeps its reason line but stops retrying (#65)", () => {
+    const raw = err("upstream_error", "The free model is overloaded right now. Wait a moment and try again.", 502, { reason: "route_unavailable", suggested_model: "particle" });
+    const h = setup();
+    expect(isRetryableAssistantError(raw as never)).toBe(true);
+    const out = rewrite(h, raw)!;
+    expect(out.errorMessage).toBe(PROVIDER_FAILING_NOTICE);
+    expect(isRetryableAssistantError(out as never)).toBe(false);
+
+    const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+    const ext = createErrorNoticeExtension({ now: () => 0, noServingRecovery: true });
+    (ext as { factory: (pi: ExtensionAPI) => void }).factory({ on: (n: string, fn: (event: unknown, ctx: unknown) => unknown) => { handlers[n] = fn; } } as unknown as ExtensionAPI);
+    const tout = (handlers["message_end"]!({ type: "message_end", message: raw }, { mode: "tui", hasUI: true }) as { message: { errorMessage: string } }).message;
+    expect(tout.errorMessage).toContain("This model has no healthy route right now.");
+    expect(tout.errorMessage).not.toContain("(HTTP 502)");
+    expect(isRetryableAssistantError(tout as never)).toBe(false);
+  });
+  test("subagent no-retry extension flips the same long-wait and route_unavailable walls", () => {
+    const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+    (createHourlyNoRetryExtension() as { factory: (pi: ExtensionAPI) => void }).factory({ on: (n: string, fn: (event: unknown, ctx: unknown) => unknown) => { handlers[n] = fn; } } as unknown as ExtensionAPI);
+    const walls = [
+      err("upstream_error", "The free model is overloaded right now. Wait a moment and try again.", 502, { reason: "route_unavailable" }),
+      err("upstream_rate_limited", "upstream is rate limited; retry after the Retry-After header", 429, { retry_after_seconds: 720 }),
+      err("global_cap", "global capacity reached, back in 720 min", 503, { retry_after_seconds: 43_200 }),
+    ];
+    for (const msg of walls) {
+      const out = (handlers["message_end"]!({ type: "message_end", message: msg }, {}) as { message: { errorMessage: string } } | undefined)?.message;
+      expect(out, msg.errorMessage).toBeDefined();
+      expect(isRetryableAssistantError(out! as never)).toBe(false);
+    }
   });
   test("non-envelope errors and non-errors are untouched", () => {
     const h = setup();

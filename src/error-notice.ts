@@ -647,8 +647,16 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
   const isInteractiveTerminal = (ctx?: Partial<ExtensionContext>): boolean =>
     opts.terminal === true && ctx?.mode === "tui" && ctx?.hasUI === true;
 
+  // The treatment arm names the no-serving reason in the CLI's own words, but when the server's
+  // message is more specific ("This model is busy…", "The free model is overloaded…") show that
+  // instead: the generic route line used to hide it (#65). A message that still reads retryable
+  // is replaced by the non-retryable fallback later in the rewrite, never shown with retries.
   const displayText = (env: ParsedEnvelope): string =>
-    treatment && env.reason ? noServingReasonLine(env.reason) : friendlyText(env, timeZone);
+    treatment && env.reason
+      ? env.message.trim() && env.message.trim() !== noServingReasonLine(env.reason)
+        ? env.message.trim()
+        : noServingReasonLine(env.reason)
+      : friendlyText(env, timeZone);
 
   const nonInteractiveHintFor = (env: ParsedEnvelope, ctx?: Partial<ExtensionContext>, nowMs?: number): string | undefined => {
     if (isInteractiveTerminal(ctx) || isPrivateProvider(ctx?.model?.provider)) return undefined;

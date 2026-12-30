@@ -443,7 +443,7 @@ describe("inline error rewrite (message_end)", () => {
     const longMsg = err("queue_wait", "Freepi is busy right now", 429, { retry_after_seconds: TERMINAL_RETRY_AFTER_SECONDS, remaining_credits_today: 100, allowance_credits: 4000 });
     expect(isNonRetryableTerminalEnvelope(parseErrorEnvelope(longMsg.errorMessage)!)).toBe(true);
   });
-  test("502 route_unavailable flips to non-retryable in control; treatment keeps its reason line but stops retrying (#65)", () => {
+  test("502 route_unavailable flips to non-retryable in control and treatment (#65)", () => {
     const raw = err("upstream_error", "The free model is overloaded right now. Wait a moment and try again.", 502, { reason: "route_unavailable", suggested_model: "particle" });
     const h = setup();
     expect(isRetryableAssistantError(raw as never)).toBe(true);
@@ -452,12 +452,30 @@ describe("inline error rewrite (message_end)", () => {
     expect(isRetryableAssistantError(out as never)).toBe(false);
 
     const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
-    const ext = createErrorNoticeExtension({ now: () => 0, noServingRecovery: true });
+    const ext = createErrorNoticeExtension({ now: () => 0, noServingRecovery: true, terminal: true });
     (ext as { factory: (pi: ExtensionAPI) => void }).factory({ on: (n: string, fn: (event: unknown, ctx: unknown) => unknown) => { handlers[n] = fn; } } as unknown as ExtensionAPI);
     const tout = (handlers["message_end"]!({ type: "message_end", message: raw }, { mode: "tui", hasUI: true }) as { message: { errorMessage: string } }).message;
-    expect(tout.errorMessage).toContain("This model has no healthy route right now.");
+    // the server's overloaded wording is transient-looking, so treatment uses the non-retryable provider notice too
+    expect(tout.errorMessage).toBe(PROVIDER_FAILING_NOTICE);
     expect(tout.errorMessage).not.toContain("(HTTP 502)");
     expect(isRetryableAssistantError(tout as never)).toBe(false);
+  });
+  test("treatment shows the server's specific no-serving message instead of the generic route line, and stays non-retryable", () => {
+    const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+    const ext = createErrorNoticeExtension({ now: () => 0, noServingRecovery: true, terminal: true });
+    (ext as { factory: (pi: ExtensionAPI) => void }).factory({ on: (n: string, fn: (event: unknown, ctx: unknown) => unknown) => { handlers[n] = fn; } } as unknown as ExtensionAPI);
+    const rewrite = (msg: object) =>
+      (handlers["message_end"]!({ type: "message_end", message: msg }, { mode: "tui", hasUI: true }) as { message: { errorMessage: string } }).message;
+    // overloaded wording that looks transient to pi -> fixed non-retryable provider notice
+    const overloaded = err("upstream_error", "The free model is overloaded right now. Wait a moment and try again.", 502, { reason: "route_unavailable" });
+    const out1 = rewrite(overloaded);
+    expect(out1.errorMessage).toBe(PROVIDER_FAILING_NOTICE);
+    expect(isRetryableAssistantError(out1 as never)).toBe(false);
+    // model_at_capacity with a specific server message -> that message is shown, still non-retryable
+    const busy = err("model_at_capacity", "This model is busy right now. Try again in a few minutes, or switch models with /model.", 409, { reason: "route_unavailable" });
+    const out2 = rewrite(busy);
+    expect(out2.errorMessage).toBe("This model is busy right now. Try again in a few minutes, or switch models with /model.");
+    expect(isRetryableAssistantError(out2 as never)).toBe(false);
   });
   test("subagent no-retry extension flips the same long-wait and route_unavailable walls", () => {
     const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};

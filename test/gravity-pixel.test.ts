@@ -126,12 +126,17 @@ describe("startGravityPixel", () => {
 });
 
 describe("run(): pixel starts only after consent for the current version", () => {
-  async function runWith(meConsent: string | null | undefined, opts: { accept?: boolean; pixelThrows?: boolean } = {}) {
+  async function runWith(meConsent: string | null | undefined, opts: { accept?: boolean; pixelThrows?: boolean; failFirstMe?: boolean } = {}) {
+    let meCalls = 0;
     const server = Bun.serve({
       port: 0,
       fetch(req) {
         const p = new URL(req.url).pathname;
-        if (p === "/me") return Response.json({ user_id: "u1", handle: "h", remaining_usd_today: 1, ...(meConsent !== undefined ? { consent_version: meConsent } : {}) });
+        if (p === "/me") {
+          meCalls++;
+          if (opts.failFirstMe && meCalls === 1) return new Response("err", { status: 500 });
+          return Response.json({ user_id: "u1", handle: "h", remaining_usd_today: 1, ...(meConsent !== undefined ? { consent_version: meConsent } : {}) });
+        }
         return Response.json({ ok: true });
       },
     });
@@ -140,6 +145,7 @@ describe("run(): pixel starts only after consent for the current version", () =>
     await saveJwt(credentialsPath, jwtFor("u1"), { issuer: `http://localhost:${server.port}` });
     let started = 0;
     let launchedCtx: (() => string | undefined) | undefined;
+    let launchedAdContext: unknown;
     const deps: RunDeps = {
       baseUrl: `http://localhost:${server.port}`,
       agentDir: dir,
@@ -149,6 +155,7 @@ describe("run(): pixel starts only after consent for the current version", () =>
       sleep: async () => {},
       launchPi: async (o) => {
         launchedCtx = o.getGravityContext;
+        launchedAdContext = o.adContext;
       },
       log: () => {},
       checkClientVersion: async () => ({ action: "ok" }),
@@ -161,7 +168,7 @@ describe("run(): pixel starts only after consent for the current version", () =>
     };
     const code = await run(deps, ["node", "free-pi"]);
     server.stop(true);
-    return { code, started, launchedCtx };
+    return { code, started, launchedCtx, launchedAdContext };
   }
 
   test("server consent is current: pixel starts and the getter reaches launchPi", async () => {
@@ -188,5 +195,12 @@ describe("run(): pixel starts only after consent for the current version", () =>
     const r = await runWith(CONSENT_VERSION, { pixelThrows: true });
     expect(r.code).toBe(0);
     expect(r.launchedCtx).toBeUndefined();
+  });
+
+  test("transient 500 on startup /me prefetch: retry /me with current consent still enables pixel and adContext", async () => {
+    const r = await runWith(CONSENT_VERSION, { failFirstMe: true });
+    expect(r.code).toBe(0);
+    expect(r.started).toBe(1);
+    expect(r.launchedAdContext).toBeDefined();
   });
 });

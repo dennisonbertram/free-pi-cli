@@ -997,6 +997,11 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       deps.log("\nCouldn't finish sign-in. Continuing as a guest.\n");
     }
   }
+  // If startup prefetchMe failed transiently (5xx/timeout) and the retry /me succeeded with current consent,
+  // restore consentCurrent here (after the returning-guest prompt gate) so the session isn't stuck in x-ad-context: none.
+  if (!consentCurrent && !signedInAfterExpiry && me?.consent_version === CONSENT_VERSION) {
+    consentCurrent = true;
+  }
   let getGravityContext: (() => string | undefined) | undefined;
   if (consentCurrent) {
     try {

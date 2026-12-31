@@ -62,6 +62,9 @@ export function widgetLines(todos: readonly Todo[], width: number, st: TodoStyle
     const line = truncate(`${i === 0 ? "▸" : "○"} ${t.text}`, width);
     lines.push(i === 0 ? st.accent(st.bold(line)) : st.dim(line));
   });
+  // The most recently finished item stays visible too, so progress is seen, not just what's left.
+  const lastDone = [...todos].reverse().find((t) => t.done);
+  if (lastDone) lines.push(st.dim(truncate(`✓ ${lastDone.text}`, width)));
   const more = open.length - 3;
   if (more > 0) lines.push(st.dim(truncate(`+${more} more · /todos for all`, width)));
   return lines;

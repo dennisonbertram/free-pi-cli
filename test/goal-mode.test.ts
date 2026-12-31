@@ -8,6 +8,8 @@ import { createCheckpointsExtension, type CheckpointsController } from "../src/c
 import { RAW_ERROR_FIELD } from "../src/error-notice";
 import { footerLines } from "../src/footer-align";
 import {
+  buildGoalContinuationPrompt,
+  buildGoalInitialPrompt,
   classifyGoalError,
   clampGoalMinutes,
   clampGoalSteps,
@@ -413,6 +415,24 @@ describe("registerGoalMode bounded execution lifecycle", () => {
       expect(summary).toContain(`Refused (${status}).`);
       expect(summary).toContain("Next:");
     }
+  });
+
+  test("goal prompts keep the todo list reconciled and name open items on continuation", () => {
+    expect(buildGoalInitialPrompt("ship it", 5, 10)).toContain("todo tool");
+    const state = {
+      active: true,
+      objective: "ship it",
+      maxSteps: 5,
+      maxMinutes: 10,
+      startedAt: 0,
+      deadlineAt: 600_000,
+      stepsUsed: 1,
+      checkpointsCreated: 0,
+      filesTouched: [],
+    };
+    const prompt = buildGoalContinuationPrompt(state, 60_000, [{ id: 2, text: "write tests", done: false }]);
+    expect(prompt).toContain("#2 write tests");
+    expect(prompt).toContain("Toggle each done");
   });
 
   test("stops cleanly on user interrupt (Ctrl+C / Esc) and /goal stop", async () => {

@@ -13,6 +13,7 @@ import {
   parseErrorEnvelope,
   rawErrorMessage,
 } from "./error-notice";
+import { openTodosFromBranch, type Todo } from "./todo-tool";
 import type { LoopTripInfo } from "./loop-guard";
 
 export const GOAL_STATUS_KEY = "goal";
@@ -494,18 +495,22 @@ export function buildGoalInitialPrompt(objective: string, maxSteps: number, maxM
     `Objective: ${objective}`,
     "",
     "Work step by step using your tools, verify your changes, and keep progress concise.",
+    "Keep a todo list with the todo tool: add each step, toggle it done as you finish it, and clear the list when all are done, before declaring the goal complete.",
     `When the objective is genuinely complete and verified, end your response with ${GOAL_COMPLETE_TAG} on its own line.`,
     `If you are strictly blocked and need human input to proceed, explain why and end with ${GOAL_BLOCKED_TAG} on its own line.`,
   ].join("\n");
 }
 
 /** Builds a short continuation prompt for subsequent steps when budget remains. */
-export function buildGoalContinuationPrompt(state: GoalState, nowMs: number = Date.now()): string {
+export function buildGoalContinuationPrompt(state: GoalState, nowMs: number = Date.now(), openTodos: readonly Todo[] = []): string {
   const nextStep = Math.min(state.stepsUsed + 1, state.maxSteps);
   const remaining = formatDuration(Math.max(0, state.deadlineAt - nowMs));
+  const open = openTodos.length
+    ? ` Open todos: ${openTodos.map((t) => `#${t.id} ${t.text}`).join("; ")}. Toggle each done as you finish it.`
+    : "";
   return (
     `Continue working on the goal: "${state.objective}" ` +
-    `(step ${nextStep}/${state.maxSteps}, ${remaining} remaining). ` +
+    `(step ${nextStep}/${state.maxSteps}, ${remaining} remaining).${open} ` +
     `Verify your work and end with ${GOAL_COMPLETE_TAG} when complete, or ${GOAL_BLOCKED_TAG} if blocked.`
   );
 }
@@ -941,7 +946,8 @@ export function registerGoalMode(pi: ExtensionAPI, opts: GoalModeOptions = {}): 
       return;
     }
 
-    dispatchPrompt(buildGoalContinuationPrompt(activeState, now()), true, ctx);
+    const openTodos = typeof ctx.sessionManager.getBranch === "function" ? openTodosFromBranch(ctx.sessionManager.getBranch()) : [];
+    dispatchPrompt(buildGoalContinuationPrompt(activeState, now(), openTodos), true, ctx);
   });
 
   pi.on("session_start", (event, ctx) => {

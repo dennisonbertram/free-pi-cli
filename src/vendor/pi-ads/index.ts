@@ -14,6 +14,7 @@ import { TURN_HEADER, createTurnHeaderExtension, currentTurnId, setByoRun, start
 import { AD_CONTEXT_HEADER, AD_CONTEXT_OPT_OUT, AD_TOKEN_HEADER, type MeResponse } from "@freepi/shared";
 
 export { createTurnHeaderExtension };
+export { createSubagentHeartbeatExtension } from "./meter";
 export { BYO_PROVIDER_IDS, freePiRequestScope, isByoModel, isByoProvider, isFreePiRequest } from "./byo";
 export { BYO_INPUT_ENTRY, BYO_SUMMARY_ENTRY, latestPairIsPrivate, privateMessageIndexes } from "./api";
 
@@ -131,8 +132,14 @@ export function createAdsExtension(opts: CreateAdsExtensionOptions): InlineExten
         // The response paints only while it still belongs to the turn that asked for it and that turn still shows ads.
         const turn = currentTurnId();
         const isCurrent = () => currentTurnId() === turn && !(byoRun && !byoRun.escalated);
+        // The server never accepted the launch request, so its turn id is worth nothing: the first message asks for its own.
+        const onFailed = () => {
+          if (trigger === "launch") launchTurnUnused = false;
+        };
         try {
-          await banner.render(deps, ctx, config, trigger, prompt, { noContext, isCurrent });
+          await banner.render(deps, ctx, config, trigger, prompt, { noContext, isCurrent, onFailed });
+        } catch {
+          // Most callers do not await this, so a UI that cannot draw the result must not become an unhandled rejection (Node exits on one).
         } finally {
           bannerInFlight = false;
           lastBannerAt = Date.now();
@@ -186,7 +193,9 @@ export function createAdsExtension(opts: CreateAdsExtensionOptions): InlineExten
       // A run started by a user message (not a tool-result continuation, which is the same run).
       // The launch ad covers the first message only while it is still that account's and still fresh (a /login after the guest
       // start, or a long wait before the first prompt, means the first message needs its own request).
-      const LAUNCH_AD_MAX_AGE_MS = 60 * 60_000;
+      // Shorter than both server windows that look for recent ad activity (30 min ABUSE_WINDOW_MINUTES, 20 min ADS_TURN_GRACE_MINUTES),
+      // with time left for the run itself.
+      const LAUNCH_AD_MAX_AGE_MS = 15 * 60_000;
       const isPrivateTeeModel = (model: { provider?: string } | undefined): boolean =>
         model?.provider === "free-pi-private" || model?.provider === "timp";
       const settleRun = () => {

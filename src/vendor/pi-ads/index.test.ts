@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { REFRESH_ON_TURN_END, createAdsExtension, freePiRequestScope } from "./index";
-import { adContextHeader, BYO_INPUT_ENTRY, byoInputData, latestPairIsPrivate, privateMessageIndexes } from "./api";
+import { adContextHeader, BYO_INPUT_ENTRY, byoInputData, fetchAdNext, latestPairIsPrivate, privateMessageIndexes } from "./api";
 
 const whenTurnEndRefreshes = REFRESH_ON_TURN_END ? test : test.skip;
 const whenNoTurnEndRefresh = REFRESH_ON_TURN_END ? test.skip : test;
@@ -134,6 +134,7 @@ async function setup(bannerGate?: () => Promise<void> | undefined, tools = ["web
       clock += ms;
     },
     shutdown: () => handlers.get("session_shutdown")!({}, ctx),
+    breakWidgets: () => void ((ctx.ui as { setWidget: unknown }).setWidget = undefined),
   };
 }
 
@@ -288,6 +289,116 @@ describe("one ad request per user message", () => {
     release();
     await t.flush();
     expect(t.impressions()).toBe(before);
+  });
+});
+
+describe("a failed /ads/next does not lose the run", () => {
+  /** Fails the next `n` ad requests at the network level. */
+  const failing = (n: number) => {
+    const net = { fail: n };
+    return { net, gate: () => (net.fail-- > 0 ? Promise.reject(new Error("ECONNRESET")) : undefined) };
+  };
+  const pastRetry = () => Bun.sleep(700);
+
+  test("one network failure is retried once, under the same turn id, with one impression", async () => {
+    const { net, gate } = failing(0);
+    const t = await setup(gate);
+    await t.userMessage(); // spends the launch ad
+    const impressions = t.impressions();
+    net.fail = 1;
+    await t.userMessage();
+    await pastRetry();
+    expect(t.adRequests).toHaveLength(3); // launch, the failure, its retry
+    expect(t.adRequests[2]).toEqual(t.adRequests[1]!);
+    expect(t.completionTurn()).toBe(t.adRequests[2]!.turn!);
+    expect(t.impressions()).toBe(impressions + 1);
+    t.shutdown();
+  });
+
+  test("two failures stop there; the next message asks as usual", async () => {
+    const { net, gate } = failing(0);
+    const t = await setup(gate);
+    await t.userMessage();
+    const impressions = t.impressions();
+    net.fail = 2;
+    await t.userMessage();
+    await pastRetry();
+    await pastRetry();
+    expect(t.adRequests).toHaveLength(3);
+    expect(t.impressions()).toBe(impressions);
+    await t.userMessage();
+    expect(t.adRequests).toHaveLength(4);
+    expect(t.impressions()).toBe(impressions + 1);
+    t.shutdown();
+  });
+
+  test("no retry once the user has sent another message, moved to their own key, or quit", async () => {
+    for (const next of ["message", "byo", "quit"] as const) {
+      const { net, gate } = failing(0);
+      const t = await setup(gate);
+      await t.userMessage();
+      net.fail = 1;
+      await t.userMessage();
+      if (next === "byo") t.setModel("openai");
+      if (next === "quit") t.shutdown();
+      else await t.userMessage();
+      await pastRetry();
+      expect(t.adRequests).toHaveLength(next === "message" ? 3 : 2);
+      t.shutdown();
+    }
+  });
+
+  test("a failed launch request is not reused: the first message asks for itself", async () => {
+    const { gate } = failing(1);
+    const t = await setup(gate);
+    expect(t.adRequests).toHaveLength(1); // startup waits for the launch request, so it is not retried there
+    await t.userMessage();
+    expect(t.adRequests.map((r) => r.trigger)).toEqual(["launch", "user_message"]);
+    expect(t.completionTurn()).toBe(t.adRequests[1]!.turn!);
+    t.shutdown();
+  });
+
+  test("a UI that cannot draw the answer does not turn into an unhandled rejection", async () => {
+    const rejections: unknown[] = [];
+    const onRejection = (e: unknown) => void rejections.push(e);
+    process.on("unhandledRejection", onRejection);
+    try {
+      const { gate } = failing(1);
+      const t = await setup(gate);
+      t.breakWidgets();
+      await t.userMessage(); // the launch request failed, so this one asks, not awaited
+      await t.flush();
+      expect(t.adRequests).toHaveLength(2);
+      expect(rejections).toEqual([]);
+      t.shutdown();
+    } finally {
+      process.off("unhandledRejection", onRejection);
+    }
+  });
+
+  test("only a server error is retried: an answer (ad, no-fill, refusal) is final", async () => {
+    for (const [status, calls] of [[200, 1], [204, 1], [401, 1], [429, 1], [500, 2], [503, 2]] as const) {
+      let n = 0;
+      const fetchImpl = (async () => {
+        n++;
+        return new Response(status === 204 ? null : "{}", { status });
+      }) as unknown as typeof fetch;
+      await fetchAdNext({ baseUrl: "https://api.test", getToken: () => "t", fetchImpl }, "banner", "user_message", undefined, undefined, false, { mayRetry: () => true });
+      expect([status, n]).toEqual([status, calls]);
+    }
+  });
+});
+
+describe("launch ad reuse stays inside the server's ad-activity windows (20 and 30 minutes)", () => {
+  test("a first message 10 minutes after launch reuses it; one 20 minutes after launch asks for its own", async () => {
+    for (const [minutes, requests] of [[10, 1], [20, 2], [45, 2]] as const) {
+      const t = await setup();
+      t.advance(minutes * 60_000);
+      await t.userMessage();
+      expect([minutes, t.adRequests.length]).toEqual([minutes, requests]);
+      expect(t.completionTurn()).toBe(t.adRequests.at(-1)!.turn!);
+      t.shutdown();
+    }
   });
 });
 

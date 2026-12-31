@@ -25,7 +25,7 @@ export interface BannerRendererOptions {
 
 export interface BannerRenderer {
   /** Fetch + show the banner slot. The widget lays itself out at the width pi renders it at. */
-  render(deps: AdsDeps, ctx: ExtensionContext, config: Config, trigger?: AdTrigger, prompt?: string, opts?: { noContext?: boolean; isCurrent?: () => boolean }): Promise<void>;
+  render(deps: AdsDeps, ctx: ExtensionContext, config: Config, trigger?: AdTrigger, prompt?: string, opts?: { noContext?: boolean; isCurrent?: () => boolean; onFailed?: () => void }): Promise<void>;
 }
 
 /**
@@ -41,7 +41,9 @@ export function createBannerRenderer(opts: BannerRendererOptions = {}): BannerRe
 
   return {
     async render(deps, ctx, config, trigger, prompt, per) {
-      const ad = await fetchAdNext(deps, "banner", trigger, ctx, prompt, per?.noContext);
+      // Startup waits for the launch request, so that one is not retried: the first message asks again instead (index.ts).
+      const mayRetry = () => trigger !== "launch" && opts.isActive?.() !== false && per?.isCurrent?.() === true;
+      const ad = await fetchAdNext(deps, "banner", trigger, ctx, prompt, per?.noContext, { mayRetry, onFailed: per?.onFailed });
       if (opts.isActive && !opts.isActive()) return;
       // A response for an earlier turn (the user has since moved to a BYO-only turn) is dropped, not painted.
       if (per?.isCurrent && !per.isCurrent()) return;

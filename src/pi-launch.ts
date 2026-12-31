@@ -14,7 +14,7 @@ import {
   UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
 import { Spacer, visibleWidth } from "@earendil-works/pi-tui";
-import { BYO_PROVIDER_IDS, createAdsExtension, createTurnHeaderExtension, isByoProvider, isFreePiRequest } from "@freepi/pi-ads";
+import { BYO_PROVIDER_IDS, createAdsExtension, createSubagentHeartbeatExtension, createTurnHeaderExtension, isByoProvider, isFreePiRequest } from "@freepi/pi-ads";
 import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { adOptOutHeaders, buildDirectTimpProviderConfig, buildProviderConfig, webSearchAdHeaders, completionsBaseUrl, DEFENSE_PROVIDER_NAME, HTTP_IDLE_TIMEOUT_MS, MODEL_ID, PRIVATE_PROVIDER_NAME, PROVIDER_NAME, SAFE_TOOLS, splitCatalogModels, TIMP_PROVIDER_NAME, type CatalogModel } from "./provider";
@@ -1082,6 +1082,8 @@ export function buildRuntimeOptions(
 
   // 2026-11-05: in-process subagents. A subagent session gets only the provider (with the subagent header),
   // a tool guard limited to its own tools, and the bash/read aliases (which also keep the hive sandbox in force).
+  // A subagent's model turns count toward the account's /me ratio on the server, so they send /me as the lead's turns do.
+  const subagentHeartbeat = createSubagentHeartbeatExtension({ baseUrl: opts.baseUrl, getToken: () => auth.getJwt() });
   const subagentsExtension: InlineExtension = createSubagentsExtension({
     sessionId,
     agentDir: opts.agentDir,
@@ -1113,6 +1115,7 @@ export function buildRuntimeOptions(
       { name: "free-pi-subagent-provider", factory: (pi: ExtensionAPI) => registerProviders(pi, subSessionId, { "x-freepi-subagent": "1" }) },
       // A subagent's requests belong to the parent's current user message: same x-turn-id.
       createTurnHeaderExtension(),
+      subagentHeartbeat,
       createToolGuardExtension({
         baseUrl: opts.baseUrl,
         getToken: () => auth.getJwt(),

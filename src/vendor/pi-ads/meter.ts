@@ -1,7 +1,7 @@
 // R7: one-line usage meter fed by GET /me. Refreshed on session start and
 // after every turn end (see index.ts). Stateless — unlike banner/inline it
 // never posts an impression, so it needs no per-instance dedup state.
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { AdsDeps } from "./api";
 import { fetchMe } from "./api";
 import { formatLowAllowanceWarning, formatTieredFooter, formatVisibleAllowanceStatus, premiumExpiryWarning, SLOW_LANE_METER_LINE, SLOW_LANE_NOTICE, usdToCredits } from "@freepi/shared";
@@ -80,6 +80,42 @@ export function formatRewardStatus(r: EarnRewardSurface | null | undefined, now:
   }
   const text = truncateToWidth(`★ REWARD MODE · ${model} · ${tail}`, Math.max(1, columns), "…");
   return process.env.NO_COLOR ? text : `${GOLD}${text}${GOLD_OFF}`;
+}
+
+/** The server keeps one /me receipt per account per 2 s (routes/auth.ts), so calls closer together than that are wasted. */
+const HEARTBEAT_GAP_MS = 2_100;
+/** Turns waiting for their call. At one per gap these all arrive inside the server's 2-minute settle grace. */
+const HEARTBEAT_MAX_OWED = 50;
+
+/**
+ * For subagent sessions, which have no meter. The server compares an account's model requests with its GET /me calls to tell the
+ * official CLI from a bypass (apps/server/src/abuse.ts), so a subagent's turns must send /me as the lead's do. One call per turn;
+ * turns of parallel subagents that end together are spaced out. Not awaited, draws nothing, asks for no ad.
+ * Register the same returned extension in every subagent session: they share its spacing.
+ */
+export function createSubagentHeartbeatExtension(deps: Pick<AdsDeps, "baseUrl" | "getToken" | "fetchImpl">): InlineExtension {
+  let owed = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const beat = () => {
+    if (timer) {
+      owed = Math.min(owed + 1, HEARTBEAT_MAX_OWED);
+      return;
+    }
+    void fetchMe(deps);
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (owed === 0) return;
+      owed--;
+      beat();
+    }, HEARTBEAT_GAP_MS);
+    timer.unref?.(); // never keeps a quitting CLI alive
+  };
+  return {
+    name: "free-pi-subagent-heartbeat",
+    factory(pi: ExtensionAPI) {
+      pi.on("turn_end", () => beat());
+    },
+  };
 }
 
 export async function renderMeter(

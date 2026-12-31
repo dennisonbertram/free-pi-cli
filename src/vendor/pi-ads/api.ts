@@ -299,18 +299,31 @@ export function fireGravityImpression(deps: AdsDeps, ad: AdNextResponse): boolea
   return true;
 }
 
-/** GET /ads/next?slot=<slot>. 204 (no active ad) and any failure both resolve to undefined. */
-export async function fetchAdNext(deps: AdsDeps, slot: AdSlot, trigger?: AdTrigger, ctx?: ExtensionContext, prompt?: string, noContext = false): Promise<AdNextResponse | undefined> {
-  try {
-    // noContext: the turn started on the user's own key, so no conversation text may be sent, whatever the consent says.
-    const pair = noContext ? AD_CONTEXT_OPT_OUT : adContextHeader(deps, ctx, prompt);
-    const headers = { ...(trigger ? { "x-ad-trigger": trigger } : {}), ...(pair ? { [AD_CONTEXT_HEADER]: pair } : {}) };
-    const res = await authedFetch(deps, `/ads/next?slot=${slot}`, { headers });
-    if (res.status === 204 || !res.ok) return undefined;
-    return (await res.json()) as AdNextResponse;
-  } catch {
+// Short enough that a retry after a dropped connection lands while the server still holds the turn's completion (ADS_TURN_WAIT_MS, 1.5 s).
+const AD_RETRY_DELAY_MS = 500;
+
+/**
+ * GET /ads/next?slot=<slot>. 204 (no active ad) and any failure both resolve to undefined.
+ * The server refuses a turn whose /ads/next never arrived, so a request that got no answer (network error, timeout, 5xx) is sent once
+ * more while `mayRetry` says the same turn is still current. Only the returned ad is ever rendered and confirmed, so a retry cannot
+ * count two impressions. `onFailed` runs when the server refused the request or no answer came.
+ */
+export async function fetchAdNext(deps: AdsDeps, slot: AdSlot, trigger?: AdTrigger, ctx?: ExtensionContext, prompt?: string, noContext = false, o: { mayRetry?: () => boolean; onFailed?: () => void } = {}): Promise<AdNextResponse | undefined> {
+  // noContext: the turn started on the user's own key, so no conversation text may be sent, whatever the consent says.
+  const pair = noContext ? AD_CONTEXT_OPT_OUT : adContextHeader(deps, ctx, prompt);
+  const headers = { ...(trigger ? { "x-ad-trigger": trigger } : {}), ...(pair ? { [AD_CONTEXT_HEADER]: pair } : {}) };
+  const ask = () => authedFetch(deps, `/ads/next?slot=${slot}`, { headers }).catch(() => undefined);
+  let res = await ask();
+  if ((!res || res.status >= 500) && o.mayRetry?.()) {
+    await new Promise((r) => setTimeout(r, AD_RETRY_DELAY_MS));
+    if (o.mayRetry()) res = await ask();
+  }
+  if (!res?.ok) {
+    o.onFailed?.();
     return undefined;
   }
+  if (res.status === 204) return undefined;
+  return (await res.json().catch(() => undefined)) as AdNextResponse | undefined;
 }
 
 /** POST /ads/impression. Best-effort tracking — failures are swallowed. */

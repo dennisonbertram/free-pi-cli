@@ -85,9 +85,11 @@ function startStub(script: Script) {
   const counts = new Map<string, number>();
   let open = 0;
   let maxOpenSub = 0;
+  let me = 0;
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
+      if (new URL(req.url).pathname === "/me" && req.headers.get("authorization") === "Bearer test-jwt") me++;
       if (new URL(req.url).pathname !== "/v1/chat/completions") return new Response("nf", { status: 404 });
       const raw = await req.text();
       const body = JSON.parse(raw) as { model: string; tools?: { function: { name: string } }[] };
@@ -107,7 +109,7 @@ function startStub(script: Script) {
       }
     },
   });
-  return { seen, server, baseUrl: server.url.toString().replace(/\/$/, ""), maxOpenSub: () => maxOpenSub };
+  return { seen, server, baseUrl: server.url.toString().replace(/\/$/, ""), maxOpenSub: () => maxOpenSub, meCalls: () => me };
 }
 
 let cleanup: (() => void)[] = [];
@@ -405,6 +407,29 @@ describe("subagent tool: non-retryable 429s are not auto-retried (#2100)", () =>
     await session.prompt("delegate");
     expect(subOf(stub.seen).length).toBe(1);
     expect(subagentToolResult(session)?.isError).toBe(true);
+  }, 30_000);
+});
+
+describe("subagent turns keep the account's /me signal alive", () => {
+  test("a subagent's turn sends GET /me while the lead is still waiting on the subagent tool", async () => {
+    let before = -1;
+    let during = -1;
+    const stub = startStub(async (r, h) => {
+      if (!r.sub) return r.n === 0 ? h.call("subagent", { agent: "worker", task: "do it" }) : h.say("parent done");
+      if (r.n === 0) {
+        await Bun.sleep(300); // let the lead's own startup calls land
+        before = stub.meCalls();
+        return h.call("read", { path: "missing.txt" });
+      }
+      for (let i = 0; i < 60 && stub.meCalls() === before; i++) await Bun.sleep(50);
+      during = stub.meCalls();
+      return h.say("child done");
+    });
+    cleanup.push(() => stub.server.stop(true));
+    const session = await parentSession(stub.baseUrl, PARTICLE, "sess-me");
+    await session.prompt("delegate");
+    expect(before).toBeGreaterThanOrEqual(0);
+    expect(during).toBeGreaterThan(before);
   }, 30_000);
 });
 

@@ -324,13 +324,16 @@ export function fireGravityImpression(deps: AdsDeps, ad: AdNextResponse): boolea
 // Short enough that a retry after a dropped connection lands while the server still holds the turn's completion (ADS_TURN_WAIT_MS, 1.5 s).
 const AD_RETRY_DELAY_MS = 500;
 
+/** Outcome of GET /ads/next: an ad, an authoritative no-fill (204), or a failed request. */
+export type AdNextResult = { kind: "ad"; ad: AdNextResponse } | { kind: "no-fill" } | { kind: "error" };
+
 /**
- * GET /ads/next?slot=<slot>. 204 (no active ad) and any failure both resolve to undefined.
+ * GET /ads/next?slot=<slot>, keeping "no ad available" (204) apart from a failed fetch (#27). Never throws.
  * The server refuses a turn whose /ads/next never arrived, so a request that got no answer (network error, timeout, 5xx) is sent once
  * more while `mayRetry` says the same turn is still current. Only the returned ad is ever rendered and confirmed, so a retry cannot
- * count two impressions. `onFailed` runs when the server refused the request or no answer came.
+ * count two impressions.
  */
-export async function fetchAdNext(deps: AdsDeps, slot: AdSlot, trigger?: AdTrigger, ctx?: ExtensionContext, prompt?: string, noContext = false, o: { mayRetry?: () => boolean; onFailed?: () => void } = {}): Promise<AdNextResponse | undefined> {
+export async function fetchAdNextResult(deps: AdsDeps, slot: AdSlot, trigger?: AdTrigger, ctx?: ExtensionContext, prompt?: string, noContext = false, o: { mayRetry?: () => boolean } = {}): Promise<AdNextResult> {
   // noContext: the turn started on the user's own key, so no conversation text may be sent, whatever the consent says.
   const pair = noContext ? AD_CONTEXT_OPT_OUT : adContextHeader(deps, ctx, prompt);
   const headers = { ...(trigger ? { "x-ad-trigger": trigger } : {}), ...(pair ? { [AD_CONTEXT_HEADER]: pair } : {}) };
@@ -340,23 +343,33 @@ export async function fetchAdNext(deps: AdsDeps, slot: AdSlot, trigger?: AdTrigg
     await new Promise((r) => setTimeout(r, AD_RETRY_DELAY_MS));
     if (o.mayRetry()) res = await ask();
   }
-  if (!res?.ok) {
-    o.onFailed?.();
-    return undefined;
-  }
-  if (res.status === 204) return undefined;
-  return (await res.json().catch(() => undefined)) as AdNextResponse | undefined;
+  if (!res) return { kind: "error" };
+  if (res.status === 204) return { kind: "no-fill" };
+  if (!res.ok) return { kind: "error" };
+  const ad = (await res.json().catch(() => undefined)) as AdNextResponse | undefined;
+  return ad ? { kind: "ad", ad } : { kind: "error" };
 }
 
-/** POST /ads/impression. Best-effort tracking — failures are swallowed. */
-export async function postImpression(deps: AdsDeps, adId: string, clickToken: string, impFired = false): Promise<void> {
+/**
+ * GET /ads/next?slot=<slot>. 204 (no active ad) and any failure both resolve to undefined.
+ * Thin wrapper over {@link fetchAdNextResult} for callers that only need the ad.
+ */
+export async function fetchAdNext(deps: AdsDeps, slot: AdSlot, trigger?: AdTrigger, ctx?: ExtensionContext, prompt?: string, noContext = false, o: { mayRetry?: () => boolean } = {}): Promise<AdNextResponse | undefined> {
+  const result = await fetchAdNextResult(deps, slot, trigger, ctx, prompt, noContext, o);
+  return result.kind === "ad" ? result.ad : undefined;
+}
+
+/** POST /ads/impression. Best-effort tracking — failures are swallowed. Resolves true when the server accepted it. */
+export async function postImpression(deps: AdsDeps, adId: string, clickToken: string, impFired = false): Promise<boolean> {
   try {
-    await authedFetch(deps, "/ads/impression", {
+    const res = await authedFetch(deps, "/ads/impression", {
       method: "POST",
       body: JSON.stringify({ ad_id: adId, click_token: clickToken, ...(impFired ? { imp_fired: true } : {}) }),
     });
+    return res.ok;
   } catch {
     // best-effort; never block chat on tracking failure
+    return false;
   }
 }
 

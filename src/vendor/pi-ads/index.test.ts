@@ -26,7 +26,7 @@ function adResponse() {
 }
 
 /** `bannerGate`, when it returns a promise, holds that banner fetch until it resolves. */
-async function setup(bannerGate?: () => Promise<void> | undefined, tools = ["web_search", "subagent"]) {
+async function setup(bannerGate?: () => Promise<void> | undefined, tools = ["web_search", "subagent"], launchNoFill = false) {
   const handlers = new Map<string, Handler>();
   // The session, as pi keeps it: appendEntry adds a custom entry, like pi's SessionManager.
   const branch: Array<Record<string, unknown>> = [];
@@ -46,6 +46,7 @@ async function setup(bannerGate?: () => Promise<void> | undefined, tools = ["web
     if (url.pathname === "/ads/next") {
       const h = new Headers(init?.headers);
       adRequests.push({ slot: url.searchParams.get("slot"), turn: h.get("x-turn-id"), session: h.get("x-session-id"), trigger: h.get("x-ad-trigger"), context: h.get("x-ad-context") });
+      if (launchNoFill && h.get("x-ad-trigger") === "launch") return new Response(null, { status: 204 });
       await bannerGate?.();
       return adResponse();
     }
@@ -107,6 +108,14 @@ async function setup(bannerGate?: () => Promise<void> | undefined, tools = ["web
     adRequests,
     intervals: () => intervals,
     impressions: () => impressions,
+    /** Paints the most recently set ad widget (the ad token + impression are recorded at paint time). */
+    paint: async () => {
+      const f = widgets.filter((w) => typeof w === "function").at(-1) as
+        | ((tui: unknown, theme: unknown) => { render(w: number): string[] })
+        | undefined;
+      f?.(undefined, { fg: (_c: string, t: string) => t, bold: (t: string) => t }).render(80);
+      await flush();
+    },
     flush,
     userMessage: async (prompt?: string) => {
       await handlers.get("before_agent_start")!({ messageType: "user", prompt }, ctx);
@@ -145,6 +154,30 @@ describe("one ad request per user message", () => {
     await t.userMessage();
     expect(t.adRequests).toHaveLength(1);
     expect(t.completionTurn()).toBe(t.adRequests[0]!.turn!);
+    t.shutdown();
+  });
+
+  test("a launch no-fill (204) does not spend the first message's ad fetch (#64)", async () => {
+    const t = await setup(undefined, undefined, true);
+    expect(t.adRequests).toHaveLength(1);
+    await t.userMessage();
+    expect(t.adRequests).toHaveLength(2);
+    expect(t.adRequests[1]!.trigger).toBe("user_message");
+    expect(t.completionTurn()).toBe(t.adRequests[1]!.turn!);
+    t.shutdown();
+  });
+
+  test("the rendered ad's token rides on every completion of the turn, not just the first (#64)", async () => {
+    const t = await setup();
+    await t.userMessage();
+    await t.paint(); // pi draws the banner widget
+    const first = t.completionHeaders();
+    const second = t.completionHeaders();
+    const third = t.completionHeaders();
+    expect(first["x-freepi-ad-token"]).toBeTruthy();
+    expect(second["x-freepi-ad-token"]).toBe(first["x-freepi-ad-token"]);
+    expect(third["x-freepi-ad-token"]).toBe(first["x-freepi-ad-token"]);
+    expect(second["x-turn-id"]).toBe(first["x-turn-id"]);
     t.shutdown();
   });
 
@@ -266,6 +299,7 @@ describe("one ad request per user message", () => {
     let gate: Promise<void> | undefined;
     const t = await setup(() => gate);
     await t.userMessage();
+    await t.paint(); // the launch ad was shown
     gate = new Promise<void>((r) => (release = r));
     let resolved = false;
     await t.userMessage().then(() => (resolved = true));
@@ -273,6 +307,7 @@ describe("one ad request per user message", () => {
     expect(t.adRequests).toHaveLength(2);
     release();
     await t.flush();
+    await t.paint(); // the second message's ad was shown
     expect(t.impressions()).toBe(2);
     t.shutdown();
   });
@@ -282,6 +317,7 @@ describe("one ad request per user message", () => {
     let gate: Promise<void> | undefined;
     const t = await setup(() => gate);
     await t.userMessage();
+    await t.paint(); // the launch ad was shown
     gate = new Promise<void>((r) => (release = r));
     const before = t.impressions();
     await t.userMessage();
@@ -308,6 +344,7 @@ describe("a failed /ads/next does not lose the run", () => {
     net.fail = 1;
     await t.userMessage();
     await pastRetry();
+    await t.paint();
     expect(t.adRequests).toHaveLength(3); // launch, the failure, its retry
     expect(t.adRequests[2]).toEqual(t.adRequests[1]!);
     expect(t.completionTurn()).toBe(t.adRequests[2]!.turn!);
@@ -327,6 +364,7 @@ describe("a failed /ads/next does not lose the run", () => {
     expect(t.adRequests).toHaveLength(3);
     expect(t.impressions()).toBe(impressions);
     await t.userMessage();
+    await t.paint();
     expect(t.adRequests).toHaveLength(4);
     expect(t.impressions()).toBe(impressions + 1);
     t.shutdown();

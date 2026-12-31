@@ -199,8 +199,9 @@ export function adWidget(creative: AdCreative, clickUrl: string, adMinColumns: n
       render: (width: number): string[] => {
         cardShown = width >= Math.max(adMinColumns, CARD_MIN_COLUMNS);
         if (width < 1) return [];
-        // First non-empty paint: only now has the ad actually been shown (#1931).
-        if (!painted) {
+        // First non-empty paint: only now has the ad actually been shown (#1931). At 1-2
+        // columns the plain line has no visible room (`columns - 2`), so nothing was shown.
+        if (!painted && width >= 3) {
           painted = true;
           onPainted?.();
         }

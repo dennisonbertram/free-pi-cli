@@ -42,7 +42,7 @@ function fakeCtx() {
 }
 
 /** Fetch happens while the terminal is 160 columns wide; the old code froze that width into the lines. */
-async function fetchedAt160(run: () => Promise<void>) {
+async function fetchedAt160(run: () => Promise<unknown>) {
   const prev = process.stdout.columns;
   process.stdout.columns = 160;
   try {

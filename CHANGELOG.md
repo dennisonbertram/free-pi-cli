@@ -5,6 +5,14 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.50] - 2026-12-31
+
+### Fixed
+- When a conversation is too long to send, Freepi shortens it once and sends your message again by itself, in Goal Mode too. If it still does not fit, Freepi says so and points to `/new`. Before, the conversation stayed stuck on "This conversation is too long".
+- Long runs with subagents are no longer paused by mistake for not showing ads. A failed ad request is tried once more, and the ad shown at startup covers the first message for 15 minutes.
+- Sign-in, media files and Agent Drive saves work on Windows with Node 22.15-22.16, 23 and 24.0-24.1. Freepi no longer mistakes an unchanged file for a replaced one.
+- Sign-in works on Android (Termux), where the system refuses the way Freepi saved a new sign-in.
+
 ## [0.6.49] - 2026-12-31
 
 ### Changed

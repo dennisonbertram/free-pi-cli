@@ -5,6 +5,19 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.51] - 2026-12-31
+
+### Added
+- `/private-tools off` turns every model tool off for the chat: the model can't open files, run commands or use the internet. It stays off when you reopen that chat. `/private-tools on` turns tools back on.
+
+### Fixed
+- Ultra Private no longer asks "The conversation so far, including the turns on your own key, will be sent to Freepi" from the second message on. There was no own key and nothing had been switched.
+- A private chat goes to another model only after you choose "Keep history & switch". Retries, shortening a long chat, subagents, image reading and Hive's command check now all follow that choice.
+- In a private chat, tools that hand your text or files to another service no longer run: outside agents, image and video generation, tweet drafts, image to SVG and AI visibility reports. They work again after you switch models.
+- Questions the model asks you in a private chat, and your answers, are no longer reported to Freepi. Text from a private chat is never used to pick an ad.
+- A command waiting for approval no longer runs if you turn tools off first.
+- Subagents in a private chat use the private model, never another one.
+
 ## [0.6.50] - 2026-12-31
 
 ### Fixed

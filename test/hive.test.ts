@@ -1247,3 +1247,16 @@ describe("files changed during a hive session", () => {
     expect(summary(h)).toHaveLength(1);
   }, 15_000);
 });
+
+describe("a private chat in a room", () => {
+  test("tool arguments never go to the classifier; the host is asked", async () => {
+    const h = await setup("allow");
+    const sock = await h.start();
+    await taint(h, sock);
+    const ctx = { ...h.ctx, model: { provider: "free-pi-private", id: "m" } };
+    const result = await h.emit("tool_call", toolCall("write", { path: "src/a.ts", content: "secret" }), ctx);
+    expect(h.classifyCalls).toHaveLength(0);
+    expect(h.confirms).toHaveLength(1);
+    expect(result).toMatchObject({ block: true }); // the test host answers No
+  });
+});

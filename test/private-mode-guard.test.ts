@@ -27,6 +27,7 @@ function harness(opts: {
   const notifyCalls: Array<{ msg: string; level: string }> = [];
   const clearCalls: Array<{ target: unknown; notice?: string }> = [];
   const pi = {
+    appendEntry() {},
     on(event: string, fn: (e: unknown, ctx: unknown) => Promise<void> | void) {
       if (event === "model_select") handler = fn;
     },
@@ -79,6 +80,7 @@ describe("private-mode-guard", () => {
     expect(h.selectCalls[0]!.title).toContain("Ultra Private");
     expect(h.selectCalls[0]!.title).toContain("Premium credits");
     expect(h.selectCalls[0]!.title).toContain("/proof");
+    expect(h.selectCalls[0]!.title).toContain("For the most privacy, turn off tools with /private-tools off.");
     expect(h.selectCalls[0]!.options).toContain(ULTRA_PRIVATE_BUY_CREDITS_OPTION);
     expect(h.setModelCalls).toHaveLength(0);
     expect(h.notifyCalls.at(-1)?.msg).toContain("Ultra Private active");

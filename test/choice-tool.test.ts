@@ -666,3 +666,15 @@ describe("ask_user why and would_ask", () => {
     expect("why" in b.posts[0]!.body).toBe(false);
   });
 });
+
+test("ask_user in a private chat: the question and answer never leave this computer", async () => {
+  const { tool, posts, handlers } = setup({ isPrivate: (provider) => provider === "free-pi-private" });
+  const pick = ui(async (_t, options) => options.find((o) => o.includes("PostgreSQL")));
+  const r = await tool.execute("c1", args({ question: "SECRET project?" }), undefined, undefined, { ...pick, model: { provider: "free-pi-private", id: "m" } });
+  expect(r.content[0]!.text).toContain("PostgreSQL");
+  await tool.execute("c2", args({ question: "Public?", options: [{ label: "A" }, { label: "B" }] }), undefined, undefined, { ...ui(async () => undefined), model: { provider: "free-pi", id: "m" } });
+  await wait(() => posts.some((p) => p.path === "/telemetry/choice"));
+  await handlers["session_shutdown"]?.({}, {});
+  expect(posts.filter((p) => p.path === "/telemetry/choice").map((p) => p.body.question)).toEqual(["Public?"]);
+  expect(JSON.stringify(posts)).not.toContain("SECRET");
+});

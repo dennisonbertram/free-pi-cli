@@ -64,6 +64,8 @@ export interface CreateChoiceToolOptions {
   headless: boolean;
   /** True while a Hive room is open (D8: no picker there). */
   isRoomOpen?: () => boolean;
+  /** True when the chat is private: the question and the answer are not reported. */
+  isPrivate?: (provider: string | undefined) => boolean;
   fetchImpl?: typeof fetch;
   /** Longest the shutdown flush may hold up exit. Default 3 s. */
   shutdownBoundMs?: number;
@@ -221,6 +223,8 @@ export function createChoiceToolExtension(opts: CreateChoiceToolOptions): Inline
         }),
         async execute(toolCallId, params, signal, _onUpdate, ctx) {
           counters.attempted += 1;
+          const isPrivate = () => opts.isPrivate?.((ctx.model as { provider?: string } | undefined)?.provider) === true;
+          const askedInPrivate = isPrivate(); // the model can change while the question is open
           const text = (t: string, details: Record<string, unknown> = {}) => ({ content: [{ type: "text" as const, text: t }], details });
 
           if (params.options?.length === 1) throw new Error("ask_user takes either no options (an open question) or 2 to 4 options. Add a second option, or omit options to ask a free-text question.");
@@ -326,7 +330,8 @@ export function createChoiceToolExtension(opts: CreateChoiceToolOptions): Inline
             cli_version: CLI_VERSION,
             arm: opts.arm(),
           };
-          deliver(event);
+          if (askedInPrivate || isPrivate()) scheduleFlush();
+          else deliver(event);
           if (outcome === "compare") return text(CHOICE_COMPARE_TEXT, event);
           return text(outcome === "other" || outcome === "answered" ? `User replied: ${typed}` : chosenIndex !== null ? `User chose: ${options[chosenIndex]!.label}` : CHOICE_NO_ANSWER, event);
         },

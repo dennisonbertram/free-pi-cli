@@ -1170,3 +1170,36 @@ describe("startTimpE2eeProxy", () => {
     }
   });
 });
+
+describe("subagents behind the E2EE proxy", () => {
+  test("a child's session id and subagent header reach Freepi; the lead's stay as configured", async () => {
+    const seen: Array<Record<string, string>> = [];
+    const proxy = await startTimpE2eeProxy({
+      upstreamBaseUrl: "https://upstream.invalid/v1",
+      getUpstreamToken: () => "t",
+      upstreamHeaders: { "x-session-id": "lead" },
+      targets: [{ modelId: "private/qwen4", enclaveUrl: "https://enclave.example" }],
+      verifyImpl: async () => ({ e2eePubkeyHex: formatX25519Pubkey(generateX25519KeyPair().publicKey) }) as VerifiedEnclaveProof,
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        seen.push(init?.headers as Record<string, string>);
+        return new Response("{}", { status: 418 });
+      }) as unknown as typeof fetch,
+    });
+    try {
+      const children: Array<Record<string, string>> = [{ "x-session-id": "lead~sub-1", "x-freepi-subagent": "1" }, { "x-session-id": "spoof" }];
+      for (const headers of children) {
+        await fetch(`${proxy.baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${proxy.localToken}`, ...headers },
+          body: JSON.stringify({ model: "private/qwen4", messages: [{ role: "user", content: "secret" }] }),
+        });
+      }
+      expect(seen[0]!["x-session-id"]).toBe("lead~sub-1");
+      expect(seen[0]!["x-freepi-subagent"]).toBe("1");
+      expect(seen[1]!["x-session-id"]).toBe("lead");
+      expect(seen[1]!["x-freepi-subagent"]).toBeUndefined();
+    } finally {
+      await proxy.close();
+    }
+  });
+});

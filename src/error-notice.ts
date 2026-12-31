@@ -18,7 +18,7 @@ import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi
 import { formatLimitNotice } from "@freepi/shared";
 import type { ExtensionAPI, ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { FUSION_ID, FUSION_PICKER_ID } from "./fusion";
-import { DEFENSE_PROVIDER_NAME, PRIVATE_PROVIDER_NAME, PROVIDER_NAME } from "./provider";
+import { DEFENSE_PROVIDER_NAME, PRIVATE_PROVIDER_NAME, PROVIDER_NAME, isPrivateProvider } from "./provider";
 import { isByoProvider } from "@freepi/pi-ads";
 import { byoProviderLabel } from "./byo";
 import { createFreeFallbackPromptComponent, type FreeFallbackChoice } from "./free-fallback-prompt";
@@ -621,7 +621,7 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
     treatment && env.reason ? noServingReasonLine(env.reason) : friendlyText(env, timeZone);
 
   const nonInteractiveHintFor = (env: ParsedEnvelope, ctx?: Partial<ExtensionContext>, nowMs?: number): string | undefined => {
-    if (isInteractiveTerminal(ctx)) return undefined;
+    if (isInteractiveTerminal(ctx) || isPrivateProvider(ctx?.model?.provider)) return undefined;
     // Call now() only when a hint can actually be produced. The injected clock
     // in error-notice tests is one tick per retry, so an extra tick here
     // would skip the 15s dedupe window.
@@ -644,7 +644,7 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
 
   /** Treatment-only: explain no_serving_step and offer Enter retry / m picker. */
   async function offerNoServing(pi: ExtensionAPI, env: ParsedEnvelope, entryId: string | undefined, ctx: ExtensionContext): Promise<boolean> {
-    if (!treatment || !parseNoServingRecovery(env)) return false;
+    if (!treatment || !parseNoServingRecovery(env) || isPrivateProvider(ctx.model?.provider)) return false;
     const t = now();
     if (limitTracker.isAccountLimitActive(t) || limitTracker.isFreeModelLimitActive(t)) return true;
     if (!isInteractiveTerminal(ctx)) return true;
@@ -703,7 +703,8 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
 
   /** Ask once with a one-keystroke prompt (or select fallback); on accept switch to the free model and replay the prompt via agent_before_settle. */
   async function offerFreeModel(pi: ExtensionAPI, env: ParsedEnvelope, entryId: string | undefined, ctx: ExtensionContext): Promise<void> {
-    if (!hasFreeFallback || !isInteractiveTerminal(ctx) || !isFreeOfferEligible(env)) return;
+    // Never on a private model: switching and resending would send the chat outside the encryption.
+    if (!hasFreeFallback || !isInteractiveTerminal(ctx) || !isFreeOfferEligible(env) || isPrivateProvider(ctx.model?.provider)) return;
     const t = now();
     if (limitTracker.isAccountLimitActive(t) || limitTracker.isFreeModelLimitActive(t)) return;
     const picked = selectFreeFallbackTarget(env, ctx.model, ctx.modelRegistry, opts);

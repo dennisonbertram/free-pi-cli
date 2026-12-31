@@ -14,13 +14,14 @@ import {
   MAX_SUMMARY_CHUNKS,
   TIGHT_RESERVE_TOKENS,
   buildDeterministicCheckpoint,
+  createCompactFallbackExtension,
   formatCompactionError,
   splitMessagesIntoChunks,
   stripImagesFromContext,
   stripImagesFromPreparation,
 } from "../src/compact-fallback";
 import { buildRuntimeOptions, type LaunchOptions } from "../src/pi-launch";
-import { PROVIDER_NAME } from "../src/provider";
+import { PRIVATE_PROVIDER_NAME, PROVIDER_NAME, TIMP_PROVIDER_NAME } from "../src/provider";
 
 // CLI tests run against a throwaway HOME.
 const previousHome = process.env.HOME;
@@ -671,5 +672,45 @@ describe("compaction with image-bearing history and 403 image_input_not_allowed 
     expect(
       formatCompactionError("Summarization failed: unexpected value in {foo}"),
     ).toBe("unexpected value in {foo}");
+  });
+});
+
+describe("a private chat is never compacted on another model", () => {
+  async function failCompaction(provider: string) {
+    const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+    const setModels: unknown[] = [];
+    const notices: string[] = [];
+    let compacts = 0;
+    const ext = createCompactFallbackExtension({ freeModels: () => [{ provider: PROVIDER_NAME, id: "particle" }] });
+    (ext as { factory: (pi: never) => void }).factory({
+      on: (name: string, h: (event: unknown, ctx: unknown) => unknown) => { handlers[name] = h; },
+      setModel: async (m: unknown) => { setModels.push(m); return true; },
+    } as never);
+    handlers["session_compact_failed"]!(
+      { reason: "threshold", errorMessage: `Compaction failed: 403: ${JSON.stringify({ code: "model_requires_credits", message: "no credits" })}` },
+      {
+        model: { provider, id: "private-model" },
+        modelRegistry: { find: (p: string, id: string) => ({ provider: p, id }) },
+        isIdle: () => true,
+        compact: () => { compacts++; },
+        ui: { notify: (m: string) => void notices.push(m) },
+      },
+    );
+    await new Promise((r) => setTimeout(r, 20)); // the fallback is scheduled with setTimeout(0)
+    return { setModels, compacts, notices };
+  }
+
+  test.each([PRIVATE_PROVIDER_NAME, TIMP_PROVIDER_NAME])("%s: no model switch, no compaction, a notice", async (provider) => {
+    const r = await failCompaction(provider);
+    expect(r.setModels).toEqual([]);
+    expect(r.compacts).toBe(0);
+    expect(r.notices).toHaveLength(1);
+    expect(r.notices[0]).toContain("not sent to another model");
+  });
+
+  test("a normal model still falls back to the free model", async () => {
+    const r = await failCompaction(PROVIDER_NAME);
+    expect(r.setModels).toEqual([{ provider: PROVIDER_NAME, id: "particle" }]);
+    expect(r.compacts).toBe(1);
   });
 });

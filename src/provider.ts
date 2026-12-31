@@ -16,6 +16,9 @@ export const DEFENSE_PROVIDER_NAME = "free-pi-defense";
 export const PRIVATE_PROVIDER_NAME = "free-pi-private";
 /** Fourth provider for direct trustless TIMP (local verifying `timp up` proxy + Base USDC wallet, zero Freepi server). */
 export const TIMP_PROVIDER_NAME = "timp";
+/** End-to-end encrypted providers: their chats are never sent to another model unless the user chooses it (private-mode-guard.ts). */
+export const isPrivateProvider = (provider: string | undefined): boolean =>
+  provider === PRIVATE_PROVIDER_NAME || provider === TIMP_PROVIDER_NAME;
 /**
  * Context window reported to pi, which compacts above window - reserve (default 16,384). The server refuses prompts over 1,000,000
  * estimated tokens (JSON chars / 4, spend rule prompt-size-cap) and compacting only after a refusal costs a failed request, so each window

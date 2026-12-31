@@ -54,7 +54,7 @@ import {
   type SpendMode,
 } from "./saved-credits";
 import { byoModelNotice, type ByoController } from "./byo";
-import { BYO_SUMMARY_ENTRY, privateMessageIndexes } from "@freepi/pi-ads";
+import { BYO_SUMMARY_ENTRY, ownKeyMessageIndexes, privateMessageIndexes } from "@freepi/pi-ads";
 import { notifyAllowance } from "./allowance-counter";
 import { EXACT_SEMVER, npmChildEnv, resolveNpmCliPath } from "./npm-cli";
 import { withGlobalInstallLock } from "./self-update";
@@ -64,6 +64,7 @@ import { defaultTimpModel } from "./timp";
 import { handleTuiTimpCommand, renderTimpKeeperText, renderTimpProofText } from "./timp-command";
 import type { TimpProxyManager } from "./timp-proxy";
 import { createPrivateSetupComponent, type PrivateSetupOutcome } from "./timp-setup-ui";
+import { allEntries, hasUnreleasedPrivateHistory } from "./private-mode-guard";
 import { TIMP_PROVIDER_NAME, PRIVATE_PROVIDER_NAME } from "./provider";
 import { registerGoalMode, type GoalModeOptions } from "./goal-mode";
 import { discoverExternalAgents, formatAgentsList, type ExternalAgentDiscovery } from "./external-agents";
@@ -1246,12 +1247,17 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
         });
         // A /tree branch summary made from private turns carries their text: mark it private once pi has written it (session_tree).
         let summaryFromPrivate = false;
+        let summaryFromOwnKey = false;
+        let summaryFromTee = false; // private-model turns not released: the summary keeps that (private-mode-guard.ts)
         pi.on("session_before_tree", async (event, ctx) => {
           const prep = (event as { preparation?: { userWantsSummary?: boolean; entriesToSummarize?: Array<{ id?: string }> } }).preparation;
           if (!prep?.userWantsSummary) return undefined;
           const old = branchOf(ctx) as Array<{ id?: string }>;
           const privateIds = new Set([...privateMessageIndexes(old as never)].map((i) => old[i]?.id).filter(Boolean));
           summaryFromPrivate = (prep.entriesToSummarize ?? []).some((e) => e.id !== undefined && privateIds.has(e.id));
+          const ownKeyIds = new Set([...ownKeyMessageIndexes(old as never)].map((i) => old[i]?.id).filter(Boolean));
+          summaryFromOwnKey = (prep.entriesToSummarize ?? []).some((e) => e.id !== undefined && ownKeyIds.has(e.id));
+          summaryFromTee = hasUnreleasedPrivateHistory(allEntries(ctx.sessionManager));
           if (await byo.confirmSend(ctx.model, branchOf(ctx))) return undefined;
           summaryFromPrivate = false;
           ctx.ui.notify("Not summarized. This conversation has turns on your own key; a summary on a Freepi model would send them to Freepi.", "info");
@@ -1259,7 +1265,7 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
         });
         pi.on("session_tree", (event) => {
           const summary = (event as { summaryEntry?: { id?: string } }).summaryEntry;
-          if (summaryFromPrivate && summary?.id) pi.appendEntry(BYO_SUMMARY_ENTRY, { summaryId: summary.id });
+          if (summaryFromPrivate && summary?.id) pi.appendEntry(BYO_SUMMARY_ENTRY, { summaryId: summary.id, ...(summaryFromOwnKey ? {} : { ownKey: false }), ...(summaryFromTee ? { tee: true } : {}) });
           summaryFromPrivate = false;
         });
       }

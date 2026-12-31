@@ -37,6 +37,14 @@ describe("subagentModelId: planning model selection", () => {
   });
 });
 
+describe("subagentModelId: a private parent", () => {
+  test.each(["free-pi-private", "timp"])("%s: every agent, the planner too, stays on the private model", (provider) => {
+    for (const agent of ["planner", "scout", "worker", "reviewer"]) {
+      expect(subagentModelId(agent, "private-model", IDS, provider)).toBe("private-model");
+    }
+  });
+});
+
 describe("subagentsAvailable: gating (premium credit or free_unlimited model)", () => {
   test("off for Particle without credit when not free_unlimited, on when free_unlimited", () => {
     expect(subagentsAvailable("particle", false)).toBe(false);

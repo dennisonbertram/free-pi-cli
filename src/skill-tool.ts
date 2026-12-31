@@ -5,7 +5,7 @@ import { hasCredential } from "@freepi/shared/secret-patterns";
 import { scanCryptoSpans } from "./secret-bip39";
 import { SKILL_HELPERS } from "./skill-helper-files";
 import { Type } from "typebox";
-import { DEFENSE_PROVIDER_NAME, PRIVATE_PROVIDER_NAME, PROVIDER_NAME, TIMP_PROVIDER_NAME } from "./provider";
+import { DEFENSE_PROVIDER_NAME, PROVIDER_NAME, isPrivateProvider } from "./provider";
 import type { SecretShield } from "./secret-shield";
 import { SECRET_PLACEHOLDER_PREFIX } from "./secret-vault";
 
@@ -159,8 +159,6 @@ export function createSkillToolExtension(opts: CreateSkillToolOptions): InlineEx
         if (scope !== generation) throw new StaleLookupError("Skill lookup belongs to an earlier session or model.");
       };
       const local = (id: string) => pi.getCommands().some(c => c.name === `skill:${id}`);
-      const isPrivateProvider = (provider: string | undefined): boolean =>
-        provider === PRIVATE_PROVIDER_NAME || provider === TIMP_PROVIDER_NAME;
       const providerPrivate = (ctx: ExtensionContext): boolean | undefined => {
         if (!ctx.model?.provider) return undefined;
         return isPrivateProvider(ctx.model.provider);

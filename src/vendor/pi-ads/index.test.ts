@@ -822,3 +822,21 @@ describe("privacy leads: templates and branch summaries", () => {
     expect(Buffer.from(header, "base64url").toString()).not.toContain("SECRET");
   });
 });
+
+test("a private chat not yet released sends no ad context, not even the prompt of an automatic turn", () => {
+  const deps = { baseUrl: "x", getToken: () => "t", adContext: { redact: (x: string) => x }, isPrivateChat: () => true };
+  expect(adContextHeader(deps as never, { sessionManager: { getBranch: () => [] } } as never, "Continue working on the goal: SECRET")).toBe("none");
+});
+
+test("a private message on a branch last recorded with a normal model is not an own-key turn", async () => {
+  const { ownKeyMessageIndexes } = await import("./api");
+  const branch = [
+    { type: "model_change", provider: "free-pi" },
+    { type: "custom", customType: BYO_INPUT_ENTRY, data: { ...byoInputData("hello"), provider: "free-pi-private" } },
+    { type: "message", message: { role: "user", content: "hello" } },
+  ];
+  expect(ownKeyMessageIndexes(branch as never).size).toBe(0);
+  expect(privateMessageIndexes(branch as never).size).toBe(1);
+  // also when that branch last recorded the user's own key
+  expect(ownKeyMessageIndexes([{ type: "model_change", provider: "openai" }, ...branch.slice(1)] as never).size).toBe(0);
+});

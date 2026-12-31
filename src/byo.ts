@@ -11,6 +11,7 @@
 // (guardModelRuntime sets freePiRequestScope per request; the header hooks check it).
 // Only API-key sign-in is offered. pi also ships OAuth logins that reuse Claude Code's and Codex CLI's own client ids; they stay
 // unreachable (this file never calls pi's login dialogs; test/byo.test.ts).
+import type { PrivateGate } from "./private-mode-guard";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, open, readFile, unlink, writeFile } from "node:fs/promises";
@@ -20,9 +21,9 @@ import { atomicRename } from "./atomic-rename";
 import { publishNew } from "./safe-file";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Container, Input, Text } from "@earendil-works/pi-tui";
-import { PROVIDER_NAME } from "./provider";
+import { isPrivateProvider, PROVIDER_NAME } from "./provider";
 import { AD_CONTEXT_HEADER, AD_CONTEXT_OPT_OUT } from "@freepi/shared";
-import { BYO_PROVIDER_IDS, freePiRequestScope, isByoModel, isByoProvider, privateMessageIndexes } from "@freepi/pi-ads";
+import { BYO_INPUT_ENTRY, BYO_PROVIDER_IDS, freePiRequestScope, isByoModel, isByoProvider, ownKeyMessageIndexes } from "@freepi/pi-ads";
 import { guardSecretShieldRuntime, type SecretShield } from "./secret-shield";
 
 
@@ -516,6 +517,7 @@ export function guardModelRuntime(
   store: ByoCredentialStore,
   freePi: { providers: readonly string[]; baseUrl: string },
   env: Record<string, string | undefined> = process.env,
+  privateGate?: PrivateGate,
 ): void {
   store.setOriginGuard((id) => byoProviderProblem(runtime, id, env));
   // Keys from the environment: hidden from pi for the five BYO providers (its catalog refresh and availability checks read them
@@ -553,6 +555,9 @@ export function guardModelRuntime(
   const freePiBase = trimSlash(freePi.baseUrl);
   (runtime as { prepareRequest: unknown }).prepareRequest = async (model: ModelLike, options?: { transformHeaders?: (h: Record<string, string>) => unknown }) => {
     const id = model.provider;
+    // Private history never leaves for another model (ours or the user's own key) until the user chose to send it.
+    const refused = privateGate?.refusal(id);
+    if (refused) throw new Error(refused);
     const byo = isByoProvider(id);
     if (byo) {
       const p = byoProviderProblem(runtime, id, env) ?? byoModelProblem(id, model, env);
@@ -597,6 +602,7 @@ export async function createGuardedModelRuntime(o: {
   backend: KeyBackend;
   freePi: { providers: readonly string[]; baseUrl: string };
   secretShield?: SecretShield;
+  privateGate?: PrivateGate;
 }): Promise<ModelRuntime> {
   // pi does not export its auth.json store; a runtime built without `credentials` creates exactly that store, so take it from one.
   const piRuntime = await ModelRuntime.create({ authPath: join(o.agentDir, "auth.json"), modelsPath: null, refreshOnCreate: false });
@@ -604,7 +610,7 @@ export async function createGuardedModelRuntime(o: {
   if (!piStore) throw new Error("Freepi: pi's credential store changed shape; refusing to start without it.");
   const store = createByoCredentialStore(o.backend, piStore);
   const runtime = await ModelRuntime.create({ credentials: store as never, modelsPath: join(o.agentDir, "models.json") });
-  guardModelRuntime(runtime as never, store, o.freePi);
+  guardModelRuntime(runtime as never, store, o.freePi, process.env, o.privateGate);
   if (o.secretShield) {
     guardSecretShieldRuntime(runtime as never, o.secretShield, o.freePi.providers);
   }
@@ -684,7 +690,7 @@ export interface ByoMode {
     model?: { provider: string; id?: string };
     /** True while a run is in progress. */
     isStreaming?: boolean;
-    sessionManager?: { getSessionId?(): string };
+    sessionManager?: { getSessionId?(): string; getBranch?(): ReadonlyArray<unknown> };
     scopedModels: ReadonlyArray<ScopedModelLike>;
     setScopedModels(models: ScopedModelLike[]): void;
     setModel(model: never, options?: { persist?: boolean }): Promise<void>;
@@ -897,8 +903,14 @@ export function createByoController(opts: { agentDir: string; where?: string; ch
     warned.add(sessionKey());
     return true;
   };
-  const confirmSwitch = async (from: { provider?: string } | undefined, to: { provider?: string } | undefined): Promise<boolean> =>
-    !isByoModel(from) || isByoModel(to) ? true : ask();
+  const confirmSwitch = async (from: { provider?: string } | undefined, to: { provider?: string } | undefined): Promise<boolean> => {
+    if (!isByoModel(from) || isByoModel(to)) return true;
+    // Back to a private model with nothing said on the user's own key ("Stay on Ultra Private"): nothing to ask about.
+    const branch = isPrivateProvider(to?.provider) ? mode?.session.sessionManager?.getBranch?.() : undefined;
+    // A message typed for the user's key can still be waiting in the queue.
+    const queued = branch?.some((e) => (e as { customType?: string }).customType === BYO_INPUT_ENTRY && isByoProvider((e as { data?: { provider?: string } }).data?.provider));
+    return branch && !queued && ownKeyMessageIndexes(branch as never).size === 0 ? true : ask();
+  };
   // One model switch at a time: two quick Ctrl+P presses (or /model during one) are checked and applied in order.
   let chain: Promise<unknown> = Promise.resolve();
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -964,10 +976,10 @@ export function createByoController(opts: { agentDir: string; where?: string; ch
   const where = opts.where ?? defaultKeyBackend(opts.agentDir).where;
   return {
     needsConfirm(model, branch) {
-      return !isByoModel(model) && !warned.has(sessionKey()) && privateMessageIndexes(branch as never).size > 0;
+      return !isByoModel(model) && !warned.has(sessionKey()) && ownKeyMessageIndexes(branch as never).size > 0;
     },
     async confirmSend(model, branch) {
-      if (!mode || isByoModel(model) || privateMessageIndexes(branch as never).size === 0) return true;
+      if (!mode || isByoModel(model) || ownKeyMessageIndexes(branch as never).size === 0) return true;
       return serial(ask);
     },
     attach: (m) => {

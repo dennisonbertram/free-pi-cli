@@ -25,7 +25,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "typebox";
 import { FUSION_ID, FUSION_PICKER_ID, type FusionIds } from "./fusion";
-import { PROVIDER_NAME } from "./provider";
+import { PROVIDER_NAME, isPrivateProvider } from "./provider";
 import {
   createSubagentCardComponent,
   createSubagentLaunchComponent,
@@ -63,7 +63,9 @@ export const REFUSAL_FALLBACK = "Subagents need credits. Run /buy-credits.";
 // ---------------------------------------------------------------------------
 
 /** Planner -> planning model for paying users; Particle stays on Particle; Fusion (virtual) -> its executor. */
-export function subagentModelId(agent: string, parentModelId: string, ids: FusionIds): string {
+export function subagentModelId(agent: string, parentModelId: string, ids: FusionIds, parentProvider?: string): string {
+  // A private parent's task text must not reach another model, the planner included.
+  if (isPrivateProvider(parentProvider)) return parentModelId;
   if (parentModelId === PARTICLE_ID) return PARTICLE_ID;
   if (agent === "planner") return ids.planner;
   if (parentModelId === ULTRAFAST_PICKER_ID) return ULTRAFAST_CATALOG_ID;
@@ -77,7 +79,7 @@ export function canResumeOn(
   current: { id: string; provider?: string },
   ids: FusionIds,
 ): boolean {
-  const nextId = subagentModelId(target.agent, current.id, ids);
+  const nextId = subagentModelId(target.agent, current.id, ids, current.provider);
   const nextProvider = nextId === current.id ? current.provider : PROVIDER_NAME;
   return nextId === target.modelId && (nextProvider === undefined || nextProvider === target.provider);
 }
@@ -538,7 +540,7 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
         const def = AGENTS[agent];
         const subSessionId = `${opts.sessionId}~sub-${alloced.n}`;
         const freeUnlimitedParent = !opts.hasCredit() && (opts.isFreeUnlimited?.(env.model.id) ?? false);
-        const modelId = freeUnlimitedParent ? env.model.id : subagentModelId(agent, env.model.id, opts.fusionIds);
+        const modelId = freeUnlimitedParent ? env.model.id : subagentModelId(agent, env.model.id, opts.fusionIds, env.model.provider);
         const provider = modelId === env.model.id ? env.model.provider : PROVIDER_NAME;
         const settingsManager = SettingsManager.inMemory(
           {

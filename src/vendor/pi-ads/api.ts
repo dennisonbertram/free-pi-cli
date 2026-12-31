@@ -24,6 +24,8 @@ export interface AdsDeps {
    * /ads/next carries the session's latest user and assistant text. `redact` is applied to each text before it is sent.
    */
   adContext?: { redact: (text: string) => string };
+  /** True while the chat holds private text the user has not chosen to send elsewhere: no text of it goes along, the prompt included. */
+  isPrivateChat?: (ctx: ExtensionContext) => boolean;
   /** CLI version, sent on /ads/next with the OS and arch so the server can describe the device to the ad network. */
   clientVersion?: string;
   /** Optional: CLI caches /me for the treatment counter (startup + /model). */
@@ -113,7 +115,7 @@ export const BYO_INPUT_ENTRY = "free-pi-byo-input";
  * message is delivered expanded by pi (agent-session.js _expandSkillCommand: `<skill name="NAME" ...>...</skill>` then the args), so
  * it is also bound by the skill name and the hash of its args.
  */
-export type ByoInputData = { hash?: string; skill?: string; args?: string; template?: boolean };
+export type ByoInputData = { hash?: string; skill?: string; args?: string; template?: boolean; /** The model it was typed for; absent in older sessions. */ provider?: string };
 export function byoInputData(text: string): ByoInputData {
   const t = text.trim();
   const m = t.match(/^\/skill:(\S+)(?:\s+([\s\S]*))?$/);
@@ -149,24 +151,42 @@ const isPrivateProvider = (provider: string | undefined): boolean =>
   isByoProvider(provider) || provider === "timp" || provider === "free-pi-private";
 
 export function privateMessageIndexes(entries: ReadonlyArray<SessionEntry>): Set<number> {
+  return markedIndexes(entries, false);
+}
+
+/**
+ * privateMessageIndexes without the private-TEE turns: only what was on the user's own key. For the question asked before
+ * those turns go to Freepi; leaving a private chat has its own dialog.
+ */
+export function ownKeyMessageIndexes(entries: ReadonlyArray<SessionEntry>): Set<number> {
+  return markedIndexes(entries, true);
+}
+
+function markedIndexes(entries: ReadonlyArray<SessionEntry>, ownKeyOnly: boolean): Set<number> {
+  const counts = ownKeyOnly ? isByoProvider : isPrivateProvider;
   const out = new Set<number>();
   let pending: number[] = [];
   let provider: string | undefined;
   // BYO / private TEE input entries not yet matched to a delivered user message, in the order they were recorded.
-  const inputs: ByoInputData[] = [];
+  const inputs: Array<ByoInputData & { other?: boolean }> = []; // other: typed for a private model while only own-key turns count
   // Queued "/template" inputs: pi expands them beyond recognition, so while one is pending every unmatched user message is private
   // (over-marking, never leaking). One is dropped once it has been used and its run has ended, or after two ended runs unused.
   const templates: Array<{ used: boolean; ends: number }> = [];
-  const summaryIds = new Set(entries.filter((e) => e.type === "custom" && e.customType === BYO_SUMMARY_ENTRY).map((e) => (e.data as { summaryId?: string } | undefined)?.summaryId));
+  // ownKey: false marks a summary of TEE turns only; a marker without it counts as own-key.
+  const isSummaryMarker = (e: SessionEntry) => e.type === "custom" && e.customType === BYO_SUMMARY_ENTRY && !(ownKeyOnly && (e.data as { ownKey?: boolean } | undefined)?.ownKey === false);
+  const summaryIds = new Set(entries.filter(isSummaryMarker).map((e) => (e.data as { summaryId?: string } | undefined)?.summaryId));
   entries.forEach((e, i) => {
     if (e.type === "model_change") provider = e.provider;
+    // The input marker is written for own-key and TEE messages alike; the model selected then says which.
     if (e.type === "custom" && e.customType === BYO_INPUT_ENTRY) {
       const data = (e.data as ByoInputData | undefined) ?? {};
-      inputs.push(data);
-      if (data.template) templates.push({ used: false, ends: 0 });
+      const typedFor = data.provider ?? provider; // /tree can leave a model selected that this branch never recorded
+      const other = ownKeyOnly && isPrivateProvider(typedFor) && !isByoProvider(typedFor);
+      inputs.push({ ...data, other });
+      if (data.template && !other) templates.push({ used: false, ends: 0 });
     }
     // A branch summary made from private turns, and the marker that records it.
-    if ((e.id !== undefined && summaryIds.has(e.id)) || (e.type === "custom" && e.customType === BYO_SUMMARY_ENTRY)) out.add(i);
+    if ((e.id !== undefined && summaryIds.has(e.id)) || isSummaryMarker(e)) out.add(i);
     const m = e.type === "message" ? e.message : undefined;
     if (!m) return;
     if (m.role === "user") {
@@ -176,6 +196,7 @@ export function privateMessageIndexes(entries: ReadonlyArray<SessionEntry>): Set
       const skill = expandedSkill(text.trim());
       let at = inputs.findIndex((x) => x.hash === hash);
       if (at === -1 && skill) at = inputs.findIndex((x) => x.skill === skill.skill && x.args === skill.args);
+      const other = at !== -1 && inputs[at]!.other === true;
       let viaTemplate = false;
       if (at === -1 && templates.length > 0) {
         viaTemplate = true;
@@ -183,13 +204,13 @@ export function privateMessageIndexes(entries: ReadonlyArray<SessionEntry>): Set
         t.used = true;
       }
       if (at !== -1) {
-        if (inputs[at]!.template) {
+        if (inputs[at]!.template && !other) {
           const k = templates.findIndex((x) => !x.used); // matched literally (an unknown /command, passed through as typed)
           if (k !== -1) templates.splice(k, 1);
         }
         inputs.splice(at, 1);
       }
-      if (at !== -1 || viaTemplate || isPrivateProvider(provider)) out.add(i);
+      if (!other && (at !== -1 || viaTemplate || counts(provider))) out.add(i);
     }
     if (m.role === "assistant" && (m as { stopReason?: string }).stopReason !== "toolUse") {
       for (let k = templates.length - 1; k >= 0; k--) {
@@ -199,7 +220,7 @@ export function privateMessageIndexes(entries: ReadonlyArray<SessionEntry>): Set
       }
     }
     if (m.role === "assistant") {
-      if (isPrivateProvider(m.provider)) {
+      if (counts(m.provider)) {
         out.add(i);
         for (const j of pending) out.add(j);
       }
@@ -236,6 +257,7 @@ export function adContextHeader(deps: AdsDeps, ctx: ExtensionContext | undefined
   if (!deps.adContext) return AD_CONTEXT_OPT_OUT;
   if (!ctx) return undefined;
   try {
+    if (deps.isPrivateChat?.(ctx)) return AD_CONTEXT_OPT_OUT;
     const out: { user?: string; assistant?: string } = {};
     const entries = ctx.sessionManager.getBranch() as unknown as SessionEntry[];
     // The new user message is not in the session yet when the hook fires, so the caller passes it in.

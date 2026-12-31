@@ -24,6 +24,8 @@ import {
   type HiveServerToHost,
 } from "@freepi/shared";
 import { createClassifier, decideToolCall } from "./hive-guard";
+import type { PrivateGate } from "./private-mode-guard";
+import { isPrivateProvider } from "./provider";
 import type { ShellSandbox } from "./shell-sandbox";
 
 const HIVE_ERRORS = new Map<string, string>(Object.entries({
@@ -56,6 +58,8 @@ export const hiveErrorText = (code: string): string => HIVE_ERRORS.get(code) ?? 
 export const hiveClosedText = (reason: string): string => HIVE_CLOSED.get(reason) ?? `Hive room closed (${reason}).`;
 
 export interface CreateHiveOptions {
+  /** In a private chat tool arguments are never sent to the classifier: the host is asked instead. */
+  privateGate?: PrivateGate;
   baseUrl: string;
   /** Reads the current JWT from the cli's credential store. May be async. */
   getToken: () => string | Promise<string>;
@@ -182,6 +186,8 @@ function wsUrl(baseUrl: string): string {
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.toString();
 }
+
+const localApproval = async () => ({ decision: "ask" as const, reason: "private chat, so only you can approve this" });
 
 export function createHiveExtension(opts: CreateHiveOptions): InlineExtension {
   const { sandbox } = opts;
@@ -485,7 +491,11 @@ export function createHiveExtension(opts: CreateHiveOptions): InlineExtension {
         ctxRef = ctx;
         const decision = await decideToolCall(
           { toolName: event.toolName, input: event.input as Record<string, unknown>, parentToolCallId: event.parentToolCallId },
-          { cwd: ctx.cwd, knownTools: opts.knownTools, classify },
+          {
+            cwd: ctx.cwd,
+            knownTools: opts.knownTools,
+            classify: isPrivateProvider(ctx.model?.provider) || opts.privateGate?.refusal(ctx.model?.provider) ? localApproval : classify,
+          },
         );
         if (decision.action === "allow") return undefined;
         if (decision.action === "deny") return block(event.toolName, decision.reason);

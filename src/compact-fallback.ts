@@ -30,6 +30,7 @@ import { contentText } from "@earendil-works/pi-ai";
 import { withoutModelPersistence } from "./default-model";
 import { COMPACT_AND_RETRY_CODES, friendlyError, friendlyRawText, parseErrorEnvelope, type ActiveLimitTracker } from "./error-notice";
 import { friendlyStatus } from "./friendly-error";
+import { isPrivateProvider } from "./provider";
 
 /** The longest unanswered request (characters) a summary carries over in full; a longer one stops the recovery. */
 const MAX_CARRIED_REQUEST_CHARS = 40_000;
@@ -48,6 +49,9 @@ export const TIGHT_RESERVE_TOKENS = 8_192;
 /** Max chunks in chunked summarization fallback so retries stay strictly bounded. */
 export const MAX_SUMMARY_CHUNKS = 3;
 const MIN_USABLE_PARTIAL_CHARS = 8;
+
+const PRIVATE_NOT_COMPACTED =
+  "Could not compact this private chat. It was not sent to another model. Run /compact to try again, or /new to start fresh. If you are out of credits, run /buy-credits.";
 
 const COMPACTION_RECOVERY_PATCHED = Symbol.for("free-pi.agent-session-compaction-recovery");
 
@@ -900,6 +904,11 @@ export function createCompactFallbackExtension(opts: CompactFallbackOptions = {}
         // Schedule after session_compact_failed returns so the failed compaction finishes unwinding
         // (and for auto-compaction, wait until agent_settled makes pi idle) before switching to a free model.
         const env = parseCompactionEnvelope(msg);
+        // A private chat is never compacted on another model: that would send its history outside the encryption.
+        if (env && COMPACT_LIMIT_CODES.has(env.code) && isPrivateProvider(ctx.model?.provider)) {
+          ctx.ui.notify(PRIVATE_NOT_COMPACTED, "warning");
+          return;
+        }
         if (env && COMPACT_LIMIT_CODES.has(env.code) && opts.freeModels) {
           const t = now();
           if (opts.limitTracker && (opts.limitTracker.isAccountLimitActive(t) || opts.limitTracker.isFreeModelLimitActive(t))) return;

@@ -38,6 +38,15 @@ const stub = () => {
 };
 
 describe("look_at_image", () => {
+  test.each(["free-pi-private", "timp"])("%s: nothing is uploaded from a private chat", async (provider) => {
+    const s = stub();
+    const { tool, cwd } = setup(s.f);
+    writeFileSync(join(cwd, "a.png"), PNG);
+    const r = await tool.execute("id", { path: "a.png", question: "What is here?" }, undefined, undefined, { model: { provider, input: ["text"] } });
+    expect(s.calls).toHaveLength(0);
+    expect(r.content[0]!.text).toContain("not sent because the chat is private");
+  });
+
   test("is allowed and registers one tool with guidelines", () => {
     const { tools, tool } = setup(stub().f);
     expect(ALLOWED_TOOL_NAMES).toContain("look_at_image");

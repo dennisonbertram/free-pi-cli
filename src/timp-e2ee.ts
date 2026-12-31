@@ -870,6 +870,13 @@ function sendJsonError(res: ServerResponse, status: number, code: string, messag
   res.end(body);
 }
 
+/** A subagent streams under its own session id; under the parent's the server refuses it as a second stream. */
+function subagentHeaders(headers: IncomingMessage["headers"]): Record<string, string> {
+  const flag = headers["x-freepi-subagent"];
+  const sid = headers["x-session-id"];
+  return typeof flag === "string" && typeof sid === "string" ? { "x-freepi-subagent": flag, "x-session-id": sid } : {};
+}
+
 /**
  * Start a per-launch loopback OpenAI-compatible blind-proxy shim on 127.0.0.1:0.
  * pi-coding-agent talks standard OpenAI completions to this shim; the shim verifies the
@@ -1023,6 +1030,7 @@ export async function startTimpE2eeProxy(opts: TimpE2eeProxyOptions): Promise<Ti
         "Content-Type": "application/json",
         Accept: upstreamStream ? "text/event-stream" : "application/json",
         ...(opts.upstreamHeaders ?? {}),
+        ...subagentHeaders(req.headers),
         [AD_CONTEXT_HEADER]: AD_CONTEXT_OPT_OUT,
         ...(upstreamToken ? { Authorization: `Bearer ${upstreamToken}` } : {}),
       };

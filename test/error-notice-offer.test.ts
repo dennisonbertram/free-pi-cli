@@ -106,6 +106,13 @@ describe("which model counts as the free one", () => {
 });
 
 describe("free-model offer on a refused prompt", () => {
+  test.each(["free-pi-private", "timp"])("%s: never offers to resend a private chat on another model", async (provider) => {
+    const h = harness({ model: { provider, id: "private-model" } });
+    await h.handlers["turn_end"]!(errTurn("model_requires_credits", "err-1"), h.ctx);
+    expect(h.selects).toEqual([]);
+    expect(h.setModels).toEqual([]);
+  });
+
   test.each(["daily_cap", "queue_wait", "rolling_cap", "premium_allowance", "model_at_capacity", "model_requires_credits"])(
     "%s: shows the limit message, then one choice to switch to the free model",
     async (code) => {

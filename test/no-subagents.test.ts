@@ -104,6 +104,8 @@ describe("closed extension list", () => {
         "free-pi-compact-fallback",
         "free-pi-docs-section",
         "free-pi-private-mode-guard",
+        "free-pi-tools-off",
+        "free-pi-tools-off-prompt",
         "free-pi-docs-tool",
         "free-pi-error-notice",
         "free-pi-upgrade-notice",

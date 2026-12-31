@@ -705,6 +705,20 @@ describe("switching from your own key to a free-pi model: warn once, then contin
     return { f, byo, sess, switches, titles };
   }
 
+  test("back to a private model with nothing said on the own key: no question", async () => {
+    const { f, sess, switches, titles } = await setup([false]);
+    const session = f.mode.session as unknown as { sessionManager: object };
+    session.sessionManager = { ...session.sessionManager, getSessionId: () => "s", getBranch: () => [{ type: "model_change", provider: "free-pi-private" }, { type: "message", message: { role: "user", content: "hi" } }] };
+    sess.model = { provider: "openai" };
+    await sess.setModel({ provider: "free-pi-private" });
+    expect(switches).toEqual(["free-pi-private"]);
+    expect(titles).toEqual([]);
+    // a message typed for the own key and still queued: asked
+    session.sessionManager = { ...session.sessionManager, getBranch: () => [{ type: "custom", customType: "free-pi-byo-input", data: { hash: "x", provider: "openai" } }] };
+    sess.model = { provider: "openai" };
+    await expect(sess.setModel({ provider: "free-pi-private" })).rejects.toThrow("Model not changed");
+  });
+
   test("the first BYO -> free-pi switch asks, a No cancels it, a Yes lets it through, and later switches do not ask again", async () => {
     const { sess, switches, titles } = await setup([false, true]);
     sess.model = { provider: "openai" };
@@ -1008,6 +1022,42 @@ describe("a resumed conversation with turns on the user's key asks before its fi
     expect(await byo.confirmSend({ provider: "openai" }, byoBranch)).toBe(true);
     expect(await byo.confirmSend({ provider: "free-pi" }, [{ type: "model_change", provider: "free-pi" }, { type: "message", message: { role: "user", content: "hi" } }])).toBe(true);
     expect(asked).toEqual([]);
+  });
+});
+
+describe("private-TEE turns are not turns on the user's own key", () => {
+  const change = (provider: string) => ({ type: "model_change", provider, modelId: "m" });
+  const marker = { type: "custom", customType: "free-pi-byo-input", data: { hash: "h" } };
+  const said = (content: string) => ({ type: "message", message: { role: "user", content } });
+  const reply = (provider: string) => ({ type: "message", message: { role: "assistant", content: "a", provider } });
+  const summary = { type: "custom", customType: "free-pi-byo-summary", data: { summaryId: "s", ownKey: false } };
+  const teeChat = (p: string) => [change(p), marker, said("one"), reply(p), marker, said("two"), reply(p), marker, said("three"), summary];
+  const ownKeyTurns = [change("openai"), marker, said("mine"), reply("openai")];
+  async function ask(model: string, branch: unknown[]) {
+    const f = fakeMode({ confirm: true });
+    let asked = 0;
+    (f.mode as unknown as Record<string, unknown>).showExtensionConfirm = async () => (asked++, false);
+    const byo = controller(tmp("byo-agent-"));
+    byo.attach(f.mode);
+    const needs = byo.needsConfirm({ provider: model }, branch);
+    const sent = await byo.confirmSend({ provider: model }, branch);
+    return { needs, sent, asked };
+  }
+
+  test.each(["free-pi-private", "timp", "free-pi"])("a TEE-only chat is never asked about an own key on %s", async (model) => {
+    for (const p of ["free-pi-private", "timp"]) expect(await ask(model, teeChat(p))).toEqual({ needs: false, sent: true, asked: 0 });
+  });
+
+  test.each(["free-pi-private", "timp", "free-pi"])("own-key turns still ask on %s, also with TEE turns around them", async (model) => {
+    for (const branch of [ownKeyTurns, [...ownKeyTurns, ...teeChat("free-pi-private")], [...teeChat("timp"), ...ownKeyTurns]]) {
+      expect(await ask(model, branch)).toEqual({ needs: true, sent: false, asked: 1 });
+    }
+  });
+
+  test("a summary of own-key turns still asks, also one marked before the marker said whose turns it held", async () => {
+    for (const data of [{ summaryId: "s", ownKey: true }, { summaryId: "s" }]) {
+      expect((await ask("free-pi", [change("free-pi"), { ...summary, data }])).asked).toBe(1);
+    }
   });
 });
 
@@ -1820,6 +1870,11 @@ describe("privacy leads: Remote/Hive prompts and /tree summaries", () => {
     await h.handlers["session_before_tree"]!({ preparation: { userWantsSummary: true, entriesToSummarize: [{ id: "f1" }] } }, h.ctx([{ type: "message", id: "f1", message: { role: "user", content: "free" } }], "openai"));
     await h.handlers["session_tree"]!({ summaryEntry: { id: "sum2" } }, {});
     expect(h.appended).toHaveLength(1);
+    // private-model turns: the summary keeps their privacy, also in a /fork that no longer holds the turns
+    const tee = [{ type: "model_change", id: "m1", provider: "free-pi-private" }, { type: "message", id: "u1", message: { role: "user", content: "secret" } }];
+    await h.handlers["session_before_tree"]!({ preparation: { userWantsSummary: true, entriesToSummarize: [{ id: "u1" }] } }, h.ctx(tee, "free-pi-private"));
+    await h.handlers["session_tree"]!({ summaryEntry: { id: "sum3" } }, {});
+    expect(h.appended.at(-1)).toEqual({ type: "free-pi-byo-summary", data: { summaryId: "sum3", ownKey: false, tee: true } });
   });
 });
 

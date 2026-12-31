@@ -55,6 +55,7 @@ let usingCachedList: (() => boolean) | undefined;
 let defaultModelId: string | undefined;
 let openBuyPage: (() => void) | undefined;
 let refreshBalances: (() => Promise<void>) | undefined;
+let refreshHealth: (() => Promise<void>) | undefined;
 
 /** Registers the catalog rows the picker may show. Called at launch with each row's provider name. */
 export function setPickerEntries(rows: Array<PickerEntry & { provider: string }>, opts?: { usingCachedList?: () => boolean; defaultId?: string }): void {
@@ -72,6 +73,11 @@ export function setPickerBuyAction(open: () => void): void {
 /** Reads the balances again when the picker opens: they change outside a turn (a purchase in the browser, the daily refill). */
 export function setPickerBalanceRefresh(refresh: () => Promise<void>): void {
   refreshBalances = refresh;
+}
+
+/** Refreshes cached route health when the picker opens: "no route" marks come from /client-version, which is otherwise only read at launch. */
+export function setPickerHealthRefresh(refresh: () => Promise<void>): void {
+  refreshHealth = refresh;
 }
 
 /** The registered catalog row for a model, if the server sent one. */
@@ -495,11 +501,13 @@ export function installModelPicker(): void {
       if (last?.list === this.filteredModels) last.key = itemKey(this.filteredModels[this.selectedIndex]);
       else arrange(this);
       if (!last) {
-        void refreshBalances?.().then(() => {
-          arranged.get(this)!.list = []; // new balances: rebuild (the buy row comes or goes) on the same highlighted row
+        void Promise.allSettled([refreshBalances?.(), refreshHealth?.()]).then(() => {
+          const state = arranged.get(this);
+          if (!state) return;
+          state.list = []; // new balances/health: rebuild (the buy row comes or goes, route marks update) on the same highlighted row
           this.updateList();
           this.tui?.requestRender?.();
-        }, () => {});
+        });
       }
     }
     origUpdate.call(this);

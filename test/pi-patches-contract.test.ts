@@ -423,6 +423,29 @@ describe("pi-coding-agent / pi-tui monkey-patch contract", () => {
     }
   });
 
+  test("opening the model picker refreshes cached route health alongside the balance refresh", async () => {
+    const { runtime } = await createRealInteractiveMode();
+    let selector: ModelSelectorComponent | undefined;
+    try {
+      installModelPicker();
+      let healthCalls = 0;
+      const { setPickerHealthRefresh } = await import("../src/model-picker");
+      setPickerHealthRefresh(async () => {
+        healthCalls += 1;
+      });
+      const fakeTui = { requestRender() {} } as unknown as ConstructorParameters<typeof ModelSelectorComponent>[0];
+      const modelRuntime = (runtime.services as { modelRuntime: ConstructorParameters<typeof ModelSelectorComponent>[2] }).modelRuntime;
+      selector = new ModelSelectorComponent(fakeTui, runtime.session.model, modelRuntime, [], () => {}, () => {});
+      await Bun.sleep(50);
+      expect(healthCalls).toBeGreaterThanOrEqual(1);
+    } finally {
+      try {
+        (selector as unknown as { dispose?: () => void } | undefined)?.dispose?.();
+      } catch {}
+      await runtime.dispose();
+    }
+  });
+
   test("real ModelSelectorComponent renders optional checkpoint and subtle cached-list notice", async () => {
     const { runtime } = await createRealInteractiveMode();
     let selector: ModelSelectorComponent | undefined;

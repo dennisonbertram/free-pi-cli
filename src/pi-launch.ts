@@ -60,7 +60,7 @@ import {
   updateResumeSkipReason,
   type UpdateResumeState,
 } from "./update-resume-on-426";
-import { fetchExactLatestVersion } from "./update-check";
+import { checkClientVersion, fetchExactLatestVersion } from "./update-check";
 import { blockUpdateMessage, detectInstallMethod } from "./update-message";
 import { createUpgradeNoticeExtension } from "./upgrade-notice";
 import { createOutputLimitExtension } from "./output-limit";
@@ -83,7 +83,7 @@ import { buyCredits, checkBigTurnInput, createFreePiCommandsExtension, createGue
 import { createCheckpointsExtension, type CheckpointsController } from "./checkpoints";
 import { createGoalModeBridge } from "./goal-mode";
 import { getToolModePath } from "./paths";
-import { installModelPicker, orderPicker, setPickerBalanceRefresh, setPickerBuyAction, setPickerEntries } from "./model-picker";
+import { installModelPicker, orderPicker, setPickerBalanceRefresh, setPickerBuyAction, setPickerEntries, setPickerHealthRefresh } from "./model-picker";
 import { createHeaderExtension, FREE_LABEL, freeModelBase } from "./header";
 import type { ChangelogEntry } from "./changelog";
 import type { WhatsNewCardSpec } from "./whats-new";
@@ -395,7 +395,7 @@ export function timpTargetsFor(models: CatalogModel[]): TimpModelTarget[] {
 }
 
 /** The completely free models the server is serving (it labels them FREE_LABEL), main section first in the server's order. */
-export function freeCatalogModels(opts: LaunchOptions): Array<{ provider: string; id: string; unavailable?: boolean }> {
+export function freeCatalogModels(opts: LaunchOptions): Array<{ provider: string; id: string; unavailable?: boolean; healthy?: boolean }> {
   const candidates = (opts.models ?? [])
     .filter((m) => m.section !== "private" && !m.promo_until && (m.access === "free_unlimited" || m.name.includes(FREE_LABEL)));
   const main = candidates.filter((m) => m.section !== "defense");
@@ -404,21 +404,27 @@ export function freeCatalogModels(opts: LaunchOptions): Array<{ provider: string
     provider: m.section === "defense" ? DEFENSE_PROVIDER_NAME : PROVIDER_NAME,
     id: m.id,
     ...(m.unavailable ? { unavailable: true } : {}),
+    ...(m.healthy !== undefined ? { healthy: m.healthy } : {}),
   }));
 }
 
 /** Main-section models usable under the free daily allowance (used for paid-model refusals when no free_unlimited model is listed). */
-export function allowanceCatalogModels(opts: LaunchOptions): Array<{ provider: string; id: string; unavailable?: boolean }> {
+export function allowanceCatalogModels(opts: LaunchOptions): Array<{ provider: string; id: string; unavailable?: boolean; healthy?: boolean }> {
   return (opts.models ?? [])
     .filter((m) => m.access === "free" && m.section !== "defense" && m.section !== "private")
-    .map((m) => ({ provider: PROVIDER_NAME, id: m.id, ...(m.unavailable ? { unavailable: true } : {}) }));
+    .map((m) => ({ provider: PROVIDER_NAME, id: m.id, ...(m.unavailable ? { unavailable: true } : {}), ...(m.healthy !== undefined ? { healthy: m.healthy } : {}) }));
 }
 
-/** Models usable for compaction fallback: free_unlimited first, then any regular free-allowance main model when none is unlimited. */
+/** Models usable for compaction fallback: free_unlimited first, then any regular free-allowance main model when none is unlimited. Healthy routes first. */
 export function compactFreeModels(opts: LaunchOptions): Array<{ provider: string; id: string }> {
-  const unlimited = freeCatalogModels(opts).filter((m) => !m.unavailable).map(({ provider, id }) => ({ provider, id }));
+  const usable = (list: Array<{ provider: string; id: string; unavailable?: boolean; healthy?: boolean }>) => {
+    const available = list.filter((m) => !m.unavailable);
+    const healthy = available.filter((m) => m.healthy !== false);
+    return (healthy.length > 0 ? healthy : available).map(({ provider, id }) => ({ provider, id }));
+  };
+  const unlimited = usable(freeCatalogModels(opts));
   if (unlimited.length > 0) return unlimited;
-  return allowanceCatalogModels(opts).filter((m) => !m.unavailable).map(({ provider, id }) => ({ provider, id }));
+  return usable(allowanceCatalogModels(opts));
 }
 
 // The exact, closed set of tool names the shipped distro ever
@@ -583,7 +589,8 @@ export function buildSettingsManager(
     : saved && !isUnavailable && (known.get(saved.provider)?.has(saved.model) || byoDefault)
       ? saved
       : undefined;
-  const fallbackModelId = (models.find((m) => !m.unavailable) ?? models[0])!.id;
+  // Prefer a route the server reports healthy; a known-dead route is a last resort only (#65).
+  const fallbackModelId = (models.find((m) => !m.unavailable && m.healthy !== false) ?? models.find((m) => !m.unavailable) ?? models[0])!.id;
   if (saved && !start) {
     if ((opts.models && opts.models.length > 0) || isByoProvider(saved.provider)) {
       clearSavedDefaultModel(opts.agentDir);
@@ -1230,7 +1237,7 @@ export function buildRuntimeOptions(
 
   const modelDisplayName = (id: string) => opts.models?.find((m) => m.id === id)?.display_name ?? pickerModelName(opts, id, PROVIDER_NAME) ?? id;
   // One-time GLM reset, on a new session with a served list; a resumed session keeps its model, so it waits for the next new one.
-  const startModel = models.find((m) => !m.unavailable);
+  const startModel = models.find((m) => !m.unavailable && m.healthy !== false) ?? models.find((m) => !m.unavailable);
   if (!opts.session && opts.models?.length && startModel && resetSavedGlmDefault(opts.agentDir, startModel.id)) {
     opts.startupNotes?.push(`GLM 5.3 Flash has limited capacity, so you're starting on ${modelDisplayName(startModel.id)}. Use /model to switch back.`);
   }
@@ -1767,6 +1774,12 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     // Health flags come from the already-fetched /client-version payload (sync).
     seedModelHealthCache(opts.models ?? []);
     setPickerEntries(pickerRows(opts), { usingCachedList: opts.listIsSaved, defaultId: opts.models?.[0]?.id });
+    setPickerHealthRefresh(async () => {
+      // Route health comes from /client-version; refresh it when /model opens so the picker's
+      // "no route" marks and the next health-aware fallback reflect the server now.
+      const fresh = await checkClientVersion(opts.baseUrl, CLI_VERSION, fetch, auth.getJwt()).catch(() => undefined);
+      if (fresh?.models) seedModelHealthCache(fresh.models);
+    });
     installModelPicker();
     const scopedModels = pickerScopeFor(services.modelRuntime, opts, (await byoScopedModels(services.modelRuntime as never, opts.agentDir)) as never);
     return {

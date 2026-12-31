@@ -5,7 +5,7 @@
 // CLI and MCP. Local state is <agentDir>/agent-drive.json (0600). No key or token ever appears in tool output or a notice.
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, link, lstat, mkdir, open, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
@@ -14,6 +14,7 @@ import { AgentDriveApiError, AgentDriveClient, DriveCryptoError, decodeDriveKey,
 import { plaintextSize } from "@dennisonbertram/agent-drive/crypto";
 import { atomicRename } from "./atomic-rename";
 import { friendlyStatus, friendlyThrown } from "./friendly-error";
+import { publishNew, sameFile } from "./safe-file";
 
 export const AGENT_DRIVE_SAVE_TOOL = "agent_drive_save";
 export const AGENT_DRIVE_GET_TOOL = "agent_drive_get";
@@ -216,7 +217,7 @@ export async function readDriveState(path: string): Promise<DriveState | null> {
   return parsed;
 }
 
-/** Atomic 0600 write. `onlyIfMissing` publishes with link(), so two terminals provisioning at once keep one key. */
+/** Atomic 0600 write. `onlyIfMissing` never replaces a file, so two terminals provisioning at once keep one key. */
 async function writeDriveState(path: string, state: DriveState, onlyIfMissing = false): Promise<"written" | "exists"> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = join(dirname(path), `.agent-drive.json.${randomUUID()}`);
@@ -231,11 +232,13 @@ async function writeDriveState(path: string, state: DriveState, onlyIfMissing = 
   try {
     if (onlyIfMissing) {
       try {
-        await link(tmp, path);
+        await publishNew(tmp, path);
       } catch (e) {
         if (errorCode(e) === "EEXIST") return "exists";
         throw e;
       }
+      const published = await open(path, "r+");
+      await published.sync().finally(() => published.close()); // where hard links are refused, `path` is a new copy
     } else {
       const cur = await lstat(path).catch(() => null);
       if (cur && !cur.isFile()) throw new Error(`${path} is not a regular file`);
@@ -538,8 +541,8 @@ export async function saveFile(o: AgentDriveOptions, cwd: string, p: { local_pat
     const st = await handle.stat();
     if (!st.isFile()) return { ok: false, text: `${p.local_path} is not a file. Nothing was saved.` };
     if (st.size > MAX_FILE_BYTES) return { ok: false, text: `${p.local_path} is larger than ${fmtBytes(MAX_FILE_BYTES)}. Nothing was saved.` };
-    const now = await realpath(real).then((r) => stat(r).then((x) => ({ r, x }))).catch(() => null);
-    if (!now || !inside(root, now.r) || now.x.ino !== st.ino || now.x.dev !== st.dev) return OUTSIDE;
+    const now = await realpath(real).then((r) => stat(r, { bigint: true }).then((x) => ({ r, x }))).catch(() => null);
+    if (!now || !inside(root, now.r) || !sameFile(await handle.stat({ bigint: true }), now.x)) return OUTSIDE;
     bytes = new Uint8Array(await handle.readFile());
     if (bytes.byteLength > MAX_FILE_BYTES) return { ok: false, text: `${p.local_path} is larger than ${fmtBytes(MAX_FILE_BYTES)}. Nothing was saved.` };
   } finally {
@@ -594,7 +597,7 @@ export async function getFile(o: AgentDriveOptions, cwd: string, p: { remote_pat
       if (p.overwrite === true) await atomicRename(tmp, final);
       else {
         try {
-          await link(tmp, final); // fails if a file appeared meanwhile: never replaced without overwrite
+          await publishNew(tmp, final); // fails if a file appeared meanwhile: never replaced without overwrite
         } catch (e) {
           if (errorCode(e) === "EEXIST") return { ok: false, text: `${p.local_path} already exists. Pass overwrite: true to replace it. Nothing was written.` };
           throw e;

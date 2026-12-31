@@ -7,6 +7,7 @@
 // - Tier 2 (24-bit truecolor): framed half-block live-rotatable viewport.
 // - Tier 3 (16-color / NO_COLOR / narrow): framed geometry metadata fallback.
 import { sanitizeLabel } from "./media-label";
+import { sameFile } from "./safe-file";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
@@ -541,8 +542,7 @@ export function loadLocalMesh(cwd: string, filePath: string): { ok: true; mesh: 
     const realPath = realpathSync(candidate);
     if (isOutside(realRoot, realPath)) return { ok: false, reason: "outside_allowed_roots" };
     const st = fstatSync(fd);
-    const at = statSync(realPath);
-    if (st.dev !== at.dev || st.ino !== at.ino || !st.isFile() || st.size === 0 || st.size > MAX_3D_BYTES) {
+    if (!sameFile(fstatSync(fd, { bigint: true }), statSync(realPath, { bigint: true })) || !st.isFile() || st.size === 0 || st.size > MAX_3D_BYTES) {
       return { ok: false, reason: "size_out_of_bounds" };
     }
     const data = Buffer.alloc(st.size);

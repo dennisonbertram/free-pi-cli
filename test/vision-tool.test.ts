@@ -257,7 +257,6 @@ describe("look_at_image stats before it opens", () => {
     const target = join(realpathSync(cwd), "a.png");
     // The stat before open sees a regular file; the descriptor the open gets
     // back is then a non-regular file (the simulated FIFO swap).
-    const realStat = statSync(target);
     let flags: number | string | undefined;
     const fs: VisionFs = {
       ...real,
@@ -265,7 +264,7 @@ describe("look_at_image stats before it opens", () => {
         flags = f;
         return openSync(p, f as number);
       }) as typeof openSync,
-      fstatSync: ((_fd: number) => ({ ...realStat, isFile: () => false })) as unknown as typeof fstatSync,
+      fstatSync: ((_fd: number, o?: { bigint: true }) => ({ ...statSync(target, o), isFile: () => false })) as unknown as typeof fstatSync,
     };
     expect(load(cwd, "a.png", fs)).toEqual({ ok: false, text: "a.png is not a file." });
     expect(typeof flags).toBe("number");

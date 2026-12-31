@@ -13,10 +13,11 @@
 // unreachable (this file never calls pi's login dialogs; test/byo.test.ts).
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, link, mkdir, open, readFile, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, readFile, unlink, writeFile } from "node:fs/promises";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { atomicRename } from "./atomic-rename";
+import { publishNew } from "./safe-file";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Container, Input, Text } from "@earendil-works/pi-tui";
 import { PROVIDER_NAME } from "./provider";
@@ -303,7 +304,7 @@ export async function withFileLock<T>(lockPath: string, fn: () => Promise<T>, ti
         if (await atomicRename(lockPath, aside).then(() => true, () => false)) {
           const moved = await readFile(aside, "utf8").catch(() => undefined);
           // Someone else's live lock was moved by mistake (it replaced the stale one meanwhile): put it back.
-          if (moved !== seen) await link(aside, lockPath).catch(() => {});
+          if (moved !== seen) await publishNew(aside, lockPath).catch(() => {});
           await unlink(aside).catch(() => {});
         }
         continue;

@@ -47,7 +47,8 @@ const grabbing = <T extends { openSync: typeof openSync }>(base: T, grab: (fd: n
 // then comes up short — the case the readSync loop exists for.
 const inflating = <T extends { fstatSync: typeof fstatSync }>(base: T, extra: number): T => {
   const fs = { ...base };
-  fs.fstatSync = ((fd: number) => {
+  fs.fstatSync = ((fd: number, o?: { bigint?: boolean }) => {
+    if (o?.bigint) return fstatSync(fd, { bigint: true }); // the identity check reads exact dev/ino
     const s = fstatSync(fd);
     return { ...s, size: s.size + extra, isFile: () => s.isFile() };
   }) as unknown as typeof fstatSync;

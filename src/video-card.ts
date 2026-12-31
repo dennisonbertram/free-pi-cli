@@ -5,6 +5,7 @@
 //   3. Clean framed metadata card when ffmpeg is unavailable or images are disabled
 // Clicking the card opens the vetted local video in the OS native player (disabled over SSH).
 import { sanitizeLabel } from "./media-label";
+import { sameFile } from "./safe-file";
 import { execFileSync, spawn } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
@@ -97,8 +98,7 @@ export function validateLocalVideo(
       return { ok: false, reason: "outside_allowed_roots" };
     }
     const st = fstatSync(fd);
-    const at = statSync(realPath);
-    if (st.dev !== at.dev || st.ino !== at.ino || !st.isFile()) {
+    if (!sameFile(fstatSync(fd, { bigint: true }), statSync(realPath, { bigint: true })) || !st.isFile()) {
       return { ok: false, reason: "not_a_file" };
     }
     if (st.size === 0 || st.size > MAX_VIDEO_BYTES) {

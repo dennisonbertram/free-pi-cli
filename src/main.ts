@@ -15,6 +15,7 @@ import { clearJwt, loadCredentials } from "./credentials";
 import { resolveBaseUrl } from "./env";
 import { runLogout } from "./logout";
 import { runFreePiMcp } from "./mcp-command";
+import { runTimpCli } from "./timp-command";
 import { getConfigPath, getCredentialsPath, getFreePiAgentDir } from "./paths";
 import { startGravityPixel } from "./gravity-pixel";
 import { getSessionDir, launchPi } from "./pi-launch";
@@ -91,6 +92,14 @@ async function main(): Promise<void> {
       error: (line) => console.error(line),
     });
     process.exit(mcpCode);
+  }
+
+  if (command.kind === "timp") {
+    const timpCode = await runTimpCli(command.args, {
+      log: (line) => console.log(line),
+      error: (line) => console.error(line),
+    });
+    process.exit(timpCode);
   }
 
   const baseUrl = resolveBaseUrl();

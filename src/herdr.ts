@@ -307,7 +307,7 @@ export function readHerdrVersion(
         if (out.length > 256) out = out.slice(0, 256);
       });
       child.on("error", () => done());
-      child.on("exit", () => done(out.trim() || undefined));
+      child.on("close", () => done(out.trim() || undefined));
     } catch {
       done();
     }

@@ -178,6 +178,8 @@ export function scanSecretSpans(text: string): SecretSpan[] {
     const prev = merged[merged.length - 1];
     if (!prev || span.start >= prev.end) {
       merged.push(span);
+    } else {
+      prev.end = Math.max(prev.end, span.end); // a secret that runs past the one it starts in: cover its tail too
     }
   }
   return merged;

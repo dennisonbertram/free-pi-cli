@@ -63,7 +63,18 @@ export async function listAndroidDevices(
       const modelMatch = /\bmodel:(\S+)/.exec(m[2] ?? "");
       const name = modelMatch ? modelMatch[1]!.replace(/_/g, " ") : serial;
       bootedNames.add(name);
-      out.push({ platform: "android", id: serial, name, state: "booted" });
+      let avd: string | undefined;
+      if (serial.startsWith("emulator-")) {
+        // The model name is not the AVD name; ask the emulator which AVD it is running.
+        try {
+          const res = await exec(adbBin, ["-s", serial, "emu", "avd", "name"], { timeout: 3_000 });
+          avd = String(res.stdout).split("\n")[0]!.trim() || undefined;
+          if (avd) bootedNames.add(avd);
+        } catch {
+          // keep the model name only
+        }
+      }
+      out.push({ platform: "android", id: serial, name, state: "booted", ...(avd ? { avd } : {}) });
     }
   } catch {
     // adb unavailable or not started

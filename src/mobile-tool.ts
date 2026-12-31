@@ -201,7 +201,7 @@ export function createMobileDeviceToolExtension(opts: CreateMobileDeviceToolOpti
           if (params.action === "boot") {
             const devices = await discover();
             const target = params.device
-              ? devices.find((d) => d.id === params.device || d.name.toLowerCase() === params.device!.toLowerCase())
+              ? devices.find((d) => d.id === params.device || d.avd === params.device || d.name.toLowerCase() === params.device!.toLowerCase())
               : devices.find((d) => d.state === "booted") ?? devices[0];
             if (!target) {
               return fail("No matching iOS simulator or Android AVD found. Run mobile_device with action 'status' to see available devices.");
@@ -221,7 +221,7 @@ export function createMobileDeviceToolExtension(opts: CreateMobileDeviceToolOpti
           const booted = devices.filter((d) => d.state === "booted");
           let active: MobileDeviceInfo | undefined;
           if (params.device) {
-            active = booted.find((d) => d.id === params.device || d.name.toLowerCase() === params.device!.toLowerCase());
+            active = booted.find((d) => d.id === params.device || d.avd === params.device || d.name.toLowerCase() === params.device!.toLowerCase());
             if (!active) return fail(`Device '${params.device}' is not booted. Boot it first or run action 'status'.`);
           } else if (booted.length === 1) {
             active = booted[0];

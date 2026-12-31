@@ -3,15 +3,17 @@
 // premium (a `premium_only` model, billed even with allowance left). `ask` is the default; strict
 // `{"spendBonusCredits": true}` in ~/.free-pi/config.json is `auto` (cli-config.ts). Any failure — the /me read, the
 // select, an exception in the caller — sends without asking: this guard never blocks a turn because of its own failure.
+import { accessNow } from "./model-picker";
 import { DEFENSE_PROVIDER_NAME, PRIVATE_PROVIDER_NAME, type CatalogModel } from "./provider";
 import { ULTRAFAST_CATALOG_ID, ULTRAFAST_LEGACY_PICKER_ID, ULTRAFAST_PICKER_ID } from "./ultrafast";
 
 export type SpendMode = "ask" | "auto";
 
 export const USE_THEM = "Use them";
+export const BUY_MORE_CREDITS = "Buy more Premium credits";
 export const NOT_NOW = "Not now";
 export const ALWAYS_USE_THEM = "Always use them (don't ask again)";
-export const SAVED_CREDITS_OPTIONS: string[] = [USE_THEM, NOT_NOW, ALWAYS_USE_THEM];
+export const SAVED_CREDITS_OPTIONS: string[] = [USE_THEM, BUY_MORE_CREDITS, NOT_NOW, ALWAYS_USE_THEM];
 
 export const AUTO_NOTIFY = "Saved credits will be used without asking. /spend-bonus-credits ask turns the question back on.";
 export const AUTO_SAVE_FAILED_NOTIFY = "Could not save that setting, so you will be asked again next time.";
@@ -41,7 +43,7 @@ export function savedCreditsAtStake(access: string | undefined, balances: SavedC
 }
 
 export interface SavedCreditsCheck {
-  decision: "send" | "cancel";
+  decision: "send" | "cancel" | "buy";
   /** "Always use them" was picked: the write outcome (false = the save failed). Absent otherwise. */
   savedAlways?: boolean;
 }
@@ -82,7 +84,7 @@ export function createSavedCreditsGuard(opts: {
       // The ultrafast picker ids are virtual aliases of one catalog row (ultrafast.ts); ask on that row's access.
       const catalogId = model.id === ULTRAFAST_PICKER_ID || model.id === ULTRAFAST_LEGACY_PICKER_ID ? ULTRAFAST_CATALOG_ID : model.id;
       const entry = opts.models().find((m) => m.id === catalogId);
-      const access = entry?.access;
+      const access = entry && accessNow(entry);
       if (!entry || (access !== "free" && access !== "premium_only")) return send;
       let savedList = false;
       try {
@@ -110,14 +112,17 @@ export function createSavedCreditsGuard(opts: {
       if (atStake <= 0) return send;
       const left = atStake.toLocaleString("en-US");
       const title = savedList
-        ? `We couldn't confirm current prices. This message may use your paid credits (${left} left). Use them?`
+        ? `We couldn't confirm current prices. This message may use your Premium credits (${left} Premium credits left). Use them?`
         : access === "free"
-          ? `Today's free credits are used up. This message will use the credits you bought or were given (${left} left). Use them?`
-          : `${entry.display_name ?? entry.name} uses premium credits, not the daily free credits (${left} left). Use them?`;
+          ? `Today's free credits are used up. This message will use your saved credits (${left} saved credits left). Use them?`
+          : `${entry.display_name ?? entry.name} requires Premium credits (you have ${left} Premium credits left; daily free credits don't apply). Use them?`;
       const answer = await select(title, SAVED_CREDITS_OPTIONS);
       if (answer === USE_THEM) {
         accepted.add(askKey);
         return { decision: "send" };
+      }
+      if (answer === BUY_MORE_CREDITS) {
+        return { decision: "buy" };
       }
       if (answer === ALWAYS_USE_THEM) {
         let saved = false;

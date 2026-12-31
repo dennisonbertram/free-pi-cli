@@ -40,6 +40,7 @@ import {
   TERMS_URL,
 } from "../src/commands";
 import {
+  BUY_MORE_CREDITS,
   createSavedCreditsGuard,
   NOT_NOW,
   SPEND_BONUS_DESCRIPTION,
@@ -1225,7 +1226,12 @@ describe("saved-credits input handler", () => {
   type InputHandler = (event: unknown, ctx: unknown) => Promise<{ action: string }>;
 
   /** Wires the commands extension and records the pi.on handlers it registers, in registration order. */
-  function wire(opts: { savedCredits?: SavedCreditsGuard; bigTurn?: BigTurnGuard }) {
+  function wire(opts: {
+    savedCredits?: SavedCreditsGuard;
+    bigTurn?: BigTurnGuard;
+    fetchImpl?: typeof fetch;
+    openBrowserImpl?: (url: string) => void;
+  }) {
     const handlers: Array<{ name: string; handler: InputHandler }> = [];
     const ext = createFreePiCommandsExtension({ baseUrl: "https://api.test", getToken: () => "t", ...opts });
     (ext as unknown as { factory: (pi: unknown) => void }).factory({
@@ -1282,6 +1288,22 @@ describe("saved-credits input handler", () => {
     const inputs = wire({ savedCredits: premiumGuard() }).filter((h) => h.name === "input");
     const { ctx } = inputCtx(USE_THEM);
     expect(await inputs[0]!.handler({ text: "draft message" }, ctx)).toEqual({ action: "continue" });
+  });
+
+  test('"Buy more Premium credits" restores editor text, opens buy page, and returns handled', async () => {
+    const opened: string[] = [];
+    const inputs = wire({
+      savedCredits: premiumGuard(),
+      fetchImpl: fakeFetch(() => Response.json({ buy_url: "https://freepi.ai/buy?test=1" })),
+      openBrowserImpl: (u) => {
+        opened.push(u);
+      },
+    }).filter((h) => h.name === "input");
+    const { ctx, edits, notes } = inputCtx(BUY_MORE_CREDITS);
+    expect(await inputs[0]!.handler({ text: "draft message" }, ctx)).toEqual({ action: "handled" });
+    expect(edits).toEqual(["draft message"]);
+    expect(opened).toEqual(["https://freepi.ai/buy?test=1"]);
+    expect(notes.some((n) => n.msg.includes("https://freepi.ai/buy?test=1"))).toBe(true);
   });
 
   test("a message queued while a run streams (streamingBehavior set) returns continue without calling the guard", async () => {

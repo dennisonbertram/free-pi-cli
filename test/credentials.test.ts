@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync } from "node:fs";
 import { mkdir, open, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -219,5 +219,19 @@ describe("credentials lock — replace and logout are atomic against other termi
     await saveJwt(path, "new", { replaceToken: "old" });
     expect(await loadJwt(path)).toBe("new");
     expect(existsSync(`${path}.lock`)).toBe(false);
+  });
+
+  test("a stale lock that cannot be removed gives up at the deadline instead of spinning", async () => {
+    const path = join(mkdtempSync(join(tmpdir(), "free-pi-cred-lock-")), "credentials.json");
+    await mkdir(`${path}.lock`); // unlink on a directory always fails
+    const past = new Date(Date.now() - 60_000);
+    await utimes(`${path}.lock`, past, past);
+    let now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => (now += 1_000));
+    try {
+      await expect(saveJwt(path, "new")).rejects.toThrow("credentials are locked");
+    } finally {
+      clock.mockRestore();
+    }
   });
 });

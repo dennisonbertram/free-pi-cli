@@ -17,7 +17,7 @@ import {
   resetModelHealthCacheForTests,
   seedModelHealthCache,
 } from "../src/model-health-cache";
-import { formatPickerRow, type PickerEntry } from "../src/model-picker";
+import { pickerCard } from "../src/model-picker";
 import { PROVIDER_NAME } from "../src/provider";
 
 const envelope = (status: number, code: string, message: string, extra: Record<string, unknown> = {}) =>
@@ -304,7 +304,7 @@ describe("picker health cache never blocks startup", () => {
     expect(cachedModelHealth("unknown")).toBeUndefined();
     refreshModelHealthInBackground(() => new Promise(() => {}));
     expect(Date.now() - started).toBeLessThan(50);
-    expect(formatPickerRow({ id: "kimi-k2.5", display_name: "Kimi", access: "premium_only", healthy: false } satisfies PickerEntry, { selected: false, current: false })).toContain("no route");
+    expect(pickerCard({ id: "kimi-k2.5", display_name: "Kimi", access: "premium_only" }, undefined).body.join(" ")).toContain("Not answering right now");
     resetModelHealthCacheForTests();
   });
 });

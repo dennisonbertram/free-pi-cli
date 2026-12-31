@@ -33,6 +33,9 @@ export const WHATS_NEW_WIDGET = "freepi-whats-new";
 export const COMPACTION_NOTE =
   "◇ Long conversation: earlier steps were summarized to keep replies fast. Some models summarize sooner than others.";
 
+export const CONSENT_NOTICE_LINE =
+  "By using Freepi, you consent to our Terms (/tos) and Privacy Policy (/privacy-policy).";
+
 /** Text for /help, grouped into scannable sections. */
 export function helpLines(registered: ReadonlyArray<{ name: string; description?: string }> = []): string[] {
   const sections: Array<{ title: string; rows: CommandRow[] }> = [
@@ -147,6 +150,25 @@ function truncate(text: string, maxWidth: number): string {
   return `${text.slice(0, maxWidth - 1)}…`;
 }
 
+function wrapWords(text: string, maxWidth: number): string[] {
+  if (maxWidth <= 0) return [];
+  if (text.length <= maxWidth) return [text];
+  const lines: string[] = [];
+  let current = "";
+  for (const word of text.split(" ")) {
+    if (!current) {
+      current = word.length <= maxWidth ? word : truncate(word, maxWidth);
+    } else if (current.length + 1 + word.length <= maxWidth) {
+      current += ` ${word}`;
+    } else {
+      lines.push(current);
+      current = word.length <= maxWidth ? word : truncate(word, maxWidth);
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
 /**
  * One-line header: `›π free-pi v0.6.15 · 🔥 Particle · Free Unlimited: limited time`, or
  * `›π free-pi v0.6.15 · Claude Haiku 5.5` for a model that is not free. `width` is applied
@@ -177,6 +199,11 @@ export function headerLines(
   const lines = [line];
   // A long folder keeps its end (the project and branch), not its start.
   if (place && inner > 0) lines.push(theme.fg("dim", fitTail(place, inner)));
+  if (inner > 0) {
+    for (const noticeLine of wrapWords(CONSENT_NOTICE_LINE, inner)) {
+      lines.push(theme.fg("dim", noticeLine));
+    }
+  }
   if (updateLatest) lines.push(...updateBannerLines(theme, updateLatest, width));
   // pi indents its own header and widget lines by one column; match it.
   return lines.map((l) => (l === "" ? l : ` ${l}`));

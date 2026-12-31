@@ -51,11 +51,11 @@ describe("CONSENT_VERSION and CONSENT_TEXT (short screen; version stays 4)", () 
     expect(CONSENT_VERSION).toBe("4");
   });
 
-  test("is the plain four-line screen: free in exchange for ads and training, accept or don't use it", () => {
+  test("is the plain four-line screen: free in exchange for ads and training, consenting to Terms and Privacy Policy", () => {
     expect(CONSENT_TEXT).toBe(
       [
         "Freepi is free. In exchange, we show you ads and may train on your data.",
-        "If you want to use Freepi, you accept that. If you don't, don't use it.",
+        "By using Freepi, you consent to our Terms of Service and Privacy Policy. If you don't, don't use it.",
         "You must be at least 13 in the US, 16 in the EEA/UK, or 18 elsewhere.",
         "Terms: https://freepi.ai/terms   Privacy: https://freepi.ai/privacy",
       ].join("\n"),

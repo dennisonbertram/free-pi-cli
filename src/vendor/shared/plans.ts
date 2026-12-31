@@ -1,7 +1,7 @@
-// Subscription plans (Verified $1 / Pro $9 / Max $49; legacy 'mini' kept resolvable for compatibility).
+// Subscription plans (Verified $1 / Pro $9 / Max $49; API $5 Inference API; legacy 'mini' kept resolvable).
 // Money is decimal strings (billed USD at 0312 markups, $1 = 10,000 credits) and integer cents; never floats.
 
-export type SubscriptionPlanId = "verified" | "mini" | "pro" | "max";
+export type SubscriptionPlanId = "verified" | "mini" | "pro" | "max" | "api";
 
 export interface SubscriptionPlan {
   readonly id: SubscriptionPlanId;
@@ -51,6 +51,18 @@ export const SUBSCRIPTION_PLANS: readonly SubscriptionPlan[] = [
   },
 ] as const;
 
+/** Inference API plan: offered via subscribe?plan=api, not the CLI buy picker (SUBSCRIPTION_PLANS). */
+export const API_PLAN: SubscriptionPlan = {
+  id: "api",
+  name: "API",
+  rank: 0,
+  priceCents: 500,
+  priceUsd: "5.00",
+  adFree: false,
+  monthlyBilledUsd: "5.000000",
+  cap5hBilledUsd: "5.000000",
+};
+
 const LEGACY_PLANS: readonly SubscriptionPlan[] = [
   {
     id: "mini",
@@ -64,12 +76,12 @@ const LEGACY_PLANS: readonly SubscriptionPlan[] = [
   },
 ] as const;
 
-const ALL_PLANS: readonly SubscriptionPlan[] = [...SUBSCRIPTION_PLANS, ...LEGACY_PLANS];
+const ALL_PLANS: readonly SubscriptionPlan[] = [...SUBSCRIPTION_PLANS, API_PLAN, ...LEGACY_PLANS];
 
 export const AD_FREE_PLAN_IDS: readonly SubscriptionPlanId[] = SUBSCRIPTION_PLANS.filter((p) => p.adFree).map((p) => p.id);
 
 export function isSubscriptionPlanId(value: string | null | undefined): value is SubscriptionPlanId {
-  return value === "verified" || value === "mini" || value === "pro" || value === "max";
+  return value === "verified" || value === "mini" || value === "pro" || value === "max" || value === "api";
 }
 
 export function planById(id: string | null | undefined): SubscriptionPlan | undefined {

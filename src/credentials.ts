@@ -100,8 +100,7 @@ async function withCredentialsLock<T>(credentialsPath: string, fn: () => Promise
     const age = await stat(lockPath).then((s) => Date.now() - s.mtimeMs, () => 0);
     if (age > LOCK_STALE_MS) {
       // ponytail: two terminals taking over the same stale lock can both unlink; needs a crashed holder plus a tie.
-      await unlink(lockPath).catch(() => {});
-      continue;
+      if (await unlink(lockPath).then(() => true, () => false)) continue;
     }
     if (Date.now() > deadline) throw new Error(`credentials are locked by another Freepi (${lockPath}); try again`);
     await new Promise((r) => setTimeout(r, 25));

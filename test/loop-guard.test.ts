@@ -13,6 +13,7 @@ import {
   createLoopGuardExtension,
   DEFAULT_MAX_AUTONOMOUS_COMPACTIONS,
   DEFAULT_MAX_AUTONOMOUS_TURNS,
+  DEFAULT_MAX_SUBAGENT_TURNS,
   LOOP_BYPASS_OPTION,
   LOOP_GUARD_ENV_COMPACTIONS,
   LOOP_GUARD_ENV_DISABLE,
@@ -21,6 +22,8 @@ import {
   LOOP_STOP_OPTION,
   loopContinueOption,
   resolveLoopLimits,
+  SUBAGENT_WRAP_UP_REASON,
+  SUBAGENT_WRAP_UP_TURNS,
   type LoopGuardOptions,
   type LoopTripInfo,
 } from "../src/loop-guard";
@@ -150,6 +153,33 @@ describe("free-pi-loop-guard extension: consecutive turns circuit-breaker", () =
       block: true,
       terminate: true,
     });
+  });
+
+  test("a subagent gets 100 turns, not 40, and the turns setting still applies to it", () => {
+    expect(resolveLoopLimits({ subagent: true, env: {} }).maxTurns).toBe(DEFAULT_MAX_SUBAGENT_TURNS);
+    expect(DEFAULT_MAX_SUBAGENT_TURNS).toBe(100);
+    expect(resolveLoopLimits({ subagent: true, env: { [LOOP_GUARD_ENV_TURNS]: "12" } }).maxTurns).toBe(12);
+  });
+
+  test("a subagent at the limit is told to report, not aborted, and is aborted only if it keeps calling tools", async () => {
+    const h = setup({ maxTurns: 3, subagent: true, terminal: false });
+    const call = () => h.handlers["tool_call"]!({ type: "tool_call", toolName: "bash" }, h.ctx);
+    for (let i = 0; i < 2; i++) await h.handlers["turn_end"]!(toolTurn(), h.ctx);
+    expect(call()).toBeUndefined();
+
+    await h.handlers["turn_end"]!(toolTurn(), h.ctx);
+    expect(h.aborts()).toBe(0);
+    // Blocked without terminate: the model reads the reason and writes its report.
+    expect(call()).toEqual({ block: true, reason: SUBAGENT_WRAP_UP_REASON });
+    await h.handlers["turn_end"]!(stopTurn(), h.ctx);
+    expect(h.aborts()).toBe(0);
+
+    for (let i = 0; i < SUBAGENT_WRAP_UP_TURNS - 1; i++) await h.handlers["turn_end"]!(toolTurn(), h.ctx);
+    expect(h.aborts()).toBe(1);
+
+    // A new task starts clean.
+    await h.handlers["message_start"]!({ type: "message_start", message: { role: "user" } }, h.ctx);
+    expect(call()).toBeUndefined();
   });
 
   test("does not trip on a normal final stop turn with no tool calls, unless agent_before_settle continues", async () => {

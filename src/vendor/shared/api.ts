@@ -340,7 +340,7 @@ export const SlowTierSurfaceSchema = z.object({ until: z.string(), line: z.strin
 export type SlowTierSurface = z.infer<typeof SlowTierSurfaceSchema>;
 
 export const SubscriptionSurfaceSchema = z.object({
-  plan_id: z.enum(["verified", "mini", "pro", "max"]),
+  plan_id: z.enum(["verified", "mini", "pro", "max", "api"]),
   plan_name: z.string(),
   source: z.enum(["stripe_sub", "prepaid_pass", "admin_comp"]),
   period_end: z.string(),
@@ -608,6 +608,12 @@ export const ClientVersionResponseSchema = z.object({
         free: z.boolean().optional(),
         // Picker access label: free_unlimited (free right now or a promo), free (uses the daily free allowance), premium_only. Absent on an older server.
         access: z.enum(["free_unlimited", "free", "premium_only"]).optional(),
+        // A promo makes this model free until this time (ISO 8601); then it goes back to `promo_then`. Absent = no promo.
+        promo_until: z.string().optional(),
+        promo_then: z.enum(["free_unlimited", "free", "premium_only"]).optional(),
+        // Who made the model, and its public intelligence index. Absent when not recorded.
+        maker: z.string().optional(),
+        intelligence: z.number().optional(),
         usage_x: z.string().nullable().optional(),
         note: z.string().nullable().optional(),
         // Sent as true only, on a model that is listed but refuses every request.

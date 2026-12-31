@@ -19,6 +19,7 @@ export type CliCommand =
   | { kind: "version" }
   | { kind: "logout" }
   | { kind: "mcp"; args: string[] }
+  | { kind: "timp"; args: string[] }
   | { kind: "unknown"; arg: string };
 
 /**
@@ -34,6 +35,8 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
 
   // Everything after `mcp` belongs to pi's mcp command, so pass it through untouched.
   if (first === "mcp") return { kind: "mcp", args: rest };
+  // Everything after `timp` belongs to the direct TIMP wallet/verifier CLI (no Freepi login required).
+  if (first === "timp") return { kind: "timp", args: rest };
 
   let kind: "help" | "version" | "logout";
   if (first === "--help" || first === "-h" || first === "help") kind = "help";
@@ -45,7 +48,7 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
     let i = 0;
     while (i < argv.length) {
       const arg = argv[i] as string;
-      if (arg === "-c" || arg === "--continue" || arg === "--resume" || arg === "--new" || arg === "--device-login") {
+      if (arg === "-c" || arg === "--continue" || arg === "--resume" || arg === "--new" || arg === "--device-login" || arg === "--timp") {
         i += 1;
         continue;
       }

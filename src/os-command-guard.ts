@@ -242,6 +242,7 @@ const DANGEROUS_RM_TARGETS = new Set([
 function normalizeRmTarget(arg: string): string {
   const lower = arg.toLowerCase();
   if (lower === "/" || lower === "c:\\" || lower === "c:/" || lower === "~/") return lower;
+  if (/^\/+$/.test(lower)) return "/";
   return lower.replace(/[\\/]+$/, "");
 }
 

@@ -1,124 +1,215 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { initTheme, ModelSelectorComponent } from "@earendil-works/pi-coding-agent";
+import { resetAllowanceCache, updateAllowanceCache } from "../src/allowance-counter";
 import {
-  formatPickerDetail,
-  formatPickerRow,
-  isTopGroup,
+  balancesFrom,
+  canUse,
+  installModelPicker,
   orderPicker,
-  pickerGroupHeader,
+  pickerCard,
   pickerGroupOf,
-  usageSentence,
+  renderPicker,
+  setPickerBalanceRefresh,
+  setPickerBuyAction,
+  setPickerEntries,
+  spendSpeed,
+  type PickerBalances,
   type PickerEntry,
 } from "../src/model-picker";
 
-const E = (id: string, display_name: string, access?: PickerEntry["access"], usage_x?: string | null, checkpoint?: string): PickerEntry => ({
-  id,
-  display_name,
-  access,
-  usage_x,
-  ...(checkpoint !== undefined ? { checkpoint } : {}),
+const NOW = Date.parse("2026-12-31T12:00:00Z");
+const JAN3 = "2027-01-03T18:00:00Z";
+const P = "free-pi";
+const plain = (s: string) => s.replace(/\x1b\[[0-9;]*m|\x1b_[^\x07]*\x07/g, "");
+
+const CATALOG: PickerEntry[] = [
+  { id: "opus", display_name: "Claude Opus 5.6", access: "premium_only", usage_x: "26", maker: "Anthropic", intelligence: 65 },
+  { id: "tiny", display_name: "Tiny", access: "premium_only", usage_x: "<0.001" },
+  { id: "ergo", display_name: "Amazon Ergo", access: "free", usage_x: "4.3", maker: "Amazon", intelligence: 35 },
+  { id: "glm", display_name: "GLM 5.3 Flash (limited capacity)", access: "free", usage_x: "0.8", maker: "Z.ai", vision: true, context_window: 1_048_576 },
+  { id: "gemini", display_name: "Gemini 4 Hydrogen", access: "free_unlimited", promo_until: JAN3, promo_then: "premium_only", maker: "Google", intelligence: 51 },
+  { id: "ultra", display_name: "Ultra Private", access: "premium_only", usage_x: "2.7", private: true },
+  { id: "particle", display_name: "Particle-1", access: "free_unlimited" },
+];
+const rowsOf = (list: PickerEntry[]) => list.map((e) => ({ provider: P, ...e }));
+const items = (list: PickerEntry[]) => orderPicker(list, (e) => e, "particle").map((e) => ({ provider: P, id: e.id, model: { name: e.display_name } }));
+const draw = (b: PickerBalances | undefined, width = 120, selected = 0, list = CATALOG) => {
+  setPickerEntries(rowsOf(list), { defaultId: "particle" });
+  return renderPicker({ items: items(list), selected, balances: b, isCurrent: (i) => i.id === "particle", searchLine: "> ", rows: 60, now: NOW }, width).map(plain);
+};
+const NONE: PickerBalances = { free: 1840, premium: 0 };
+
+afterEach(() => {
+  setPickerEntries([]);
+  resetAllowanceCache();
 });
-const rows = [E("z", "Zed", "premium_only"), E("b", "Beta", "free"), E("d", "Dflt", "free"), E("a", "Alpha", "premium_only"), E("p", "Part", "free_unlimited")];
-const order = (r: PickerEntry[], def?: string) => orderPicker(r, (x) => x, def).map((x) => x.id);
 
-describe("model picker order", () => {
-  test("groups Free Unlimited first, Free Daily Allowance second (default first inside tier), Credit-only last", () => {
-    expect(order(rows, "d")).toEqual(["p", "d", "b", "a", "z"]);
-    expect(isTopGroup(rows[0])).toBe(false);
-    expect(pickerGroupOf(rows[4])).toBe("free_unlimited");
-    expect(pickerGroupOf(rows[1])).toBe("free");
-    expect(pickerGroupOf(rows[0])).toBe("credit_only");
-    expect(pickerGroupOf(undefined)).toBe("other");
-  });
-  test("sorts by shown name, not id", () => {
-    expect(order([E("zz", "Apple", "premium_only"), E("aa", "Banana", "premium_only")])).toEqual(["zz", "aa"]);
-  });
-});
-
-describe("free vs credit-only picker labels and headers", () => {
-  test("clearly distinguishes Free Unlimited, Free Daily Allowance, and Credit-only rows", () => {
-    expect(formatPickerRow(E("particle", "Particle", "free_unlimited"), { selected: false, current: false })).toBe(
-      "    🔥 Particle [Free Unlimited - limited time]",
-    );
-    expect(formatPickerRow(E("hy4-flash", "Hy4 Flash", "free", "2"), { selected: false, current: false })).toBe(
-      "    Hy4 Flash [Free Daily Allowance] ~2x",
-    );
-    expect(formatPickerRow(E("claude-opus", "Claude Opus", "premium_only", "8.5"), { selected: false, current: false })).toBe(
-      "    Claude Opus [Credit-only] ~8.5x",
-    );
+describe("groups and order", () => {
+  test("unlimited, promo, free, private, premium; cheapest first in each", () => {
+    const ordered = orderPicker(CATALOG.map((e) => ({ ...e, promo_until: e.promo_until && new Date(Date.now() + 86_400_000).toISOString() })), (e) => e, "particle");
+    expect(ordered.map((e) => e.id)).toEqual(["particle", "gemini", "glm", "ergo", "ultra", "tiny", "opus"]);
   });
 
-  test("group headers name each access tier cleanly", () => {
-    expect(pickerGroupHeader("free_unlimited")).toContain("Free Unlimited");
-    expect(pickerGroupHeader("free")).toContain("Free Daily Allowance");
-    expect(pickerGroupHeader("credit_only")).toContain("Credit-only");
+  test("a promo that has ended goes back to what the model needs", () => {
+    const e = CATALOG[4]!;
+    expect(pickerGroupOf(e, NOW)).toBe("promo");
+    expect(pickerGroupOf(e, Date.parse(JAN3))).toBe("credit_only");
+    expect(canUse(e, NONE, NOW)).toBe(true);
+    expect(canUse(e, NONE, Date.parse(JAN3))).toBe(false);
   });
 
-  test("credit-only detail line always states that credits are required", () => {
-    expect(formatPickerDetail(E("kimi", "Kimi K3.1 Pro", "premium_only", null))).toBe(
-      "  Model Name: Kimi K3.1 Pro · Requires purchased or bonus credits (not covered by free daily allowance)",
-    );
-    expect(formatPickerDetail(E("opus", "Claude Opus", "premium_only", "8.5"))).toBe(
-      "  Model Name: Claude Opus · Requires credits · Uses 8.5x the credits, so it costs more",
-    );
+  test("speed words", () => {
+    expect(["<0.001", "1", "1.1", "6", "6.1"].map((usage_x) => spendSpeed({ id: "m", usage_x }))).toEqual(["slowly", "slowly", "medium", "medium", "fast"]);
+    expect(spendSpeed({ id: "m", usage_x: null })).toBeUndefined();
   });
 });
 
-describe("usage sentence", () => {
-  test("below, above, about 1, unlimited, unknown", () => {
-    expect(usageSentence(E("a", "A", "free", "0.2"))).toBe("Uses 0.2x the credits, so your credits last longer");
-    expect(usageSentence(E("a", "A", "premium_only", ".2"))).toBe("Uses 0.2x the credits, so your credits last longer");
-    expect(usageSentence(E("a", "A", "premium_only", "8.5"))).toBe("Uses 8.5x the credits, so it costs more");
-    expect(usageSentence(E("a", "A", "free", "1"))).toBe("Uses the standard amount of credits");
-    expect(usageSentence(E("a", "A", "free_unlimited", null))).toBe("Free; keeps working on spare capacity after your daily credits run out");
-    expect(usageSentence(E("a", "A", "free", null))).toBeUndefined();
+describe("what you can use", () => {
+  const free = CATALOG[3]!;
+  const paid = CATALOG[0]!;
+  test("follows the balances; nothing is locked when they are not known", () => {
+    expect([canUse(free, NONE), canUse(paid, NONE)]).toEqual([true, false]);
+    expect([canUse(free, { free: 0, premium: 0 }), canUse(free, { free: 0, premium: 5 }), canUse(paid, { free: 0, premium: 5 })]).toEqual([false, true, true]);
+    expect([canUse(paid, undefined), canUse(paid, { free: 0, premium: 0, unlimited: true })]).toEqual([true, true]);
+    expect(canUse({ ...free, unavailable: true }, undefined)).toBe(false);
+  });
+
+  test("balances count referral credit as free credit and fall back to the whole wallet without credit tiers", () => {
+    const base = { allowance: 10, guest: false, visible: true };
+    expect(balancesFrom({ ...base, remaining: 100, regularWallet: 50, premium: 7 })).toEqual({ free: 150, premium: 7 });
+    expect(balancesFrom({ ...base, remaining: 1, boughtCredits: 3, bonusCredits: 4 })).toEqual({ free: 1, premium: 4 });
+    expect(balancesFrom({ ...base, remaining: 1, guest: true })).toBeUndefined();
+  });
+
+  test("the card says who pays and what Enter does", () => {
+    const o = { now: NOW, best: 65 };
+    expect(pickerCard(free, NONE, o)).toEqual({
+      title: "GLM 5.3 Flash",
+      status: "You can use this now",
+      usable: true,
+      body: ["Made by Z.ai. Can look at images. Holds 1M tokens of your project at once.", "Uses your free credits. Spends them slowly. May be busy."],
+      enter: "Enter: use this model",
+    });
+    expect(pickerCard(paid, NONE, o)).toMatchObject({ status: "You need premium credits", enter: "Enter: buy premium credits", body: ["Made by Anthropic.", "Intelligence score: 65. The best here is 65.", "Needs premium credits. You have 0."] });
+    expect(pickerCard(free, { free: 0, premium: 9 }, o).body.at(-1)).toContain("so this uses your premium credits");
+    expect(pickerCard(CATALOG[4], NONE, o).body.at(-1)).toBe("Free until Jan 3. After that it uses premium credits.");
+    expect(pickerCard({ ...CATALOG[4]!, promo_then: "free" }, NONE, o).body.at(-1)).toBe("Free until Jan 3. After that it uses your free credits.");
   });
 });
 
-test("tiny multiplier from the server is shown as sent", () => {
-  expect(usageSentence(E("a", "A", "premium_only", "<0.001"))).toBe("Uses <0.001x the credits, so your credits last longer");
-});
-
-describe("checkpoint label display (#2726)", () => {
-  test("renders row and detail identically when checkpoint is absent or blank", () => {
-    const plain = E("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "free_unlimited", null);
-    const blank = E("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "free_unlimited", null, "  ");
-    expect(formatPickerRow(plain, { selected: true, current: true })).toBe(
-      "→ ✓ 🔥 DeepSeek V4.1 Flash [Free Unlimited - limited time]",
-    );
-    expect(formatPickerRow(blank, { selected: true, current: true })).toBe(
-      formatPickerRow(plain, { selected: true, current: true }),
-    );
-    expect(formatPickerDetail(plain)).toBe(
-      "  Model Name: DeepSeek V4.1 Flash · Free; keeps working on spare capacity after your daily credits run out",
-    );
-    expect(formatPickerDetail(blank)).toBe(formatPickerDetail(plain));
+describe("the drawn picker", () => {
+  test("shows balances on top and in the headings", () => {
+    const text = draw(NONE).join("\n");
+    expect(text).toContain("🔥 Free Unlimited: on   │   Free credits today: 1,840   │   Premium credits: 0");
+    for (const h of ["Free Unlimited · no credits needed", "Promo · free for a few days, no credits needed", "Free credits · you have 1,840 today", "Private · needs premium credits, you have 0", "Premium credits · you have 0"]) expect(text).toContain(`── ${h} ──`);
+    expect(text).toContain("Free until Jan 3");
+    expect(draw({ free: 0, premium: 3 }).join("\n")).toContain("Free credits · none left, back at midnight UTC");
   });
 
-  test("shows optional checkpoint label in row and detail when server sends it", () => {
-    const withCp = E("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "free_unlimited", null, "1214");
-    expect(formatPickerRow(withCp, { selected: false, current: false })).toBe(
-      "    🔥 DeepSeek V4.1 Flash (1214) [Free Unlimited - limited time]",
-    );
-    expect(formatPickerDetail(withCp)).toBe(
-      "  Model Name: DeepSeek V4.1 Flash (1214) · Free; keeps working on spare capacity after your daily credits run out",
-    );
-    const withoutUsage = E("custom", "Custom", "free", null, "2025-12-14");
-    expect(formatPickerDetail(withoutUsage)).toBe("  Model Name: Custom (2025-12-14)");
+  test("makes no claim about balances it does not know", () => {
+    const text = draw(undefined).join("\n");
+    expect(text).not.toMatch(/you have|credits today|You need/);
+  });
+
+  test("no line is wider than the terminal, at any width, balance or row", () => {
+    for (const width of [40, 60, 80, 99, 100, 120, 200])
+      for (const b of [undefined, NONE, { free: 0, premium: 0 }, { free: 1_234_567, premium: 98_765_432 }])
+        for (let i = 0; i < CATALOG.length; i++) for (const line of draw(b, width, i)) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+  });
+
+  test("the explanation sits beside the list when wide and below it when narrow", () => {
+    const at = (lines: string[], s: string) => lines.findIndex((l) => l.includes(s));
+    const wide = draw(NONE, 120);
+    expect(at(wide, "The default model in Freepi.")).toBeLessThan(at(wide, "Claude Opus 5.6"));
+    const narrow = draw(NONE, 80);
+    expect(at(narrow, "The default model in Freepi.")).toBeGreaterThan(at(narrow, "Claude Opus 5.6"));
   });
 });
 
-describe("column-aligned /model picker rows", () => {
-  test("aligns access badges and multipliers into uniform columns across emoji and plain names", () => {
-    const a = formatPickerRow(E("a", "DeepSeek V4.1 Flash", "free_unlimited", null), { selected: true, current: false, nameColWidth: 26 });
-    const b = formatPickerRow(E("b", "Hy4 Flash", "free", "0.2"), { selected: false, current: true, nameColWidth: 26 });
-    const c = formatPickerRow(E("c", "✨ Qwen 4 35B A3B", "premium_only", "0.3"), { selected: false, current: false, nameColWidth: 26 });
-    expect(a).toContain("Free Unlimited · limited time");
-    expect(b).toContain("Free Daily Allowance");
-    expect(b).toContain("~0.2x");
-    expect(c).toContain("Credit-only");
-    expect(c).toContain("~0.3x");
-    // Multipliers align at the exact same visual terminal column between free (🔥) and premium (✨) rows
-    expect(visibleWidth(b.slice(0, b.indexOf("~0.2x")))).toBe(visibleWidth(c.slice(0, c.indexOf("~0.3x"))));
+describe("inside pi's own selector", () => {
+  type Sel = { filteredModels: Array<{ id: string }>; selectedIndex: number; handleInput(k: string): void; render(w: number): string[]; dispose(): void };
+  const open = (premium: number, search?: string, extra: PickerEntry[] = []) => {
+    initTheme("dark");
+    installModelPicker();
+    updateAllowanceCache({ remaining_credits_today: 500, allowance_credits: 1000, credit_tiers: true, premium_credits: premium });
+    const list = [...extra, ...CATALOG.filter((e) => e.id !== "gemini")];
+    setPickerEntries(rowsOf(list), { defaultId: "particle" });
+    const models = list.map((e) => ({ provider: P, id: e.id, name: e.display_name }));
+    const log: string[] = [];
+    setPickerBuyAction(() => log.push("buy"));
+    const runtime = { getAvailableSnapshot: () => models, getModel: (_: string, id: string) => models.find((m) => m.id === id), getError: () => undefined, refresh: async () => ({ errors: new Map(), aborted: false }) };
+    const s = new ModelSelectorComponent(
+      { requestRender() {} } as never, models.find((m) => m.id === "particle") as never, runtime as never,
+      models.map((model) => ({ model })) as never, (m) => log.push(`use ${m.id}`), () => log.push("cancel"), search, (m) => log.push(`default ${m.id}`),
+    ) as unknown as Sel;
+    return { s, log };
+  };
+  const DOWN = "\x1b[B";
+  const ENTER = "\r";
+  const go = (s: Sel, id: string) => {
+    for (let i = 0; i < 20 && s.filteredModels[s.selectedIndex]!.id !== id; i++) s.handleInput(DOWN);
+    expect(s.filteredModels[s.selectedIndex]!.id).toBe(id);
+  };
+
+  test("starts on the current model, cheapest first, with a buy row when there is no premium credit", () => {
+    const { s } = open(0);
+    expect(s.filteredModels.map((i) => i.id)).toEqual(["particle", "glm", "ergo", "ultra", "buy", "tiny", "opus"]);
+    expect(s.filteredModels[s.selectedIndex]!.id).toBe("particle");
+    s.dispose();
+    const paid = open(10).s;
+    expect(paid.filteredModels.map((i) => i.id)).not.toContain("buy");
+    paid.dispose();
+  });
+
+  test("Enter uses a model you can use, and opens the credits page for one you cannot", () => {
+    for (const [premium, id, want] of [[0, "glm", ["use glm"]], [0, "opus", ["cancel", "buy"]], [0, "buy", ["cancel", "buy"]], [10, "opus", ["use opus"]]] as const) {
+      const { s, log } = open(premium);
+      go(s, id);
+      s.handleInput(ENTER);
+      expect(log).toEqual([...want]);
+      s.dispose();
+    }
+  });
+
+  test("credits bought in the browser unlock the models as soon as the picker opens again", async () => {
+    setPickerBalanceRefresh(async () => void updateAllowanceCache({ remaining_credits_today: 500, allowance_credits: 1000, credit_tiers: true, premium_credits: 50_000 }));
+    const { s, log } = open(0);
+    s.handleInput(DOWN);
+    await new Promise((r) => setTimeout(r, 5));
+    setPickerBalanceRefresh(async () => {});
+    expect(s.filteredModels.map((i) => i.id)).not.toContain("buy");
+    expect(s.filteredModels[s.selectedIndex]!.id).toBe("glm");
+    go(s, "opus");
+    s.handleInput(ENTER);
+    expect(log).toEqual(["use opus"]);
+    s.dispose();
+  });
+
+  test("ctrl+s does not save a model you cannot use as the default", () => {
+    const { s, log } = open(0);
+    go(s, "opus");
+    s.handleInput("\x13");
+    expect(log.some((l) => l.startsWith("default"))).toBe(false);
+    s.dispose();
+  });
+
+  test("a search finds models by name and by maker, on the best match, and the highlight stays put after a refresh", async () => {
+    const { s } = open(0, "opus");
+    expect(s.filteredModels[s.selectedIndex]!.id).toBe("opus");
+    s.dispose();
+    // "opus" also loosely matches "Other plus" in the free group; the real match still comes first.
+    const loose = open(0, "opus", [{ id: "loose", display_name: "Other plus", access: "free", usage_x: "1" }]).s;
+    expect(loose.filteredModels.map((i) => i.id)).toContain("loose");
+    expect(loose.filteredModels[loose.selectedIndex]!.id).toBe("opus");
+    loose.dispose();
+    const made = open(0, "anthropic").s;
+    expect(made.filteredModels.map((i) => i.id)).toContain("opus");
+    made.dispose();
+    const moved = open(0).s;
+    go(moved, "ergo");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(moved.filteredModels[moved.selectedIndex]!.id).toBe("ergo");
+    moved.dispose();
   });
 });

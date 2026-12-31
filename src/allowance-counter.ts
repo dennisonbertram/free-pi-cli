@@ -165,22 +165,6 @@ export function lowAllowanceWarning(snapshot = cached, timeZone?: string, suffix
   });
 }
 
-/** Installs a /model wrapper when InteractiveMode exposes handleModelCommand. */
-export function installModelAllowanceHandler(
-  mode: object,
-  getLine: () => string | undefined = () => allowanceLine(),
-): boolean {
-  const m = mode as { handleModelCommand?: () => unknown; showStatus?: (message: string) => void };
-  if (typeof m.handleModelCommand !== "function" || typeof m.showStatus !== "function") return false;
-  const original = m.handleModelCommand.bind(mode);
-  m.handleModelCommand = () => {
-    const line = getLine();
-    if (line) m.showStatus!(line);
-    return original();
-  };
-  return true;
-}
-
 export function notifyAllowance(ctx: { ui: { notify(message: string, type?: "info" | "warning" | "error"): void } }): void {
   const line = allowanceLine();
   if (line) ctx.ui.notify(line, "info");

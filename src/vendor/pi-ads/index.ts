@@ -187,7 +187,8 @@ export function createAdsExtension(opts: CreateAdsExtensionOptions): InlineExten
       // The launch ad covers the first message only while it is still that account's and still fresh (a /login after the guest
       // start, or a long wait before the first prompt, means the first message needs its own request).
       const LAUNCH_AD_MAX_AGE_MS = 60 * 60_000;
-      const isPrivateTeeModel = (model: { provider?: string } | undefined): boolean => model?.provider === "free-pi-private";
+      const isPrivateTeeModel = (model: { provider?: string } | undefined): boolean =>
+        model?.provider === "free-pi-private" || model?.provider === "timp";
       const settleRun = () => {
         if (byoRun && !byoRun.escalated && !isPrivateTeeModel({ provider: byoRun.provider })) opts.onByoTurn?.(byoRun.provider);
         byoRun = undefined;

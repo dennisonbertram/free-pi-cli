@@ -13,6 +13,10 @@ describe("subscription plans", () => {
       expect(p.cap5hBilledUsd).toMatch(/^\d+\.\d{6}$/);
     }
     expect(isSubscriptionPlanId("mini")).toBe(true);
+    expect(isSubscriptionPlanId("api")).toBe(true);
+    expect(planById("api")?.priceUsd).toBe("5.00");
+    expect(planById("api")?.monthlyBilledUsd).toBe("5.000000");
+    expect(planById("api")?.adFree).toBe(false);
     expect(planById("mini")?.adFree).toBe(false);
     expect(planById("verified")?.adFree).toBe(false);
     expect(planById("pro")?.adFree).toBe(true);

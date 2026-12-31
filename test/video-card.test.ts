@@ -8,6 +8,7 @@ import { encodePngRgba } from "../src/image-pixels";
 import {
   createVideoCard,
   extractVideoStoryboard,
+  formatDuration,
   openLocalVideo,
   probeVideoMeta,
   sniffVideoFormat,
@@ -307,4 +308,10 @@ describe("video-card", () => {
     expect(comp.card).toBeDefined();
     expect(comp.render(60).join("\n")).toContain(sent[0]!.msg.details.path);
   });
+});
+
+test("formatDuration rounds before splitting into minutes and seconds", () => {
+  expect(formatDuration(119.7)).toBe("2m00s");
+  expect(formatDuration(59.96)).toBe("1m00s");
+  expect(formatDuration(59.94)).toBe("59.9s");
 });

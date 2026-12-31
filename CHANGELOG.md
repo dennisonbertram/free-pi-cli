@@ -5,6 +5,37 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.49] - 2026-12-31
+
+### Changed
+- **`/model` is clearer.** Your free and premium credits are on top, and each group heading says what pays for its models. Models are ordered cheapest first. The highlighted model has a plain explanation: who made it, its intelligence score, what pays for it, and whether you can use it now.
+- Models you cannot use yet are gray and italic. Enter on one, or on **+ Buy premium credits to use these**, opens the credits page.
+- A model that is free for a few days has its own **Promo** group with its end date.
+
+### Fixed
+- `/model <name>` searches for that name. It opened the full list before.
+- One slow guide lookup no longer turns guides off for the rest of the turn. Freepi tries once more before it carries on without them.
+
+## [0.6.48] - 2026-12-30
+
+### Fixed
+- Clarified **Premium credits** labeling across `/model` (`Premium credits only (not daily free credits)`, `Requires Premium credits`, `/buy-credits`) and the spend confirmation dialog (`requires Premium credits (you have X Premium credits left; daily free credits don't apply)`).
+- Added a direct **Buy more Premium credits** option inside both the Premium credits confirmation prompt and the Entering Ultra Private popup so users can top up without losing their drafted message.
+
+## [0.6.47] - 2026-12-29
+
+### Added
+- **Ultra Private (`🔒 Ultra Private`)**: renamed the credits-backed confidential TEE model (`private/qwen4-35b-uncensored`) to **Ultra Private**, with an expectation-setting confirmation window on selection (hardware-attested Intel TDX + H200 encryption, purchased credits, whole-reply delivery, `/proof`) and a privacy-boundary confirmation window when switching away with chat history (choose to clear chat history & switch, keep history & switch, or stay on Ultra Private).
+
+### Fixed
+- Subagents no longer stop with "This operation was aborted" after 40 steps and lose their work. Each one now gets 100 steps, and at the limit it reports what it found so far.
+- Secret shield now hides the whole secret when two detected secrets overlap.
+- Signing in or out no longer hangs forever when a leftover credentials lock cannot be removed. After about 30 seconds Freepi says the credentials are locked.
+- A running Android emulator is listed once, not twice.
+- The Herdr version check no longer misses the version now and then.
+- `rm -rf //` now asks for confirmation, like `rm -rf /`.
+- Video lengths no longer show as `1m60s` or `60.0s`.
+
 ## [0.6.46] - 2026-12-25
 
 ### Added

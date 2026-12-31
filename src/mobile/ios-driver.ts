@@ -18,6 +18,8 @@ export interface MobileDeviceInfo {
   name: string;
   state: "booted" | "shutdown";
   runtime?: string;
+  /** Android only: the AVD a running emulator was started from. */
+  avd?: string;
 }
 
 export const AXE_INSTALL_HINT =

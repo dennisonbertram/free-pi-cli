@@ -12,6 +12,7 @@ import {
 import {
   createPlaceholderRestorer,
   guardSecretShieldRuntime,
+  mergeSpans,
   SecretShield,
 } from "../src/secret-shield";
 import { createSecretShieldExtension, SECRET_SHIELD_STATUS_KEY } from "../src/secret-shield-ext";
@@ -118,6 +119,13 @@ describe("createPlaceholderRestorer & SecretShield", () => {
     }
     jsonOut += json.flush();
     expect(JSON.parse(jsonOut)).toEqual({ val: secret });
+  });
+
+  test("overlapping spans merge to the longer end without mutating the inputs", () => {
+    const a = [{ type: "first", start: 0, end: 10 }];
+    const b = [{ type: "second", start: 5, end: 50 }];
+    expect(mergeSpans(a, b)).toEqual([{ type: "first", start: 0, end: 50 }]);
+    expect(a[0]!.end).toBe(10);
   });
 
   test("skips base64 image blocks when scrubbing and keeps restoring after toggle off", () => {

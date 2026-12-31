@@ -1,0 +1,77 @@
+{
+  "chain_id": 8453,
+  "contract": "0xb93dd3c9570d60fa8cf316b9cdf8a73430aba7d2",
+  "models": {
+    "Jaython/Qwen4-35B-A3B-FP8-Uncensored": {
+      "compose": "# TIMP v1 Turnkey H200 Confidential Computing + Intel TDX CVM (Phala dstack)\n#\n# State-of-the-art verifiable confidential inference architecture:\n#   - `vllm` runs `enclave/Dockerfile.vllm-verified` (`verified_loader.py`) on\n#     loopback ONLY (`127.0.0.1:8000`) inside the same H200 TDX CVM:\n#       * Mounts `/model-snapshot` read-only and verifies every byte against the\n#         manifest of the model that is baked into the image.\n#       * Stages verified bytes into a private `/dev/shm` tmpfs (closing TOCTOU).\n#       * Drops all privileges to uid/gid 10001:10001 (`NO_NEW_PRIVS`) before\n#         execing vLLM with `--no-enable-prefix-caching` and offline HF mode.\n#   - `vllm` and `timp-provider` share the network namespace of `network`\n#     (`network_mode: \"service:network\"`), so either can restart alone. `timp-provider`\n#     talks to `vllm` over `http://127.0.0.1:8000`, terminates enclave TLS on\n#     port `8788`, makes a new secp256k1 meter/execution key and a new\n#     P-256 TLS key in memory at each start, collects raw\n#     NVIDIA H200 CC evidence bound to the Intel TDX v4 `report_data` nonce via\n#     `nvattest`, and signs per-request `SignedExecutionStatement` receipts\n#     bound to the model manifest, runtime digest, and normalized settings.\n#   - Buyers and keepers MUST connect via Phala's L4 SNI TLS passthrough URL:\n#       https://<app-id>-8788s.<gateway>\n#   - Pin BOTH `TIMP_PROVIDER_IMAGE` and `VLLM_VERIFIED_IMAGE` by `@sha256:...`\n#     digest in production so buyers reproduce every layer measured into RTMR3.\n# Render with `enclave/render_compose.py` before deploying so every non-secret value is\n# measured into RTMR3 (see DSTACK_SPIKE.md section 6).\n\nservices:\n  model-fetch:\n    # One-shot init container that fetches the pinned Qwen4-35B-A3B-FP8\n    # commit into `model_snapshot` and exits before `vllm` starts.\n    # Clears stale files from any previous model before downloading.\n    # `vllm` mounts `model_snapshot` strictly read-only and verifies every byte\n    # against the baked-in manifest before loading.\n    image: ghcr.io/thefreeintelligencecompany/timp-vllm-verified@sha256:4a78f73f4e2c2730e055d6d75f5a102f434e0c3b959ce3d649a7b67141ff09a1\n    restart: \"no\"\n    entrypoint:\n      - python3\n      - -c\n      - |\n        import hashlib, os, shutil\n        from pathlib import Path\n        from huggingface_hub import snapshot_download\n        repo = os.environ.get(\"HF_MODEL_REPO\", \"Jaython/Qwen4-35B-A3B-FP8-Uncensored\")\n        rev = os.environ.get(\"HF_MODEL_REVISION\", \"48d7937b3545e93f8289e683b8aca0e83b1a2456\")\n        exp_idx = os.environ.get(\"HF_INDEX_SHA256\", \"2b2c439ee21216b63d9fb49fe214c37f527077f4b40454a34c6e87ced12c0d28\")\n        dst = Path(\"/model-snapshot\")\n        idx = dst / \"model.safetensors.index.json\"\n        if not (idx.is_file() and hashlib.sha256(idx.read_bytes()).hexdigest() == exp_idx):\n            for entry in dst.iterdir():\n                if entry.is_dir() and not entry.is_symlink():\n                    shutil.rmtree(entry)\n                else:\n                    entry.unlink()\n        snapshot_download(\n            repo_id=repo,\n            revision=rev,\n            local_dir=str(dst),\n            ignore_patterns=[\"evals/*\", \"assets/*\", \"heretic_adapter*\", \"*.png\"],\n        )\n        # Remove HF cache metadata dir so verified_loader sees only model artifacts\n        hf_cache = dst / \".cache\"\n        if hf_cache.exists():\n            shutil.rmtree(hf_cache)\n    environment:\n      HF_TOKEN: \"${HF_TOKEN:-}\"\n      HF_HUB_OFFLINE: \"0\"\n      TRANSFORMERS_OFFLINE: \"0\"\n      HF_DATASETS_OFFLINE: \"0\"\n    volumes:\n      - model_snapshot:/model-snapshot\n\n  network:\n    # Owns the network namespace and the published ports, and only waits. A server that shares the\n    # namespace of the model server loses its network when the model server restarts, and then its\n    # unsettled jobs expire. Both join this one instead.\n    image: ghcr.io/thefreeintelligencecompany/timp-provider-gpu@sha256:ad185eae541c247659b2a084da2c3969273a80b2b9fae541efbdaeccd8a01a06\n    init: true\n    restart: unless-stopped\n    read_only: true\n    cap_drop:\n      - ALL\n    entrypoint: [\"python\", \"-c\", \"import signal; signal.pause()\"]\n    ports:\n      # Only port 8788, served by `timp-provider`. Port 8000 stays on loopback.\n      - \"8788:8788\"\n    healthcheck:\n      test: [\"NONE\"]  # Phala rejects `disable: true`.\n\n  vllm:\n    # Pin by @sha256:... digest for production MRTD/RTMR3 reproducibility.\n    image: ghcr.io/thefreeintelligencecompany/timp-vllm-verified@sha256:4a78f73f4e2c2730e055d6d75f5a102f434e0c3b959ce3d649a7b67141ff09a1\n    restart: unless-stopped\n    read_only: true\n    depends_on:\n      network:\n        condition: service_started\n      model-fetch:\n        condition: service_completed_successfully\n    cap_drop:\n      - ALL\n    cap_add:\n      - SETUID\n      - SETGID\n    ulimits:\n      core:\n        soft: 0\n        hard: 0\n    network_mode: \"service:network\"\n    environment:\n      TIMP_MODEL_PROFILE: \"qwen4-35b-a3b-fp8-uncensored\"\n      TIMP_PREFIX_CACHING_ENABLED: \"1\"\n    volumes:\n      - model_snapshot:/model-snapshot:ro\n    tmpfs:\n      - /dev/shm:rw,nosuid,nodev,noexec,mode=1777,size=70g\n      - /tmp:rw,nosuid,nodev,noexec,size=4g\n      - /run/timp-compiler:rw,nosuid,nodev,exec,uid=10001,gid=10001,mode=0700,size=4g\n    deploy:\n      resources:\n        reservations:\n          devices:\n            - driver: nvidia\n              count: 1\n              capabilities: [gpu]\n    healthcheck:\n      test:\n        [\n          \"CMD-SHELL\",\n          \"python3 -c \\\"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\\\"\",\n        ]\n      interval: 15s\n      timeout: 5s\n      start_period: 600s\n      retries: 40\n\n  timp-provider:\n    image: ghcr.io/thefreeintelligencecompany/timp-provider-gpu@sha256:ad185eae541c247659b2a084da2c3969273a80b2b9fae541efbdaeccd8a01a06\n    user: \"0:0\"\n    restart: unless-stopped\n    network_mode: \"service:network\"\n    depends_on:\n      network:\n        condition: service_started\n      vllm:\n        # Not service_healthy: a crash while the model loads would end `docker compose up`, and with it the\n        # machine. The provider waits for the model itself, and Docker restarts the model server.\n        condition: service_started\n    environment:\n      NVIDIA_DRIVER_CAPABILITIES: \"compute,utility\"\n      TIMP_HOST: \"0.0.0.0\"\n      TIMP_PORT: \"8788\"\n      TIMP_TLS_ENABLED: \"1\"\n      TIMP_TLS_SAN_DNS: \"localhost\"\n      TIMP_TLS_VALID_DAYS: \"365\"\n      TIMP_SIGNER_MODE: \"dstack\"\n      DSTACK_SOCKET: /var/run/dstack.sock\n      # 1 = new random keys at every start. Required for the open market (spec/MARKET.md).\n      TIMP_EPHEMERAL_KEYS: \"1\"\n      # Collect raw NVIDIA H200 CC evidence bound to TDX report_data on every\n      # /v1/attestation request. Buyers independently appraise the raw evidence\n      # locally via `nvattest --verifier local` (strict 8-field OCSP + RIM policy).\n      TIMP_REQUIRE_GPU_ATTESTATION: \"0\"\n      TIMP_ENABLE_GPU_ATTESTATION: \"1\"\n      TIMP_NVATTEST_BIN: \"nvattest\"\n      TIMP_BACKEND: \"openai\"\n      TIMP_UPSTREAM_URL: \"http://127.0.0.1:8000\"\n      TIMP_UPSTREAM_TIMEOUT_SEC: \"120\"\n      TIMP_MODEL_ID: \"Jaython/Qwen4-35B-A3B-FP8-Uncensored\"\n      TIMP_UPSTREAM_MODEL: \"\"\n      TIMP_ALLOWED_MODEL_ALIASES: \"\"\n      TIMP_STRICT_USAGE: \"0\"\n      # With --enable-prompt-tokens-details (set by the loader) the pinned vLLM names cached_tokens,\n      # also when it is 0. The provider checks at start that a repeated prompt is reported as cached.\n      TIMP_REQUIRE_CACHED_TOKENS: \"0\"\n      TIMP_STRICT_SETTINGS: \"1\"\n      TIMP_PREFIX_CACHING_ENABLED: \"1\"\n      TIMP_REASONING_ENABLED: \"1\"\n      TIMP_SEND_CACHE_SALT: \"1\"\n      # Signed per-request execution evidence (bound to enclave meter signer):\n      TIMP_EXECUTION_MODEL_ID: \"0x4cfe1d14ea10e300d0cc1a949adc3f3863d060a35c8625d1fbfc83344d1dd5b0\"\n      TIMP_EXECUTION_RUNTIME_ID: \"0x4a78f73f4e2c2730e055d6d75f5a102f434e0c3b959ce3d649a7b67141ff09a1\"\n      TIMP_EXECUTION_POLICY_ID: \"0x0000000000000000000000000000000000000000000000000000000000000001\"\n      TIMP_EXECUTION_ATTESTATION_REF: \"0xad185eae541c247659b2a084da2c3969273a80b2b9fae541efbdaeccd8a01a06\"\n      TIMP_EXECUTION_GENERATION: \"1\"\n      TIMP_PROVIDER_ADDRESS: \"@PROVIDER@\"\n      TIMP_CHAIN_ID: \"8453\"\n      TIMP_CONTRACT_ADDRESS: \"0xb93dd3c9570d60fa8cf316b9cdf8a73430aba7d2\"\n      TIMP_RPC_URL: \"${TIMP_RPC_URL:?Set TIMP_RPC_URL}\"\n      TIMP_CONFIRMATIONS: \"15\"\n      TIMP_RATES: \"@RATES@\"\n      TIMP_MIN_MARGIN_SECONDS: \"300\"\n      TIMP_OUTBOX_TOKEN: \"${TIMP_OUTBOX_TOKEN:?Set TIMP_OUTBOX_TOKEN}\"\n      TIMP_MAX_CONCURRENT_REQUESTS: \"256\"\n      TIMP_SOCKET_TIMEOUT_SEC: \"30\"\n      TIMP_HANDSHAKE_TIMEOUT_SEC: \"5\"\n      TIMP_REQUEST_TOTAL_TIMEOUT_SEC: \"15\"\n      TIMP_JOURNAL_PATH: /data/provider.db\n    volumes:\n      - /var/run/dstack.sock:/var/run/dstack.sock\n      - provider_data:/data\n      # Open market only: the operator's RPC URL and outbox token (timp/provider.py).\n      - /dev/null:/run/timp-operator.json:ro\n      # If using the stock slim provider image without `nvattest` baked in,\n      # uncomment the bind-mount below to expose the CVM's `nvattest` binary:\n      # - /usr/local/bin/nvattest:/usr/local/bin/nvattest:ro\n    deploy:\n      resources:\n        reservations:\n          devices:\n            - driver: nvidia\n              count: 1\n              capabilities: [gpu, utility]\n    healthcheck:\n      test:\n        [\n          \"CMD-SHELL\",\n          \"python -c \\\"import os, ssl, urllib.request; tls = os.environ.get('TIMP_TLS_ENABLED', '1') == '1'; url = ('https' if tls else 'http') + '://127.0.0.1:8788/healthz'; ctx = ssl._create_unverified_context() if tls else None; urllib.request.urlopen(url, timeout=3, context=ctx)\\\"\",\n        ]\n      interval: 15s\n      timeout: 5s\n      start_period: 900s  # The model loads first.\n      retries: 5\n\nvolumes:\n  model_snapshot:\n  provider_data:\n",
+      "app_compose": {
+        "allowed_envs": [
+          "TIMP_RPC_URL",
+          "TIMP_OUTBOX_TOKEN",
+          "HF_TOKEN"
+        ],
+        "features": [
+          "kms",
+          "tproxy-net"
+        ],
+        "gateway_enabled": true,
+        "init_script": [
+          "# Phala Cloud signed user_config verification v1\nif ! python3 - <<'__PHALA_VERIFY_USER_CONFIG__' 2>/dev/null\nimport base64\nimport json\nimport subprocess\nimport tempfile\nfrom pathlib import Path\n\nsource = Path(\"/dstack/.host-shared/.user-config\")\nif not source.exists():\n    raise SystemExit(0)\n\nkeys = {'ucfg-2026-12': '-----BEGIN PUBLIC KEY-----\\nMCowBQYDK2VwAyEAJBbbKy7I19G75pmP3HWpuccPGsJMD0HD4kwinlcyc1o=\\n-----END PUBLIC KEY-----\\n'}\nenvelope = json.loads(source.read_bytes())[\"_phala_signature\"]\nkey = keys[envelope[\"kid\"]]\npayload = base64.b64decode(envelope[\"payload\"], validate=True)\nsignature = base64.b64decode(envelope[\"signature\"], validate=True)\n\nwith open(\"/run/log/dstack/runtime_events.log\") as events:\n    event = next(e for e in map(json.loads, events) if e[\"event\"] == \"app-id\")\napp_id = base64.b64decode(event[\"payload\"], validate=True)\nif len(app_id) != 20:\n    raise ValueError(\"invalid measured app id\")\n\nwith tempfile.TemporaryDirectory(dir=\"/run\") as directory:\n    root = Path(directory)\n    (root / \"key.pem\").write_text(key)\n    (root / \"message\").write_bytes(b\"phala-cloud:user-config:v1\\x00\" + app_id + payload)\n    (root / \"signature\").write_bytes(signature)\n    subprocess.run([\n        \"openssl\", \"pkeyutl\", \"-verify\", \"-rawin\", \"-pubin\",\n        \"-inkey\", \"key.pem\", \"-sigfile\", \"signature\", \"-in\", \"message\",\n    ], cwd=root, check=True, stdout=subprocess.DEVNULL)\nsource.write_bytes(payload)\n__PHALA_VERIFY_USER_CONFIG__\nthen\n    printf '{}' > /dstack/.host-shared/.user-config\n    echo \"Phala Cloud: user_config verification failed; replaced it with {}\" >&2\nfi\n"
+        ],
+        "key_provider": "kms",
+        "key_provider_id": "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee",
+        "kms_enabled": true,
+        "local_key_provider_enabled": false,
+        "manifest_version": "3",
+        "no_instance_id": false,
+        "port_policy": {
+          "ports": [
+            {
+              "port": 8788,
+              "pp": false
+            },
+            {
+              "port": 8090,
+              "pp": false
+            }
+          ],
+          "restrict_mode": true
+        },
+        "public_logs": false,
+        "public_sysinfo": false,
+        "public_tcbinfo": true,
+        "requirements": {
+          "ephemeral_data_disk": true,
+          "platforms": [
+            "dstack-tdx"
+          ]
+        },
+        "runner": "docker-compose",
+        "secure_time": true,
+        "storage_discard": false,
+        "storage_fs": "zfs",
+        "tproxy_enabled": true
+      }
+    }
+  },
+  "platforms": [
+    {
+      "mrtd": "83baf004a06c83f6371d4d9e19c8bb1ead734ba7696e56d6b52271011394a6f24efecc27af3b5c1da41594dbfa706e97",
+      "rtmr0": "6ffe4a2c12f07eccb857f70f370a5af848a7062905cd95adc43abb1f62c39e330aa3c8aeb8f162656c025f3f527600f1",
+      "rtmr1": "21d36d7a206505748362d8d6621add7d1ffd286f9f0621a9186f78f4cf83d7534453349f8ba88e4855e43c083628c33a",
+      "rtmr2": "d234c5ee806a40c0290470f72eba805ef56d002a03b671b663370d9567a4fde7e0e9b16860a12bf4c5bbafa75f5a85a6"
+    }
+  ],
+  "gpus": [
+    {
+      "hwmodel": "GH100 A01 GSP BROM",
+      "driver_version": "595.91.07",
+      "vbios_version": "96.00.D0.00.03"
+    }
+  ],
+  "market": "0x15753349264a3b813348ce38493f13859ab264f4",
+  "blocklist": "0xa564b3c4ececb4b6500c1560e088c60509b750ad",
+  "ppids": [
+    "789e24484ea860fd2658896b8a535721"
+  ]
+}

@@ -17,9 +17,12 @@ import { Spacer, visibleWidth } from "@earendil-works/pi-tui";
 import { BYO_PROVIDER_IDS, createAdsExtension, createTurnHeaderExtension, isByoProvider, isFreePiRequest } from "@freepi/pi-ads";
 import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { adOptOutHeaders, buildProviderConfig, webSearchAdHeaders, completionsBaseUrl, DEFENSE_PROVIDER_NAME, HTTP_IDLE_TIMEOUT_MS, MODEL_ID, PRIVATE_PROVIDER_NAME, PROVIDER_NAME, SAFE_TOOLS, splitCatalogModels, type CatalogModel } from "./provider";
+import { adOptOutHeaders, buildDirectTimpProviderConfig, buildProviderConfig, webSearchAdHeaders, completionsBaseUrl, DEFENSE_PROVIDER_NAME, HTTP_IDLE_TIMEOUT_MS, MODEL_ID, PRIVATE_PROVIDER_NAME, PROVIDER_NAME, SAFE_TOOLS, splitCatalogModels, TIMP_PROVIDER_NAME, type CatalogModel } from "./provider";
 import { startTimpE2eeProxy, type TimpE2eeProxyHandle, type TimpModelTarget } from "./timp-e2ee";
 import { TIMP_MAINNET_DEFAULTS } from "./timp-mainnet-defaults";
+import { approvedTimpModels, defaultTimpModel, formatUsdcMicro } from "./timp";
+import { startDirectTimpBridge, type DirectTimpBridgeHandle } from "./timp-proxy";
+import { createPrivateModeGuardExtension } from "./private-mode-guard";
 import { createUsageToolExtension, USAGE_TOOL_NAME } from "./usage-tool";
 import { createStackToolExtension, STACK_TOOL_NAME } from "./stack-tool";
 import { createImageToolExtension, IMAGE_TOOL_NAME } from "./image-tool";
@@ -81,11 +84,11 @@ import { inputPlaceholderForFolder, installBottomPin, installCompactUserMessages
 import { createGuestNotesExtension } from "./guest-handoff";
 import { createSourceQuestionExtension } from "./source-question";
 import { createSecondTaskHintExtension } from "./second-task-hint";
-import { checkBigTurnInput, createFreePiCommandsExtension, createGuestLoginExtension, installImportHandler, installLoginHandler, installLogoutHandler } from "./commands";
+import { buyCredits, checkBigTurnInput, createFreePiCommandsExtension, createGuestLoginExtension, installImportHandler, installLoginHandler, installLogoutHandler } from "./commands";
 import { createCheckpointsExtension, type CheckpointsController } from "./checkpoints";
 import { createGoalModeBridge } from "./goal-mode";
 import { getToolModePath } from "./paths";
-import { installModelPicker, orderPicker, setPickerEntries } from "./model-picker";
+import { installModelPicker, orderPicker, setPickerBalanceRefresh, setPickerBuyAction, setPickerEntries } from "./model-picker";
 import { createHeaderExtension, FREE_LABEL, freeModelBase } from "./header";
 import type { ChangelogEntry } from "./changelog";
 import type { WhatsNewCardSpec } from "./whats-new";
@@ -120,7 +123,7 @@ import { chatCacheKey, sameKey } from "./chat-cache";
 import { brandMcpSignIn } from "./mcp-command";
 import { decideProjectTrustInteractive, projectTrustForCwd } from "./project-trust";
 import { formatLowAllowanceCard, suppressCardOnAllowanceMismatch, reportRefillCardShown, type RefillCardSession } from "./refill-card";
-import { getAllowanceCache, installModelAllowanceHandler, onAllowanceChange, updateAllowanceCache, allowanceLine } from "./allowance-counter";
+import { getAllowanceCache, onAllowanceChange, updateAllowanceCache } from "./allowance-counter";
 import { createSecretShieldExtension } from "./secret-shield-ext";
 import type { SecretShield } from "./secret-shield";
 import { CHECKLIST_TOOL, createSubagentsExtension, SEND_MESSAGE_TOOL, SUBAGENT_TOOL, SUBMIT_PLAN_TOOL } from "./subagents";
@@ -249,8 +252,14 @@ export interface LaunchOptions {
   autoCompactOnPromptCap?: AutoCompactState;
   /** Local loopback TIMP-E2EE-v2 blind-proxy handle when private TEE models are enabled. */
   timpProxy?: TimpE2eeProxyHandle;
+  /** Local loopback direct trustless TIMP bridge (`timp` provider, Base USDC wallet). */
+  directTimpBridge?: DirectTimpBridgeHandle;
   /** Client-side reversible Secret Shield instance (created by run.ts). */
   secretShield?: SecretShield;
+  /** Reverts model selection when user cancels Ultra Private dialog (preserving default-model persistence). */
+  revertPrivateModel?: (model: unknown, persist: boolean) => Promise<void>;
+  /** Clears chat history via runtime.newSession() and switches to `targetModel` (Ultra Private leave guard). */
+  clearSessionAndSelectModel?: (targetModel: unknown, clearedNotice?: string) => Promise<boolean>;
 }
 
 /** The models to register + scope the picker to: the server catalog when it
@@ -268,11 +277,21 @@ function catalogModelsFor(opts: LaunchOptions): CatalogModel[] {
  * providers have a picker name: the same id on another provider (a BYO OpenRouter model) is not the free-pi model and is never "free".
  */
 export function pickerModelName(opts: LaunchOptions, id: string | undefined, provider?: string): string | undefined {
-  if (provider !== undefined && provider !== PROVIDER_NAME && provider !== DEFENSE_PROVIDER_NAME && provider !== PRIVATE_PROVIDER_NAME) return undefined;
+  if (
+    provider !== undefined &&
+    provider !== PROVIDER_NAME &&
+    provider !== DEFENSE_PROVIDER_NAME &&
+    provider !== PRIVATE_PROVIDER_NAME &&
+    provider !== TIMP_PROVIDER_NAME
+  ) {
+    return undefined;
+  }
   if (id === ULTRAFAST_PICKER_ID) {
     return opts.models?.find((m) => m.id === ULTRAFAST_CATALOG_ID)?.name ?? ULTRAFAST_PICKER_ID;
   }
-  return [...catalogModelsFor(opts), ...defenseModelsFor(opts), ...privateModelsFor(opts)].find((m) => m.id === id)?.name;
+  return [...catalogModelsFor(opts), ...defenseModelsFor(opts), ...privateModelsFor(opts), ...directTimpModelsFor()].find(
+    (m) => m.id === id,
+  )?.name;
 }
 
 /** Header title for the active model: its picker name, or for a model on the user's key `<id> · your <Provider> key`. */
@@ -290,12 +309,31 @@ export function footerTag(opts: LaunchOptions, model: { provider?: string; id?: 
     const label = pickerModelName(opts, model.id, model.provider) ?? model.id ?? "private";
     return `🔒 ${label.replace(/^🔒\s*/, "")} · private TEE`;
   }
+  if (model?.provider === TIMP_PROVIDER_NAME) {
+    const label = pickerModelName(opts, model.id, model.provider) ?? model.id ?? "timp";
+    const bal = opts.directTimpBridge?.manager.getBalance();
+    const balText = bal ? ` · $${formatUsdcMicro(bal.freeMicro + bal.lockedMicro)} USDC` : "";
+    return `🔒 ${label.replace(/^🔒\s*/, "")} · TIMP${balText}`;
+  }
   const free = freeModelBase(pickerModelName(opts, model?.id, model?.provider));
   return free ? `🔥 ${free.toLowerCase()} · free` : undefined;
 }
 
 function defenseModelsFor(opts: LaunchOptions): CatalogModel[] {
   return splitCatalogModels(opts.models ?? []).defense;
+}
+
+/** Direct trustless TIMP models from TIMP_MARKET_POLICY or the bundled Base mainnet policy. */
+export function directTimpModelsFor(env: NodeJS.ProcessEnv = process.env): CatalogModel[] {
+  return approvedTimpModels(env).map((id) => {
+    const shortName = id.slice(id.lastIndexOf("/") + 1);
+    return {
+      id,
+      name: `🔒 ${shortName}`,
+      display_name: `🔒 ${shortName}`,
+      section: "timp",
+    };
+  });
 }
 
 export function privateModelsFor(opts: LaunchOptions, env: Record<string, string | undefined> = process.env): CatalogModel[] {
@@ -367,7 +405,7 @@ export function timpTargetsFor(models: CatalogModel[]): TimpModelTarget[] {
 /** The completely free models the server is serving (it labels them FREE_LABEL), main section first in the server's order. */
 export function freeCatalogModels(opts: LaunchOptions): Array<{ provider: string; id: string; unavailable?: boolean }> {
   const candidates = (opts.models ?? [])
-    .filter((m) => m.section !== "private" && (m.access === "free_unlimited" || m.name.includes(FREE_LABEL)));
+    .filter((m) => m.section !== "private" && !m.promo_until && (m.access === "free_unlimited" || m.name.includes(FREE_LABEL)));
   const main = candidates.filter((m) => m.section !== "defense");
   const defense = candidates.filter((m) => m.section === "defense");
   return [...main, ...defense].map((m) => ({
@@ -530,10 +568,12 @@ export function buildSettingsManager(
       : undefined;
   const defense = defenseModelsFor(opts);
   const priv = privateModelsFor(opts);
+  const directTimp = directTimpModelsFor();
   const known = new Map<string, Set<string>>([
     [PROVIDER_NAME, new Set([...models.map((m) => m.id), FUSION_PICKER_ID, ...(models.some((m) => m.id === ULTRAFAST_CATALOG_ID) ? [ULTRAFAST_PICKER_ID] : [])])],
     [DEFENSE_PROVIDER_NAME, new Set(defense.map((m) => m.id))],
     [PRIVATE_PROVIDER_NAME, new Set(priv.map((m) => m.id))],
+    [TIMP_PROVIDER_NAME, new Set(directTimp.map((m) => m.id))],
   ]);
   const unavailable = new Map<string, Set<string>>([
     [PROVIDER_NAME, new Set(models.filter((m) => m.unavailable).map((m) => (m.id === ULTRAFAST_CATALOG_ID ? ULTRAFAST_PICKER_ID : m.id)))],
@@ -543,7 +583,12 @@ export function buildSettingsManager(
   // A saved default on the user's own key is kept while that key is connected (pi checks the model itself when it starts).
   const byoDefault = saved && isByoProvider(saved.provider) && opts.byoConnected?.includes(saved.provider);
   const isUnavailable = saved ? unavailable.get(saved.provider)?.has(saved.model) === true : false;
-  const start = saved && !isUnavailable && (known.get(saved.provider)?.has(saved.model) || byoDefault) ? saved : undefined;
+  const forceTimpFlag = process.argv.includes("--timp");
+  const start = forceTimpFlag
+    ? { provider: TIMP_PROVIDER_NAME, model: defaultTimpModel() }
+    : saved && !isUnavailable && (known.get(saved.provider)?.has(saved.model) || byoDefault)
+      ? saved
+      : undefined;
   const fallbackModelId = (models.find((m) => !m.unavailable) ?? models[0])!.id;
   if (saved && !start) {
     if ((opts.models && opts.models.length > 0) || isByoProvider(saved.provider)) {
@@ -648,6 +693,13 @@ export function buildRuntimeOptions(
         buildProviderConfig(opts.timpProxy.baseUrl, opts.timpProxy.localToken, sid, priv, PRIVATE_PROVIDER_NAME, extraHeaders),
       );
     }
+    const directTimp = directTimpModelsFor();
+    if (opts.directTimpBridge && directTimp.length > 0 && !extraHeaders?.["x-freepi-subagent"]) {
+      pi.registerProvider(
+        TIMP_PROVIDER_NAME,
+        buildDirectTimpProviderConfig(opts.directTimpBridge.baseUrl, opts.directTimpBridge.localToken, directTimp),
+      );
+    }
     pi.on("before_provider_headers", (event) => {
       // The JWT goes only to free-pi's own API: true only for a request whose provider is free-pi's AND whose endpoint is free-pi's
       // API base (guardModelRuntime in byo.ts, per request). Any other provider keeps the credentials pi gave it.
@@ -682,7 +734,10 @@ export function buildRuntimeOptions(
   const adsExtension = createAdsExtension({
     initialMe: startupMeOnce(),
     // After /login the footer would keep the guest's credits until the next turn; re-poll /me at once.
-    registerMeterRefresh: (refresh) => auth.setOnSignedIn(() => void refresh().catch(() => {})),
+    registerMeterRefresh: (refresh) => {
+      auth.setOnSignedIn(() => void refresh().catch(() => {}));
+      setPickerBalanceRefresh(refresh);
+    },
     baseUrl: opts.baseUrl,
     getToken: () => auth.getJwt(),
     sessionId,
@@ -945,6 +1000,7 @@ export function buildRuntimeOptions(
     updateLatest: opts.updateLatest,
     serverWhatsNew: opts.serverWhatsNew,
     getTimpProofs: opts.timpProxy ? () => opts.timpProxy!.getVerifiedProofs() : undefined,
+    timpManager: opts.directTimpBridge?.manager,
     goal: {
       bridge: goalBridge,
       captureCheckpoint: (cwd, sid) =>
@@ -1043,7 +1099,7 @@ export function buildRuntimeOptions(
       }
       return false;
     },
-    isFreeUnlimited: (modelId) => !!modelId && models.some((m) => m.id === modelId && m.access === "free_unlimited"),
+    isFreeUnlimited: (modelId) => !!modelId && models.some((m) => m.id === modelId && m.access === "free_unlimited" && !m.promo_until),
     subscribe: onAllowanceChange,
     // The same key store, origin guard and free-pi binding as the lead, never pi's default auth.json runtime.
     createModelRuntime: () =>
@@ -1172,6 +1228,13 @@ export function buildRuntimeOptions(
     createSecondTaskHintExtension({ agentDir: opts.agentDir, enabled: Boolean(opts.showSecondTaskHint) }) as InlineExtension,
     ...(opts.guest ? [createGuestNotesExtension({ isGuest: () => auth.isGuest() }) as InlineExtension] : []),
     createSecretShieldExtension(opts.secretShield),
+    createPrivateModeGuardExtension({
+      modelLabel: (m) => headerModelName(opts, m) ?? m.name ?? m.id ?? "previous model",
+      revertModel: opts.revertPrivateModel,
+      clearSessionAndSelectModel: opts.clearSessionAndSelectModel,
+      buyCredits: (ctx) =>
+        buyCredits({ baseUrl: opts.baseUrl, getToken: () => auth.getJwt() }, ctx),
+    }),
     // Last: its tool_call handler runs only for calls no guard above refused (a BYO run becomes an ad run there).
     adsExtension.toolGate,
   ];
@@ -1300,15 +1363,34 @@ export function pickerRows(opts: LaunchOptions) {
   for (const pm of privateModelsFor(opts)) {
     if (!combined.some((m) => m.id === pm.id && m.section === "private")) combined.push(pm);
   }
+  for (const tm of directTimpModelsFor()) {
+    if (!combined.some((m) => m.id === tm.id && m.section === "timp")) combined.push(tm);
+  }
   return combined.map((m) => ({
-    provider: m.section === "defense" ? DEFENSE_PROVIDER_NAME : m.section === "private" ? PRIVATE_PROVIDER_NAME : PROVIDER_NAME,
+    provider:
+      m.section === "defense"
+        ? DEFENSE_PROVIDER_NAME
+        : m.section === "private"
+          ? PRIVATE_PROVIDER_NAME
+          : m.section === "timp"
+            ? TIMP_PROVIDER_NAME
+            : PROVIDER_NAME,
     id: m.id === ULTRAFAST_CATALOG_ID ? ULTRAFAST_PICKER_ID : m.id,
     display_name: m.display_name,
     access: m.access,
     usage_x: m.usage_x,
     defense: m.section === "defense",
+    private: m.section === "private",
+    timp: m.section === "timp",
     checkpoint: m.checkpoint,
     healthy: m.healthy,
+    unavailable: m.unavailable,
+    promo_until: m.promo_until,
+    promo_then: m.promo_then,
+    maker: m.maker,
+    intelligence: m.intelligence,
+    vision: m.vision,
+    context_window: m.context_window,
   }));
 }
 
@@ -1316,9 +1398,10 @@ export function pickerScopeFor(modelRuntime: Parameters<typeof resolveFreePiScop
   const main = resolveFreePiScope(modelRuntime, PROVIDER_NAME, catalogModelsFor(opts).map((m) => m.id));
   const defense = resolveFreePiScope(modelRuntime, DEFENSE_PROVIDER_NAME, defenseModelsFor(opts).map((m) => m.id));
   const priv = resolveFreePiScope(modelRuntime, PRIVATE_PROVIDER_NAME, privateModelsFor(opts).map((m) => m.id));
+  const directTimp = resolveFreePiScope(modelRuntime, TIMP_PROVIDER_NAME, directTimpModelsFor().map((m) => m.id));
   // The completely free models (the server labels them FREE_LABEL, and only while it serves them) come first, whichever provider
   // group they sit in, in the server's order. Every other model follows, alphabetical by id.
-  const all = [...main, ...defense, ...priv];
+  const all = [...main, ...defense, ...priv, ...directTimp];
   const nameOf = (s: (typeof all)[number]) => (s.model as { name?: string }).name ?? "";
   const idOf = (s: (typeof all)[number]) => (s.model as { id: string }).id;
   const serverOrder = new Map((opts.models ?? []).map((m, i) => [m.id, i]));
@@ -1326,7 +1409,7 @@ export function pickerScopeFor(modelRuntime: Parameters<typeof resolveFreePiScop
   const rows = pickerRows(opts);
   if (rows.some((r) => r.access)) {
     const entry = new Map(rows.map((r) => [`${r.provider}\0${r.id}`, r]));
-    const own = orderPicker(all, (s) => entry.get(`${(s.model as { provider: string }).provider}\0${idOf(s)}`) ?? { id: idOf(s), display_name: nameOf(s) }, opts.model);
+    const own = orderPicker(all, (s) => entry.get(`${(s.model as { provider: string }).provider}\0${idOf(s)}`) ?? { id: idOf(s), display_name: nameOf(s) }, opts.models?.[0]?.id);
     return [...own, ...(all.length > 0 ? byoModels : [])];
   }
   const free = all.filter((s) => nameOf(s).includes(FREE_LABEL)).sort((a, b) => (serverOrder.get(idOf(a)) ?? 0) - (serverOrder.get(idOf(b)) ?? 0));
@@ -1501,7 +1584,7 @@ export function installModelAndThinkingPersistence(
   }
 }
 
-export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { modelAllowanceInstalled: boolean } {
+export function installPiPatches(mode: object, p: InstallPiPatchesOptions): void {
   const { opts, auth, cwd, runtime } = p;
   p.byo?.attach(mode as never);
   installModelAndThinkingPersistence(mode, runtime as { session?: object }, opts.agentDir);
@@ -1521,11 +1604,13 @@ export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { mo
     isGuest: () => auth.isGuest(),
     getCredentials: () => ({ token: auth.getJwt(), issuer: p.getCredentialIssuer() }),
   });
-  // Footer already displays daily credits & reset time; only show a /model status line
-  // for tiered-credit accounts that have premium credit info not shown in the footer.
-  const modelAllowanceInstalled = installModelAllowanceHandler(mode, () => {
-    const s = getAllowanceCache();
-    return s && !s.guest && typeof s.premium === "number" ? allowanceLine(s) : undefined;
+  // Enter on a /model row that needs premium credits: the same page as /buy-credits.
+  setPickerBuyAction(() => {
+    const m = mode as { showStatus?(t: string): void; showError?(t: string): void };
+    void buyCredits(
+      { baseUrl: opts.baseUrl, getToken: () => auth.getJwt(), ...(p.openUrl ? { openBrowserImpl: p.openUrl } : {}) },
+      { ui: { notify: (text: string, type?: string) => (type === "error" ? m.showError?.(text) : m.showStatus?.(text)) } },
+    );
   });
   installSafeUrlOpen(mode, p.openUrl);
   installPiWording(mode);
@@ -1568,7 +1653,6 @@ export function installPiPatches(mode: object, p: InstallPiPatchesOptions): { mo
     onNotice: (msg) => (mode as { showWarning?: (m: string) => void }).showWarning?.(msg),
   });
   if (p.bottomPin) installBottomPin(mode);
-  return { modelAllowanceInstalled };
 }
 
 export async function launchPi(opts: LaunchOptions): Promise<string> {
@@ -1633,7 +1717,35 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
         })
       : undefined;
   launchOpts.timpProxy = timpProxy;
+  const directTimpBridge =
+    directTimpModelsFor().length > 0 ? await startDirectTimpBridge({ sessionId }) : undefined;
+  launchOpts.directTimpBridge = directTimpBridge;
   const projectTrusted = await decideProjectTrustInteractive(cwd, opts.agentDir);
+  let runtimeRef:
+    | {
+        newSession: (options?: {
+          withSession?: (ctx: { ui?: { notify?: (msg: string, level: "info" | "warning" | "error") => void } }) => Promise<void>;
+        }) => Promise<{ cancelled: boolean }>;
+        session?: { setModel: (model: unknown, options?: { persist?: boolean }) => Promise<boolean> };
+      }
+    | undefined;
+  launchOpts.revertPrivateModel = async (model: unknown, persist: boolean) => {
+    if (runtimeRef?.session?.setModel) {
+      await runtimeRef.session.setModel(model, persist ? { persist: true } : undefined);
+    }
+  };
+  launchOpts.clearSessionAndSelectModel = async (targetModel: unknown, clearedNotice?: string) => {
+    if (!runtimeRef) return false;
+    const res = await runtimeRef.newSession({
+      withSession: async (newCtx) => {
+        if (targetModel && runtimeRef?.session?.setModel) {
+          await runtimeRef.session.setModel(targetModel, { persist: true });
+        }
+        if (clearedNotice) newCtx.ui?.notify?.(clearedNotice, "info");
+      },
+    });
+    return !res.cancelled;
+  };
   const { resourceLoaderOptions, tools } = buildRuntimeOptions({ ...launchOpts, projectTrusted, videoModels: await videoModels }, sessionId, onLogin);
   const launchTrust = { cwd, trusted: projectTrusted };
 
@@ -1662,7 +1774,7 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     // model-scope, no env vars touched. See provider-lock.ts.
     // Health flags come from the already-fetched /client-version payload (sync).
     seedModelHealthCache(opts.models ?? []);
-    setPickerEntries(pickerRows(opts), { usingCachedList: opts.listIsSaved });
+    setPickerEntries(pickerRows(opts), { usingCachedList: opts.listIsSaved, defaultId: opts.models?.[0]?.id });
     installModelPicker();
     const scopedModels = pickerScopeFor(services.modelRuntime, opts, (await byoScopedModels(services.modelRuntime as never, opts.agentDir)) as never);
     return {
@@ -1683,6 +1795,7 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     agentDir: opts.agentDir,
     sessionManager: sm,
   });
+  runtimeRef = runtime as unknown as typeof runtimeRef;
 
   const mode = new InteractiveMode(runtime, interactiveModeOptions(opts));
   // Start from a clean screen (after the first-run terms and the folder-trust prompt), like Claude Code.
@@ -1705,6 +1818,7 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     await mode.run();
   } finally {
     await timpProxy?.close();
+    await directTimpBridge?.close();
   }
   return sm.getSessionId();
 }

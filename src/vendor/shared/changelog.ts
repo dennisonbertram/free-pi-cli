@@ -11,6 +11,29 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.49",
+    highlights: [
+      "A clearer /model: your free and premium credits on top, the cheapest models first, and a plain explanation of each model.",
+      "Models you cannot use yet are gray. Press Enter on one to buy premium credits.",
+      "/model followed by a name now searches for that name.",
+      "One slow guide lookup no longer turns guides off for the rest of the turn.",
+    ],
+  },
+  {
+    version: "0.6.48",
+    highlights: [
+      "Clearer Premium credits labels in /model and confirmation prompts, with a direct 'Buy more Premium credits' option right in the prompt.",
+    ],
+  },
+  {
+    version: "0.6.47",
+    highlights: [
+      "Subagents finish big jobs: each one gets more steps and reports what it found if it runs out.",
+      "Ultra Private (Hardware TEE): pick 🔒 Ultra Private in /model for end-to-end encrypted inference paid with Freepi credits (no ads, no traces, no training).",
+      "Clear confirmation dialogs when entering Ultra Private and when leaving it with private chat history (option to clear chat history or stay private).",
+    ],
+  },
+  {
     version: "0.6.46",
     highlights: [
       "Text to 3D: describe a part and Freepi designs it, checks it for printing and saves files for your slicer.",

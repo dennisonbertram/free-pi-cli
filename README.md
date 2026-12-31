@@ -4,7 +4,7 @@
 
 **A free AI coding agent for your terminal — zero setup, no API key, no credit card.**
 
-Freepi is a coding agent with free hosted model access. Signed-in CLI users get **unlimited free DeepSeek V4.1 Flash** (limited time), and other models draw on a daily free allowance. Ads shown in the terminal and free-tier session data pay for inference, so you never configure a model API key.
+Freepi is a coding agent with free hosted model access. Signed-in CLI users get **unlimited free Particle-1** (limited time). Particle-1 is the default model, with no daily limit for a limited time. Other free models, including DeepSeek V4.1 Flash and GLM 5.3 Flash, use your daily free credits. Ads shown in the terminal and free-tier session data pay for inference, so you never configure a model API key.
 
 ## Install and run
 
@@ -121,7 +121,7 @@ Run `npx -y free-pi-cli@latest` again anytime and you stay signed in. Settings a
 
 ### How is it free?
 
-Ads shown in the terminal and free-tier session data cover the cost of hosted models. Signed-in CLI users get unlimited free DeepSeek V4.1 Flash (limited time), and other models draw on a daily allowance that refills each day. You can also buy optional credits or plans at [freepi.ai/pricing](https://freepi.ai/pricing).
+Ads shown in the terminal and free-tier session data cover the cost of hosted models. Signed-in CLI users get unlimited free Particle-1 (limited time). Other free models, including DeepSeek V4.1 Flash and GLM 5.3 Flash, use a daily allowance that refills each day. You can also buy optional credits or plans at [freepi.ai/pricing](https://freepi.ai/pricing).
 
 ### What models are available?
 

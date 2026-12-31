@@ -153,14 +153,17 @@ describe("find_skill", () => {
   });
 
   test("private sessions only send known names and handles, never the search or unrecognized id", async () => {
-    const s = setup(body => body.names ? { kind: "names", names: [id] } : skill, "free-pi-private");
-    await s.run({ query: "private project description" });
-    await s.run({ id: "private-client" });
-    await s.run({ id });
-    await s.run({ resource: "private-file" });
-    expect(s.requests[0]!.body.names).toBe(true);
-    expect(s.requests.at(-1)!.body.id).toBe(id);
-    expect(JSON.stringify(s.requests.map(r => r.body))).not.toContain("private");
+    for (const provider of ["free-pi-private", "timp"] as const) {
+      const s = setup(body => body.names ? { kind: "names", names: [id] } : skill, provider);
+      await s.run({ query: "private project description" });
+      await s.run({ id: "private-client" });
+      await s.run({ id });
+      await s.run({ resource: "private-file" });
+      expect(s.requests[0]!.body.names).toBe(true);
+      expect(s.requests.at(-1)!.body.id).toBe(id);
+      expect(JSON.stringify(s.requests.map(r => r.body))).not.toContain("private");
+      expect(JSON.stringify(s.requests.map(r => r.body))).not.toContain("flutter-mobile");
+    }
   });
 
   test("preserves local skill precedence, user arguments and injected or queued commands", async () => {
@@ -483,15 +486,25 @@ describe("find_skill", () => {
     expect(s.requests).toHaveLength(0);
   });
 
-  test("does not retry after a failure in the same user turn, recovers next turn", async () => {
+  test("one failed batch of lookups leaves guides on for the rest of the turn", async () => {
     let available = false;
     const s = setup(() => available ? skill : new Response("", { status: 503 }));
-    expect((await s.run({ id })).isError).toBe(true);
+    const batch = await Promise.all([s.run({ id }), s.run({ id }), s.run({ id })]);
+    for (const reply of batch) expect(reply.content[0].text).toContain("try once more");
+    available = true;
+    expect((await s.run({ id })).content[0].text).toContain("Use MV3.");
+  });
+
+  test("stops after a second failure in the same user turn, recovers next turn", async () => {
+    let available = false;
+    const s = setup(() => available ? skill : new Response("", { status: 503 }));
+    expect((await s.run({ id })).content[0].text).toContain("try once more");
+    expect((await s.run({ id })).content[0].text).toContain("Do not retry");
     expect((await s.run({ id })).content[0].text).toContain("already failed");
-    expect(s.requests).toHaveLength(1);
+    expect(s.requests).toHaveLength(2);
     s.emit("model_select", { model: { provider: "free-pi", id: "other-model" } });
     expect((await s.run({ id })).content[0].text).toContain("already failed");
-    expect(s.requests).toHaveLength(1);
+    expect(s.requests).toHaveLength(2);
     available = true;
     s.emit("message_start", { message: { role: "user", content: "next turn" } });
     expect((await s.run({ id })).content[0].text).toContain("Use MV3.");
@@ -665,11 +678,12 @@ describe("find_skill", () => {
     const command = await s.emit("input", { source: "interactive", text: `/skill:${id} help` });
     await s.emit("before_agent_start", { systemPrompt: "system" });
     await s.emit("message_start", { message: { role: "user", content: command.text } });
+    expect((await s.run({ id })).content[0].text).toContain("Do not retry");
     expect((await s.run({ id })).content[0].text).toContain("already failed");
-    expect(s.requests).toHaveLength(1);
+    expect(s.requests).toHaveLength(2);
     await s.emit("input", { source: "interactive", text: "try again" });
     await s.run({ id });
-    expect(s.requests).toHaveLength(2);
+    expect(s.requests).toHaveLength(3);
   });
 
   test("a guide keeps its release while a model change selects a different body", async () => {

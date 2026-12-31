@@ -14,6 +14,8 @@ export const PROVIDER_NAME = "free-pi";
 export const DEFENSE_PROVIDER_NAME = "free-pi-defense";
 /** Third provider for confidential TIMP-E2EE-v2 models routed through the local blind-proxy shim. */
 export const PRIVATE_PROVIDER_NAME = "free-pi-private";
+/** Fourth provider for direct trustless TIMP (local verifying `timp up` proxy + Base USDC wallet, zero Freepi server). */
+export const TIMP_PROVIDER_NAME = "timp";
 /**
  * Context window reported to pi, which compacts above window - reserve (default 16,384). The server refuses prompts over 1,000,000
  * estimated tokens (JSON chars / 4, spend rule prompt-size-cap) and its refusal does not trigger pi auto-compaction, so each window
@@ -104,6 +106,13 @@ export interface CatalogModel {
   display_name?: string;
   access?: "free_unlimited" | "free" | "premium_only";
   usage_x?: string | null;
+  /** A promo makes the model free until this time (ISO); then it goes back to `promo_then`. */
+  promo_until?: string;
+  promo_then?: "free_unlimited" | "free" | "premium_only";
+  /** For the picker's explanation: who made it, its public intelligence index, its context window in tokens. */
+  maker?: string;
+  intelligence?: number;
+  context_window?: number;
   unavailable?: boolean;
   /** Cached route health from /client-version. false = no healthy route right now. Absent = unknown. */
   healthy?: boolean;
@@ -147,6 +156,39 @@ export function adOptOutHeaders(adContext: unknown): Record<string, string> {
 export function webSearchAdHeaders(adContext: unknown): Record<string, string> {
   // x-sponsored-link: this client accepts the server's click-counting link (api.freepi.ai/r/s/...) as well as Gravity's own.
   return adContext ? { "x-sponsored-ok": "1", "x-sponsored-link": "1" } : adOptOutHeaders(adContext);
+}
+
+/**
+ * Provider config for direct trustless TIMP (`timp` provider). Never attaches Freepi JWT,
+ * x-session-id, or x-client-version headers — routes exclusively to the local verifying TIMP bridge.
+ */
+export function buildDirectTimpProviderConfig(
+  baseUrl: string,
+  localToken: string,
+  models: CatalogModel[],
+): ProviderConfig {
+  return {
+    name: TIMP_PROVIDER_NAME,
+    baseUrl: completionsBaseUrl(baseUrl),
+    apiKey: localToken,
+    api: "openai-completions",
+    models: models.map((m) => ({
+      id: m.id,
+      name: m.name,
+      reasoning: true,
+      input: ["text"] as ("text" | "image")[],
+      cost: { input: 0.3, output: 1.2, cacheRead: 0.06, cacheWrite: 0 },
+      contextWindow: contextWindowFor(m.id),
+      maxTokens: Math.min(MAX_OUTPUT_TOKENS, 16_384),
+      compat: {
+        supportsStore: false,
+        supportsDeveloperRole: false,
+        supportsUsageInStreaming: true,
+        supportsStrictMode: false,
+        maxTokensField: "max_tokens" as const,
+      },
+    })),
+  };
 }
 
 export function buildProviderConfig(

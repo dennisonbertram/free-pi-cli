@@ -16,7 +16,6 @@ import {
   selectFreeFallbackTarget,
 } from "../src/error-notice";
 import { createFreeFallbackPromptComponent, renderFreeFallbackPrompt } from "../src/free-fallback-prompt";
-import { formatPickerDetail, formatPickerRow, orderPicker, pickerGroupHeader, pickerGroupOf, type PickerEntry } from "../src/model-picker";
 import { allowanceCatalogModels, freeCatalogModels } from "../src/pi-launch";
 import { PROVIDER_NAME } from "../src/provider";
 
@@ -453,28 +452,5 @@ describe("non-interactive / piped mode fallback hint", () => {
     expect(promptCalls).toBe(0);
     // Hint was already attached inline by message_end, so turn_end does not duplicate it.
     expect(notes).toEqual([]);
-  });
-});
-
-describe("/model picker free vs credit-only clarity", () => {
-  test("groups and labels Free Unlimited, Free Daily Allowance, and Credit-only clearly", () => {
-    const entries: PickerEntry[] = [
-      { id: "claude-opus-4-6", display_name: "Claude Opus 4.6", access: "premium_only", usage_x: "8.5" },
-      { id: "hy4-flash", display_name: "Hy4 Flash", access: "free", usage_x: "2" },
-      { id: "particle", display_name: "Particle", access: "free_unlimited" },
-      { id: "deepseek-v4-flash", display_name: "DeepSeek V4 Flash", access: "free", usage_x: "1" },
-    ];
-    const ordered = orderPicker(entries, (e) => e, "deepseek-v4-flash");
-    expect(ordered.map((e) => e.id)).toEqual(["particle", "deepseek-v4-flash", "hy4-flash", "claude-opus-4-6"]);
-    expect(ordered.map((e) => pickerGroupOf(e))).toEqual(["free_unlimited", "free", "free", "credit_only"]);
-
-    expect(formatPickerRow(ordered[0]!, { selected: false, current: false })).toContain("[Free Unlimited - limited time]");
-    expect(formatPickerRow(ordered[1]!, { selected: false, current: false })).toContain("[Free Daily Allowance]");
-    expect(formatPickerRow(ordered[3]!, { selected: false, current: false })).toContain("[Credit-only]");
-
-    expect(pickerGroupHeader("free_unlimited")).toContain("Free Unlimited");
-    expect(pickerGroupHeader("free")).toContain("Free Daily Allowance");
-    expect(pickerGroupHeader("credit_only")).toContain("Credit-only");
-    expect(formatPickerDetail(ordered[3]!)).toContain("Requires credits");
   });
 });

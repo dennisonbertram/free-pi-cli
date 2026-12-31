@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   ALWAYS_USE_THEM,
+  BUY_MORE_CREDITS,
   createSavedCreditsGuard,
   fetchSavedCreditBalances,
   NOT_NOW,
@@ -17,6 +18,8 @@ const MODELS: CatalogModel[] = [
   { id: "particle", name: "Particle", access: "free_unlimited" },
   { id: "flash", name: "Flash", display_name: "DeepSeek V4 Flash", access: "free" },
   { id: "astra", name: "Astra", display_name: "GPT-6.2 Astra", access: "premium_only" },
+  { id: "promo-over", name: "Promo over", access: "free_unlimited", promo_until: "2026-01-01T00:00:00Z", promo_then: "premium_only" },
+  { id: "promo-on", name: "Promo on", access: "free_unlimited", promo_until: "2099-01-01T00:00:00Z", promo_then: "premium_only" },
 ];
 const PREMIUM_MODEL = { provider: "free-pi", id: "astra" };
 const FREE_MODEL = { provider: "free-pi", id: "flash" };
@@ -52,6 +55,14 @@ const ask = (answer: string | undefined) => {
 };
 /** A select fake that must never be called. */
 const noDialog = (title: string): Promise<string | undefined> => Promise.reject(new Error(`unexpected dialog: ${title}`));
+
+test("a promo that ended while the session was open asks again before premium credits; a running one does not", async () => {
+  for (const [id, asked] of [["promo-over", 1], ["promo-on", 0]] as const) {
+    const titles: string[] = [];
+    await mk({ balances: BALANCES }).guard.check({ model: { provider: "free-pi", id }, select: async (t: string) => (titles.push(t), NOT_NOW) });
+    expect(titles).toHaveLength(asked);
+  }
+});
 
 describe("savedCreditsAtStake", () => {
   test("free_unlimited, missing, and unknown access never draw on saved credits", () => {
@@ -136,7 +147,7 @@ describe("saved-credits guard", () => {
     expect(wall.titles).toHaveLength(1);
     const premium = ask(NOT_NOW);
     expect((await m.guard.check({ model: PREMIUM_MODEL, select: premium.select })).decision).toBe("cancel");
-    expect(premium.titles[0]).toContain("premium credits");
+    expect(premium.titles[0]).toContain("Premium credits (you have 500 Premium credits left");
     const wallAgain = ask(NOT_NOW);
     expect((await m.guard.check({ model: FREE_MODEL, select: wallAgain.select })).decision).toBe("send");
     expect(wallAgain.titles).toEqual([]);
@@ -161,7 +172,7 @@ describe("saved-credits guard", () => {
     const a = ask(NOT_NOW);
     expect(await m.guard.check({ model: FREE_MODEL, select: a.select })).toEqual({ decision: "cancel" });
     expect(a.titles[0]).toBe(
-      "Today's free credits are used up. This message will use the credits you bought or were given (1,200 left). Use them?",
+      "Today's free credits are used up. This message will use your saved credits (1,200 saved credits left). Use them?",
     );
     const rich = mk({ balances: { ...BALANCES, remaining_credits_today: 10 } });
     expect((await rich.guard.check({ model: FREE_MODEL, select: noDialog })).decision).toBe("send");
@@ -179,6 +190,16 @@ describe("saved-credits guard", () => {
     expect((await wall.guard.check({ model: FREE_MODEL, select: w.select })).decision).toBe("cancel");
     // but a case whose own field is missing sends without asking.
     expect((await mk({ balances: { premium_credits: 500 } }).guard.check({ model: FREE_MODEL, select: noDialog })).decision).toBe("send");
+  });
+
+  test("Buy more Premium credits returns buy and asks again on the next message", async () => {
+    const m = mk({ balances: BALANCES });
+    const first = ask(BUY_MORE_CREDITS);
+    expect(await m.guard.check({ model: PREMIUM_MODEL, select: first.select })).toEqual({ decision: "buy" });
+    expect(SAVED_CREDITS_OPTIONS).toContain(BUY_MORE_CREDITS);
+    const second = ask(USE_THEM);
+    expect((await m.guard.check({ model: PREMIUM_MODEL, select: second.select })).decision).toBe("send");
+    expect(second.titles).toHaveLength(1);
   });
 
   test("Not now and a dismissed dialog cancel, and the next message asks again", async () => {
@@ -242,7 +263,7 @@ describe("saved-credits guard", () => {
 
 describe("saved model list", () => {
   const ALLOWANCE_LEFT: SavedCreditBalances = { remaining_credits_today: 900, bonus_credits: 0, premium_credits: 500 };
-  const TITLE = "We couldn't confirm current prices. This message may use your paid credits (500 left). Use them?";
+  const TITLE = "We couldn't confirm current prices. This message may use your Premium credits (500 Premium credits left). Use them?";
   test("saved list + free model + premium credits asks, even with allowance left", async () => {
     const m = mk({ balances: ALLOWANCE_LEFT, saved: true });
     const a = ask(USE_THEM);

@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { EventEmitter, once } from "node:events";
+import { PassThrough } from "node:stream";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +28,7 @@ import {
   isValidResumeArgv,
   parseHerdrVersion,
   persistedSessionId,
+  readHerdrVersion,
   spawnHerdrCli,
   wrapUiForBlocked,
   type HerdrPane,
@@ -440,6 +443,17 @@ describe("reporter inside Herdr", () => {
     await Bun.sleep(0);
     await r!.flush();
     expect(calls.some((args) => args.includes("--yes") && args.includes("free-pi-cli@latest"))).toBe(true);
+  });
+
+  test("the --version probe waits for stdout to drain (close, not exit)", async () => {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), kill() {} });
+    const spawnImpl = (() => child) as unknown as typeof import("node:child_process").spawn;
+    const version = readHerdrVersion("/opt/herdr/herdr", { spawnImpl });
+    child.emit("exit", 0);
+    child.stdout.end("herdr 0.9.5\n");
+    await once(child.stdout, "end");
+    child.emit("close", 0);
+    expect(await version).toBe("herdr 0.9.5");
   });
 
   test("a throwing send does not throw out to the session", async () => {

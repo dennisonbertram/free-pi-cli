@@ -42,6 +42,8 @@ const origUserMsgRender = (UserMessageComponent.prototype as unknown as { render
 const origToolExecRender = (ToolExecutionComponent.prototype as unknown as { render: unknown }).render;
 const origFilterModels = (ModelSelectorComponent.prototype as unknown as { filterModels: unknown }).filterModels;
 const origUpdateList = (ModelSelectorComponent.prototype as unknown as { updateList: unknown }).updateList;
+const origPickerRender = (ModelSelectorComponent.prototype as unknown as { render: unknown }).render;
+const origPickerInput = (ModelSelectorComponent.prototype as unknown as { handleInput: unknown }).handleInput;
 
 afterAll(() => {
   if (origAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
@@ -50,6 +52,8 @@ afterAll(() => {
   (ToolExecutionComponent.prototype as unknown as { render: unknown }).render = origToolExecRender;
   (ModelSelectorComponent.prototype as unknown as { filterModels: unknown }).filterModels = origFilterModels;
   (ModelSelectorComponent.prototype as unknown as { updateList: unknown }).updateList = origUpdateList;
+  (ModelSelectorComponent.prototype as unknown as { render: unknown }).render = origPickerRender;
+  (ModelSelectorComponent.prototype as unknown as { handleInput: unknown }).handleInput = origPickerInput;
   for (const dir of tmpDirs) {
     try {
       rmSync(dir, { recursive: true, force: true });
@@ -300,7 +304,7 @@ describe("pi-coding-agent / pi-tui monkey-patch contract", () => {
       installModelPicker();
       const openedUrls: string[] = [];
       const auth = createSessionAuth({ jwt: opts.jwt, guest: false });
-      const { modelAllowanceInstalled } = installPiPatches(mode, {
+      installPiPatches(mode, {
         opts,
         auth,
         cwd,
@@ -310,7 +314,6 @@ describe("pi-coding-agent / pi-tui monkey-patch contract", () => {
         openUrl: (url) => openedUrls.push(url),
         bottomPin: true,
       });
-      expect(modelAllowanceInstalled).toBe(true);
 
       // Verify installSafeUrlOpen intercepts openUrl when InteractiveMode swaps in a fullscreen renderer
       const fakeRenderer = { openUrl: (_u: string) => {} };
@@ -444,15 +447,15 @@ describe("pi-coding-agent / pi-tui monkey-patch contract", () => {
         () => {},
       );
       const sel = selector as unknown as {
-        listContainer: { children: Array<{ text?: string }> };
+        render(width: number): string[];
         filterModels(q: string): void;
       };
       sel.filterModels("");
-      const texts = sel.listContainer.children.map((c) => c.text ?? "").join("\n");
+      const texts = sel.render(120).join("\n");
       expect(texts).toContain("(1214)");
       expect(texts).toContain(CACHED_LIST_PICKER_NOTICE);
       expect(texts).toContain("Free Unlimited");
-      expect(texts).toContain("Credit-only");
+      expect(texts).toContain("Premium credits");
     } finally {
       setPickerEntries([]);
       try {

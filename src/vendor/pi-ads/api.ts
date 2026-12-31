@@ -145,11 +145,14 @@ function hashText(text: string): string {
  *   - a BYO_INPUT_ENTRY marker was recorded since the previous user message (a message queued during a run, then delivered later).
  * Also private: every assistant reply from a BYO provider, and the user message and tool results that led to such a reply.
  */
+const isPrivateProvider = (provider: string | undefined): boolean =>
+  isByoProvider(provider) || provider === "timp" || provider === "free-pi-private";
+
 export function privateMessageIndexes(entries: ReadonlyArray<SessionEntry>): Set<number> {
   const out = new Set<number>();
   let pending: number[] = [];
   let provider: string | undefined;
-  // BYO input entries not yet matched to a delivered user message, in the order they were recorded.
+  // BYO / private TEE input entries not yet matched to a delivered user message, in the order they were recorded.
   const inputs: ByoInputData[] = [];
   // Queued "/template" inputs: pi expands them beyond recognition, so while one is pending every unmatched user message is private
   // (over-marking, never leaking). One is dropped once it has been used and its run has ended, or after two ended runs unused.
@@ -186,7 +189,7 @@ export function privateMessageIndexes(entries: ReadonlyArray<SessionEntry>): Set
         }
         inputs.splice(at, 1);
       }
-      if (at !== -1 || viaTemplate || isByoProvider(provider)) out.add(i);
+      if (at !== -1 || viaTemplate || isPrivateProvider(provider)) out.add(i);
     }
     if (m.role === "assistant" && (m as { stopReason?: string }).stopReason !== "toolUse") {
       for (let k = templates.length - 1; k >= 0; k--) {
@@ -196,7 +199,7 @@ export function privateMessageIndexes(entries: ReadonlyArray<SessionEntry>): Set
       }
     }
     if (m.role === "assistant") {
-      if (isByoProvider(m.provider)) {
+      if (isPrivateProvider(m.provider)) {
         out.add(i);
         for (const j of pending) out.add(j);
       }

@@ -60,7 +60,7 @@ export function readSecretShield(configPath: string): boolean | undefined {
   }
 }
 
-function writeConfigKey(configPath: string, key: string, value: boolean): boolean {
+function writeConfigKey(configPath: string, key: string, value: unknown): boolean {
   const tmpPath = `${configPath}.${process.pid}.tmp`;
   try {
     let parsed: Record<string, unknown> = {};
@@ -84,6 +84,42 @@ function writeConfigKey(configPath: string, key: string, value: boolean): boolea
     }
     return false;
   }
+}
+
+/** Saved TIMP deposit & daily spending limit in USD from ~/.free-pi/config.json (`timp.budgetUsd`). */
+export function readTimpBudgetUsd(configPath: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(configPath, "utf8"));
+    const v = (parsed as { timp?: { budgetUsd?: unknown } } | null)?.timp?.budgetUsd;
+    if (typeof v === "string" && v.trim()) return v.trim();
+    if (typeof v === "number" && Number.isFinite(v) && v > 0) return String(v);
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Saved TIMP RPC URL override from ~/.free-pi/config.json (`timp.rpcUrl`). */
+export function readTimpRpcUrl(configPath: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(configPath, "utf8"));
+    const v = (parsed as { timp?: { rpcUrl?: unknown } } | null)?.timp?.rpcUrl;
+    return typeof v === "string" && v.trim() ? v.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Persists `timp.budgetUsd` in ~/.free-pi/config.json while preserving every other key. */
+export function writeTimpBudgetUsd(configPath: string, budgetUsd: number): boolean {
+  let existingTimp: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(configPath, "utf8"));
+    const t = (parsed as { timp?: unknown } | null)?.timp;
+    if (t && typeof t === "object" && !Array.isArray(t)) existingTimp = { ...(t as Record<string, unknown>) };
+  } catch {}
+  existingTimp.budgetUsd = budgetUsd;
+  return writeConfigKey(configPath, "timp", existingTimp);
 }
 
 /**

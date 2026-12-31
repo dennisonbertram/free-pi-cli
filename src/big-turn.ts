@@ -2,6 +2,7 @@
 // premium model resends the whole context at that model's price), and warn after any model switch when the first message resends a
 // long conversation: premium models get the same Send / Start fresh / Cancel question even under the share threshold, free models a
 // one-line notice. Never blocks. Credits are whole integers; the rates come from /client-version (server-computed), the balance from /me.
+import { accessNow } from "./model-picker";
 import type { CatalogModel } from "./provider";
 
 /** A turn estimated above this share of the premium balance is asked about first. */
@@ -96,7 +97,7 @@ export function createBigTurnGuard(opts: { providerName: string; models: () => C
       const afterSwitch = lastSentModel.get(sessionId) !== undefined && lastSentModel.get(sessionId) !== modelId;
       const entry = opts.models().find((m) => m.id === modelId);
       const maybeWarnLongSession = () => {
-        if (!entry || entry.access === "free_unlimited") return;
+        if (!entry || accessNow(entry) === "free_unlimited") return;
         const threshold = highestLongThreshold(inputTokens);
         if (threshold === undefined) return;
         if (threshold <= (warnedLongThreshold.get(sessionId) ?? 0)) return;

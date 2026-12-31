@@ -60,6 +60,11 @@ import { EXACT_SEMVER, npmChildEnv, resolveNpmCliPath } from "./npm-cli";
 import { withGlobalInstallLock } from "./self-update";
 import type { ExperimentVariant } from "@freepi/shared";
 import type { VerifiedEnclaveProof } from "./timp-e2ee";
+import { defaultTimpModel } from "./timp";
+import { handleTuiTimpCommand, renderTimpKeeperText, renderTimpProofText } from "./timp-command";
+import type { TimpProxyManager } from "./timp-proxy";
+import { createPrivateSetupComponent, type PrivateSetupOutcome } from "./timp-setup-ui";
+import { TIMP_PROVIDER_NAME, PRIVATE_PROVIDER_NAME } from "./provider";
 import { registerGoalMode, type GoalModeOptions } from "./goal-mode";
 import { discoverExternalAgents, formatAgentsList, type ExternalAgentDiscovery } from "./external-agents";
 import { DREAM_DESCRIPTION, runDreamCommand } from "./dream";
@@ -103,6 +108,8 @@ export interface CreateCommandsOptions {
   variant?: ExperimentVariant | (() => ExperimentVariant | undefined);
   /** Verified TIMP-E2EE-v2 enclave proofs for /proof (when private TEE models are active). */
   getTimpProofs?: () => VerifiedEnclaveProof[];
+  /** Direct TIMP verifying proxy manager (for /timp, /private-setup, /proof, /keeper). */
+  timpManager?: TimpProxyManager;
   /** The default model id, used for /import's summary call. */
   model?: string;
   /** Where /import looks for ~/.claude and ~/.codex. Injected in tests; defaults to the user's home. */
@@ -1280,6 +1287,15 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
             else if (result.savedAlways === false) ctx.ui.notify(AUTO_SAVE_FAILED_NOTIFY, "error");
             return { action: "continue" as const };
           }
+          if (result.decision === "buy") {
+            try {
+              ctx.ui.setEditorText(text);
+            } catch {
+              // best-effort editor restore
+            }
+            await buyCredits(opts, ctx);
+            return { action: "handled" as const };
+          }
           try {
             ctx.ui.setEditorText(text);
             ctx.ui.notify(NOT_SENT_NOTIFY, "info");
@@ -1386,20 +1402,81 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
           maybeFrictionNudge(ctx.cwd, ctx.sessionManager.getSessionId(), (m, t) => ctx.ui.notify(m, t));
         });
       }
-      if (opts.getTimpProofs) {
-        const getProofs = opts.getTimpProofs;
-        pi.registerCommand("proof", {
-          description: "Show verified Intel TDX / TIMP-E2EE-v2 enclave attestation for private models.",
-          handler: async (_args, ctx) => {
-            const proofs = getProofs();
-            if (proofs.length === 0) {
-              ctx.ui.notify(
-                "No private TEE enclave verified yet. Select a private model in /model and send a prompt to verify hardware attestation.",
-                "info",
-              );
-              return;
-            }
-            const lines = proofs.flatMap((p) => [
+      pi.registerCommand("timp", {
+        description: "Manage direct TIMP private TEE wallet & proxy: /timp [status|setup|add|limit <usd>|proof|reclaim|withdraw <0xDest>|keeper].",
+        handler: async (args, ctx) => {
+          const r = await handleTuiTimpCommand(args ?? "", {
+            home: opts.home,
+            manager: opts.timpManager,
+            fetchImpl: opts.fetchImpl,
+          });
+          ctx.ui.notify(r.text, r.type);
+        },
+      });
+      pi.registerCommand("keeper", {
+        description: "Show TIMP settlement keeper status or recent Base DeliveryChannel events.",
+        handler: async (_args, ctx) => {
+          const text = await renderTimpKeeperText({
+            home: opts.home,
+            manager: opts.timpManager,
+            fetchImpl: opts.fetchImpl,
+          });
+          ctx.ui.notify(text, "info");
+        },
+      });
+      pi.registerCommand("private-setup", {
+        description: "Guided setup for direct TIMP private TEE models (install verifier, Base wallet QR, live USDC/ETH funding).",
+        handler: async (_args, ctx) => {
+          const ui = ctx.ui as { custom?: typeof ctx.ui.custom; notify: typeof ctx.ui.notify };
+          if (typeof ui.custom !== "function") {
+            const r = await handleTuiTimpCommand("setup", {
+              home: opts.home,
+              manager: opts.timpManager,
+              fetchImpl: opts.fetchImpl,
+            });
+            ctx.ui.notify(r.text, r.type);
+            return;
+          }
+          const outcome = await ui.custom<PrivateSetupOutcome>((tui, theme, _kb, done) =>
+            createPrivateSetupComponent(
+              { home: opts.home, fetchImpl: opts.fetchImpl },
+              tui as { requestRender(): void },
+              theme as { fg(color: string, text: string): string; bold(text: string): string },
+              done,
+            ),
+          );
+          if (outcome.kind === "ready") {
+            const modelId = defaultTimpModel();
+            const switched = await (async () => {
+              try {
+                const candidate = ctx.modelRegistry?.find?.(TIMP_PROVIDER_NAME, modelId);
+                if (candidate && typeof pi.setModel === "function") {
+                  return await pi.setModel(candidate);
+                }
+              } catch {}
+              return false;
+            })();
+            ctx.ui.notify(
+              switched
+                ? `TIMP wallet funded (${outcome.balances}). Switched to private TEE model ${modelId}. Run /proof after your first prompt.`
+                : `TIMP wallet funded (${outcome.balances}). Pick ${modelId} under Direct TIMP in /model to start.`,
+              "info",
+            );
+          } else if (outcome.kind === "cancelled") {
+            ctx.ui.notify(outcome.message, "info");
+          } else {
+            ctx.ui.notify(outcome.message, "error");
+          }
+        },
+      });
+      pi.registerCommand("proof", {
+        description: "Show verified Intel TDX / TIMP hardware attestation, active Base channel, and latest signed receipt.",
+        handler: async (_args, ctx) => {
+          const activeProvider = ctx.model?.provider;
+          const activeModelId = ctx.model?.id;
+          const e2eeProofs = opts.getTimpProofs?.() ?? [];
+          const formatE2ee = (list: VerifiedEnclaveProof[]) =>
+            list.flatMap((p) => [
               `🔒 Verified TIMP-E2EE-v2 Enclave (${p.modelId})`,
               `  Enclave: ${p.enclaveUrl}`,
               `  MRTD:    ${p.mrtd}`,
@@ -1413,10 +1490,40 @@ export function createFreePiCommandsExtension(opts: CreateCommandsOptions): Inli
               `  GPU CC:  ${p.gpuEvidenceCollected ? "evidence collected" : "not reported"}`,
               `  Checked: ${p.verifiedAtIso}`,
             ]);
-            ctx.ui.notify(lines.join("\n"), "info");
-          },
-        });
-      }
+
+          if (activeProvider === PRIVATE_PROVIDER_NAME) {
+            const matched = activeModelId ? e2eeProofs.filter((p) => p.modelId === activeModelId) : e2eeProofs;
+            const list = matched.length > 0 ? matched : e2eeProofs;
+            if (list.length > 0) {
+              ctx.ui.notify(formatE2ee(list).join("\n"), "info");
+              return;
+            }
+            ctx.ui.notify(
+              "No TIMP-E2EE-v2 enclave verified yet for this model. Send a prompt to verify hardware attestation.",
+              "info",
+            );
+            return;
+          }
+
+          const directProof = await renderTimpProofText({
+            home: opts.home,
+            manager: opts.timpManager,
+            fetchImpl: opts.fetchImpl,
+          });
+          if (activeProvider === TIMP_PROVIDER_NAME || directProof.running) {
+            ctx.ui.notify(directProof.text, directProof.ok ? "info" : "warning");
+            return;
+          }
+          if (e2eeProofs.length > 0) {
+            ctx.ui.notify(formatE2ee(e2eeProofs).join("\n"), "info");
+            return;
+          }
+          ctx.ui.notify(
+            "No private TEE enclave verified yet. Run /private-setup or pick a Direct TIMP model in /model and send a prompt to verify hardware attestation.",
+            "info",
+          );
+        },
+      });
     },
   };
 }

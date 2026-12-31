@@ -275,10 +275,11 @@ export function extractVideoStoryboard(
   }
 }
 
-function formatDuration(sec: number): string {
-  if (sec < 60) return `${sec.toFixed(1)}s`;
-  const m = Math.floor(sec / 60);
-  const rem = Math.round(sec % 60);
+export function formatDuration(sec: number): string {
+  if (Number(sec.toFixed(1)) < 60) return `${sec.toFixed(1)}s`;
+  const total = Math.round(sec);
+  const m = Math.floor(total / 60);
+  const rem = total % 60;
   return `${m}m${String(rem).padStart(2, "0")}s`;
 }
 

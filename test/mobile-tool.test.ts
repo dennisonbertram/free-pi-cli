@@ -207,6 +207,25 @@ describe("mobile_device tool", () => {
     expect(res.content[0].text).toContain("emulator-5554");
   });
 
+  test("a running emulator is listed once, and booting its AVD name reports it is already booted", async () => {
+    const execImpl: ExecFileLike = async (cmd, args) => {
+      if (cmd.endsWith("adb") && args[0] === "devices") {
+        return { stdout: "List of devices attached\nemulator-5554\tdevice\tmodel:sdk_gphone64_arm64\n", stderr: "" };
+      }
+      if (cmd.endsWith("adb") && args.join(" ") === "-s emulator-5554 emu avd name") {
+        return { stdout: "Pixel_8_API_34\r\nOK\r\n", stderr: "" };
+      }
+      if (cmd.endsWith("emulator") && args[0] === "-list-avds") return { stdout: "Pixel_8_API_34\n", stderr: "" };
+      throw new Error(`unexpected call: ${cmd} ${args.join(" ")}`);
+    };
+    const tool = captureTool({ cwd: makeTempDir(), platform: "linux", execImpl });
+    const status = await tool.execute("c1", { action: "status", platform: "android" }, undefined, undefined, {});
+    expect(status.details.total).toBe(1);
+    expect(status.content[0].text).toContain("sdk gphone64 arm64 (emulator-5554)");
+    const boot = await tool.execute("c2", { action: "boot", platform: "android", device: "Pixel_8_API_34" }, undefined, undefined, {});
+    expect(boot.content[0].text).toContain("already booted");
+  });
+
   test("ui_tree caches elements and tap resolves numeric ref without re-fetching", async () => {
     const axeCalls: Array<readonly string[]> = [];
     const execImpl: ExecFileLike = async (cmd, args) => {

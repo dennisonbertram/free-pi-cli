@@ -8,6 +8,12 @@ import type { ExtensionAPI, ExtensionContext, InlineExtension } from "@earendil-
 export const LOOP_GUARD_EXTENSION_NAME = "free-pi-loop-guard";
 
 export const DEFAULT_MAX_AUTONOMOUS_TURNS = 40;
+/** A subagent never has human input, so 40 cut off ordinary reviews (8 of 10 failed on a 174-file repo, 2026-12-29). */
+export const DEFAULT_MAX_SUBAGENT_TURNS = 100;
+/** Turns a subagent gets, with its tools blocked, to write up what it found before it is aborted. */
+export const SUBAGENT_WRAP_UP_TURNS = 5;
+export const SUBAGENT_WRAP_UP_REASON =
+  "You reached the step limit for this task. Do not call any more tools. Reply now with everything you found or did so far, and say what you did not get to.";
 export const DEFAULT_MAX_AUTONOMOUS_COMPACTIONS = 3;
 
 export const LOOP_GUARD_ENV_TURNS = "FREEPI_MAX_AUTONOMOUS_TURNS";
@@ -39,7 +45,7 @@ export interface LoopGuardOptions {
   maxCompactions?: number;
   /** True only when stdin and stdout are both a terminal. Prevents blocking on select() in pipes/CI. */
   terminal?: boolean;
-  /** True for subagent sessions (no interactive UI prompt; aborts cleanly on trip). */
+  /** True for subagent sessions: no one to ask, so at the turn limit it is told to report what it has, then aborted if it does not. */
   subagent?: boolean;
   /** Environment map override for tests. Defaults to process.env. */
   env?: Record<string, string | undefined>;
@@ -75,7 +81,7 @@ function parseThreshold(explicit: number | undefined, rawEnv: string | undefined
   return fallback;
 }
 
-export function resolveLoopLimits(opts: Pick<LoopGuardOptions, "maxTurns" | "maxCompactions" | "env"> = {}): {
+export function resolveLoopLimits(opts: Pick<LoopGuardOptions, "maxTurns" | "maxCompactions" | "env" | "subagent"> = {}): {
   maxTurns: number | null;
   maxCompactions: number | null;
 } {
@@ -84,7 +90,7 @@ export function resolveLoopLimits(opts: Pick<LoopGuardOptions, "maxTurns" | "max
     return { maxTurns: null, maxCompactions: null };
   }
   return {
-    maxTurns: parseThreshold(opts.maxTurns, env[LOOP_GUARD_ENV_TURNS], DEFAULT_MAX_AUTONOMOUS_TURNS),
+    maxTurns: parseThreshold(opts.maxTurns, env[LOOP_GUARD_ENV_TURNS], opts.subagent ? DEFAULT_MAX_SUBAGENT_TURNS : DEFAULT_MAX_AUTONOMOUS_TURNS),
     maxCompactions: parseThreshold(opts.maxCompactions, env[LOOP_GUARD_ENV_COMPACTIONS], DEFAULT_MAX_AUTONOMOUS_COMPACTIONS),
   };
 }
@@ -97,6 +103,7 @@ export function createLoopGuardExtension(opts: LoopGuardOptions = {}): InlineExt
   let nextCompactionPauseAt = maxCompactions;
   let bypassed = false;
   let trippedThisRun = false;
+  let wrappingUp = false;
   let prompting = false;
   let suppressNextUserReset = false;
 
@@ -106,6 +113,7 @@ export function createLoopGuardExtension(opts: LoopGuardOptions = {}): InlineExt
     nextTurnPauseAt = maxTurns;
     nextCompactionPauseAt = maxCompactions;
     trippedThisRun = false;
+    wrappingUp = false;
   };
 
   const canPrompt = (ctx: ExtensionContext): boolean =>
@@ -190,6 +198,7 @@ export function createLoopGuardExtension(opts: LoopGuardOptions = {}): InlineExt
         if (trippedThisRun) {
           return { block: true, terminate: true, reason: "Paused by the loop circuit-breaker. Wait for human input to continue." };
         }
+        if (wrappingUp) return { block: true, reason: SUBAGENT_WRAP_UP_REASON };
       });
 
       pi.on("turn_end", async (event, ctx) => {
@@ -199,6 +208,11 @@ export function createLoopGuardExtension(opts: LoopGuardOptions = {}): InlineExt
         if (bypassed || trippedThisRun || nextTurnPauseAt === null || turnsSinceHuman < nextTurnPauseAt) return;
         const willContinue = (Array.isArray(event.toolResults) && event.toolResults.length > 0) || Boolean(ctx.hasPendingMessages?.());
         if (!willContinue) return;
+        if (opts.subagent && !wrappingUp) {
+          wrappingUp = true;
+          nextTurnPauseAt = turnsSinceHuman + SUBAGENT_WRAP_UP_TURNS;
+          return;
+        }
         const action = await handleTrip("turns", turnsSinceHuman, ctx);
         if (action === "continue") {
           nextTurnPauseAt = turnsSinceHuman + maxTurns!;

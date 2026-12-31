@@ -1,13 +1,16 @@
-// The /model picker (pi's ModelSelectorComponent), reworked for free-pi: free-allowance models on top with a fire emoji,
-// a labeled divider, then premium models; rows are column-aligned (name | access badge | credit multiplier) for fast scanning.
-// The server decides which model is free (`access` on each /client-version model); nothing here names a model.
+// The /model picker: pi's ModelSelectorComponent with Freepi's own layout. Models sit in groups by what pays for them, cheapest
+// first, with your balances on top and a plain explanation of the highlighted model beside the list (below it in a narrow terminal).
+// The server decides what each model needs (`access`, `promo_until` on each /client-version model); nothing here names a model's price.
+// Design: docs/artifacts/2026-12-model-picker/round-2.html.
 // pi 1.2.0 (pinned) gives no hook for this, so the methods below are wrapped on the prototype, like footer-align.ts does.
 import { ModelSelectorComponent } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { getKeybindings, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { isByoProvider } from "@freepi/pi-ads";
+import { getAllowanceCache, type AllowanceSnapshot } from "./allowance-counter";
 import { cachedModelHealth } from "./model-health-cache";
 
 export type Access = "free_unlimited" | "free" | "premium_only";
-export type PickerGroup = "free_unlimited" | "free" | "credit_only" | "other";
+export type PickerGroup = "free_unlimited" | "promo" | "free" | "private" | "credit_only" | "timp" | "other";
 export interface PickerEntry {
   /** Catalog id. */
   id: string;
@@ -15,297 +18,531 @@ export interface PickerEntry {
   access?: Access;
   /** Server multiplier text, e.g. "0.2" or "8.5". */
   usage_x?: string | null;
+  /** A promo makes the model free until this time (ISO); then it goes back to `promo_then`. */
+  promo_until?: string;
+  promo_then?: Access;
   defense?: boolean;
+  /** Confidential model (encrypted to secure hardware). */
+  private?: boolean;
+  /** Direct trustless TIMP (Base USDC wallet, hardware-verified TEE). */
+  timp?: boolean;
   /** Optional model checkpoint / snapshot label (e.g. "1214"). */
   checkpoint?: string;
   /** Cached route health. false = no healthy route right now. Absent = unknown. */
   healthy?: boolean;
+  /** Listed, but the server refuses every request for it. */
+  unavailable?: boolean;
+  maker?: string;
+  intelligence?: number;
+  vision?: boolean;
+  context_window?: number;
+}
+
+/** What the person can spend now. Undefined = not known (signed out, or the server has not answered): then no model is shown as locked. */
+export interface PickerBalances {
+  free: number;
+  premium: number;
+  refillAt?: Date;
+  /** Owner accounts: nothing is billed, so nothing is locked. */
+  unlimited?: boolean;
 }
 
 export const CACHED_LIST_PICKER_NOTICE = "Using cached model list (server unreachable); prices may have changed.";
 
-const THEME = Symbol.for("@earendil-works/pi-coding-agent:theme");
 const registry = new Map<string, PickerEntry>();
 const keyOf = (provider: string, id: string) => `${provider}\0${id}`;
 let usingCachedList: (() => boolean) | undefined;
+let defaultModelId: string | undefined;
+let openBuyPage: (() => void) | undefined;
+let refreshBalances: (() => Promise<void>) | undefined;
 
 /** Registers the catalog rows the picker may show. Called at launch with each row's provider name. */
-export function setPickerEntries(
-  rows: Array<PickerEntry & { provider: string }>,
-  opts?: { usingCachedList?: () => boolean },
-): void {
+export function setPickerEntries(rows: Array<PickerEntry & { provider: string }>, opts?: { usingCachedList?: () => boolean; defaultId?: string }): void {
   registry.clear();
   for (const r of rows) registry.set(keyOf(r.provider, r.id), r);
   usingCachedList = opts?.usingCachedList;
+  defaultModelId = opts?.defaultId;
+}
+
+/** What Enter does on a model you cannot use yet, and on the "Buy premium credits" row. */
+export function setPickerBuyAction(open: () => void): void {
+  openBuyPage = open;
+}
+
+/** Reads the balances again when the picker opens: they change outside a turn (a purchase in the browser, the daily refill). */
+export function setPickerBalanceRefresh(refresh: () => Promise<void>): void {
+  refreshBalances = refresh;
 }
 
 /** The registered catalog row for a model, if the server sent one. */
 export const pickerEntry = (provider: string, id: string): PickerEntry | undefined => registry.get(keyOf(provider, id));
 
-/** True for the models that sit above Credit-only models (Free Unlimited and Free Daily Allowance). */
-export const isTopGroup = (e: PickerEntry | undefined): boolean => e?.access === "free_unlimited" || e?.access === "free";
+/** When the model's promo ends, while it runs. A list read before the end stops counting as a promo once the end has passed. */
+export function promoEnd(e: Pick<PickerEntry, "promo_until"> | undefined, now = Date.now()): Date | undefined {
+  const t = e?.promo_until ? Date.parse(e.promo_until) : NaN;
+  return t > now ? new Date(t) : undefined;
+}
+/** What the model needs now. The list is read once per launch, so a promo in it can end while the session is open. */
+export const accessNow = (e: Pick<PickerEntry, "access" | "promo_until" | "promo_then">, now = Date.now()): Access | undefined => (e.promo_until && !promoEnd(e, now) ? (e.promo_then ?? "premium_only") : e.access);
 
-/** Resolves the display group for a picker entry: Free Unlimited, Free Daily Allowance, Credit-only, or other (BYO). */
-export function pickerGroupOf(e: PickerEntry | undefined): PickerGroup {
-  if (e?.access === "free_unlimited") return "free_unlimited";
-  if (e?.access === "free") return "free";
-  if (e?.access === "premium_only") return "credit_only";
-  return "other";
+export function pickerGroupOf(e: PickerEntry | undefined, now = Date.now()): PickerGroup {
+  if (!e) return "other";
+  if (e.timp) return "timp";
+  if (e.private) return "private";
+  if (promoEnd(e, now)) return "promo";
+  const access = accessNow(e, now);
+  return access === "premium_only" ? "credit_only" : (access ?? "other");
 }
 
-const GROUP_RANK: Record<PickerGroup, number> = {
-  free_unlimited: 0,
-  free: 1,
-  credit_only: 2,
-  other: 3,
+const GROUPS: PickerGroup[] = ["free_unlimited", "promo", "free", "private", "credit_only", "timp", "other"];
+
+// The server can send "<0.001"; it sorts and reads as the cheapest.
+const costOf = (e: PickerEntry | undefined): number => {
+  const x = Number(e?.usage_x?.replace(/^</, "") ?? NaN);
+  return Number.isFinite(x) ? x : 0;
 };
 
-const GROUP_HEADER: Record<PickerGroup, [string, string]> = {
-  free_unlimited: ["  ── Free Unlimited ──", "warning"],
-  free: ["  ── Free Daily Allowance ──", "success"],
-  credit_only: ["  ── Credit-only (requires credits) ──", "dim"],
-  other: ["  ──────────", "dim"],
-};
-
-/** Renders the non-selectable section header for a picker group. */
-export function pickerGroupHeader(group: PickerGroup, style: (c: string, t: string) => string = identityStyle): string {
-  const [text, color] = GROUP_HEADER[group];
-  return style(color, text);
-}
-
-/** Groups by access tier (Free Unlimited, then Free Daily Allowance, then Credit-only), with default first inside each tier, then alphabetical by shown name. */
+/** Groups by what pays, then cheapest first; at the same cost the default model first, then by name. */
 export function orderPicker<T>(items: T[], entryOf: (t: T) => PickerEntry | undefined, defaultId: string | undefined): T[] {
-  const nameOf = (t: T) => entryOf(t)?.display_name ?? entryOf(t)?.id ?? "";
-  return [...items].sort((a, b) => {
-    const ea = entryOf(a);
-    const eb = entryOf(b);
-    const rankDiff = GROUP_RANK[pickerGroupOf(ea)] - GROUP_RANK[pickerGroupOf(eb)];
-    if (rankDiff !== 0) return rankDiff;
-    const defDiff = Number(eb?.id === defaultId) - Number(ea?.id === defaultId);
-    if (defDiff !== 0) return defDiff;
-    return nameOf(a).localeCompare(nameOf(b));
-  });
+  const now = Date.now();
+  return items
+    .map((item) => ({ item, e: entryOf(item) }))
+    .sort(
+      (a, b) =>
+        GROUPS.indexOf(pickerGroupOf(a.e, now)) - GROUPS.indexOf(pickerGroupOf(b.e, now)) ||
+        costOf(a.e) - costOf(b.e) ||
+        Number(b.e?.id === defaultId) - Number(a.e?.id === defaultId) ||
+        (a.e ? nameOf(a.e) : "").localeCompare(b.e ? nameOf(b.e) : ""),
+    )
+    .map((x) => x.item);
 }
 
-// The server can send "<0.001"; anything that is not a plain number is shown as sent.
-const num = (x: string) => (Number.isFinite(Number(x)) ? String(Number(x)) : x);
-
-/** The detail-line sentence for the multiplier; undefined when the server sent none. */
-export function usageSentence(e: PickerEntry): string | undefined {
-  if (e.access === "free_unlimited") return "Free; keeps working on spare capacity after your daily credits run out";
-  const x = e.usage_x == null ? NaN : Number(e.usage_x);
-  if (!Number.isFinite(x) || x <= 0) {
-    if (e.usage_x?.startsWith("<")) return `Uses ${e.usage_x}x the credits, so your credits last longer`;
-    return e.access === "premium_only" ? "Requires purchased or bonus credits (not covered by free daily allowance)" : undefined;
-  }
-  if (x >= 0.95 && x <= 1.05) return "Uses the standard amount of credits";
-  return x < 1 ? `Uses ${num(e.usage_x!)}x the credits, so your credits last longer` : `Uses ${num(e.usage_x!)}x the credits, so it costs more`;
-}
-
-const LABEL: Record<Access, [string, string]> = {
-  free_unlimited: ["Free Unlimited - limited time", "warning"],
-  free: ["Free Daily Allowance", "success"],
-  premium_only: ["Credit-only", "dim"],
-};
-
-const identityStyle = (_c: string, t: string) => t;
-
-const LABEL_COMPACT: Record<Access, [string, string]> = {
-  free_unlimited: ["Free Unlimited · limited time", "warning"],
-  free: ["Free Daily Allowance", "success"],
-  premium_only: ["Credit-only", "dim"],
-};
-
-function padRight(text: string, targetCols: number): string {
-  const w = visibleWidth(text);
-  if (w >= targetCols) return text;
-  return `${text}${" ".repeat(targetCols - w)}`;
-}
-
-/** Formats one row of the /model picker. Passing `nameColWidth` enables column-aligned layout (name | badge | multiplier). */
-export function formatPickerRow(
-  e: PickerEntry,
-  opts: { selected: boolean; current: boolean; style?: (c: string, t: string) => string; nameColWidth?: number; badgeColWidth?: number },
-): string {
-  const style = opts.style ?? identityStyle;
-  const knownUnhealthy = e.healthy === false || cachedModelHealth(e.id) === false;
-  const name = `${e.access === "free_unlimited" ? "🔥 " : ""}${e.display_name ?? e.id}`;
+const LIMITED = " (limited capacity)";
+/** The shown name without the parts the picker says elsewhere: the capacity note, a repeated maker, a leading emoji. */
+function nameOf(e: PickerEntry): string {
   const cp = e.checkpoint?.trim();
-  const cursor = opts.selected ? style("accent", "→ ") : "  ";
-  const check = opts.current ? style("accent", "✓ ") : "  ";
+  const base = (e.display_name ?? e.id).replace(LIMITED, "").replace(e.maker ? ` (${e.maker})` : LIMITED, "").replace(/^\p{Extended_Pictographic}\uFE0F?\s*/u, "");
+  return cp && !base.includes(cp) ? `${base} (${cp})` : base;
+}
 
-  if (typeof opts.nameColWidth === "number" && opts.nameColWidth > 0) {
-    const rawName = cp ? `${name} (${cp})` : name;
-    const trimmed = truncateToWidth(rawName, opts.nameColWidth, "…").replace(/\x1b\[0m/g, "");
-    const paddedName = padRight(trimmed, opts.nameColWidth);
-    const styledName = opts.selected ? style("accent", paddedName) : paddedName;
-    if (!e.access) {
-      const defense = e.defense ? `  ${style("muted", "defense")}` : "";
-      return `${cursor}${check}${styledName}${defense}`;
+/** How fast a model spends credits, in a word. Free and unlimited models spend none. */
+export function spendSpeed(e: PickerEntry): "slowly" | "medium" | "fast" | undefined {
+  if (!e.usage_x) return undefined;
+  const x = costOf(e);
+  return x <= 1 ? "slowly" : x <= 6 ? "medium" : "fast";
+}
+
+export function balancesFrom(s: AllowanceSnapshot | undefined): PickerBalances | undefined {
+  if (!s || s.guest) return undefined;
+  return {
+    free: s.remaining + (s.regularWallet ?? 0),
+    // Without credit tiers, bonus_credits is the whole wallet, purchased credit included.
+    premium: s.premium ?? s.bonusCredits ?? s.boughtCredits ?? 0,
+    ...(s.refillAt ? { refillAt: s.refillAt } : {}),
+    ...(s.ownerUnlimited ? { unlimited: true } : {}),
+  };
+}
+
+export function canUse(e: PickerEntry | undefined, b: PickerBalances | undefined, now = Date.now()): boolean {
+  if (e?.unavailable) return false;
+  if (!b || b.unlimited) return true;
+  const g = pickerGroupOf(e, now);
+  if (g === "free") return b.free > 0 || b.premium > 0;
+  return g === "credit_only" || g === "private" ? b.premium > 0 : true;
+}
+
+// ---- drawing ----------------------------------------------------------------
+
+const THEME = Symbol.for("@earendil-works/pi-coding-agent:theme");
+type Theme = { fg(c: string, t: string): string; bg(c: string, t: string): string };
+const theme = () => (globalThis as Record<symbol, Theme | undefined>)[THEME];
+const fg = (c: string, t: string) => theme()?.fg(c, t) ?? t;
+const italic = (t: string) => `\x1b[3m${t}\x1b[23m`;
+const locked = (t: string) => fg("dim", italic(t));
+
+const ORANGE = "warning";
+const PINK = "thinkingXhigh";
+const GREEN = "success";
+const TEAL = "syntaxVariable";
+const PURPLE = "customMessageLabel";
+const LOOK: Record<PickerGroup, { color: string; icon?: string }> = {
+  free_unlimited: { color: ORANGE, icon: "🔥" },
+  promo: { color: PINK, icon: "🎁" },
+  free: { color: GREEN },
+  private: { color: TEAL, icon: "🔒" },
+  credit_only: { color: PURPLE },
+  timp: { color: "accent" },
+  other: { color: "muted" },
+};
+
+const n = (x: number) => Math.floor(x).toLocaleString("en-US");
+const clock = (d: Date) => new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(d);
+/** "Jan 3", or the time when it is less than a day away. */
+const until = (d: Date, now: number) => (d.getTime() - now < 86_400_000 ? clock(d) : new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(d));
+const backAt = (b: PickerBalances) => (b.refillAt ? clock(b.refillAt) : "midnight UTC");
+
+export function groupHeading(g: PickerGroup, b: PickerBalances | undefined): string {
+  const line = (color: string, t: string) => fg(color, `  ── ${t} ──`);
+  const premium = b && !b.unlimited ? `, you have ${n(b.premium)}` : "";
+  const has = !b || b.unlimited === true || b.premium > 0;
+  switch (g) {
+    case "free_unlimited":
+      return line(ORANGE, "Free Unlimited · no credits needed");
+    case "promo":
+      return line(PINK, "Promo · free for a few days, no credits needed");
+    case "free":
+      if (!b || b.unlimited) return line(GREEN, "Free credits");
+      return b.free > 0 ? line(GREEN, `Free credits · you have ${n(b.free)} today`) : line("dim", `Free credits · none left, back at ${backAt(b)}`);
+    case "private":
+      return line(has ? TEAL : "dim", `Private · needs premium credits${premium}`);
+    case "credit_only":
+      return line(has ? PURPLE : "dim", `Premium credits${premium.replace(",", " ·")}`);
+    case "timp":
+      return line("accent", "Direct TIMP · paid from your own USDC wallet");
+    default:
+      return line("dim", "Other models");
+  }
+}
+
+function paidWith(e: PickerEntry | undefined, g: PickerGroup, b: PickerBalances | undefined, now: number): { text: string; color: string } {
+  const color = LOOK[g].color;
+  if (e?.unavailable) return { text: "Not available", color };
+  if (g === "free_unlimited") return { text: "Free Unlimited", color };
+  if (g === "promo") return { text: `Free until ${until(promoEnd(e, now)!, now)}`, color };
+  if (g === "free") return b && !b.unlimited && b.free <= 0 && b.premium > 0 ? { text: "Premium credits", color: PURPLE } : { text: "Free credits", color };
+  if (g === "private" || g === "credit_only") return { text: "Premium credits", color };
+  return { text: g === "timp" ? "Your USDC wallet" : "", color };
+}
+
+export interface PickerCard {
+  title: string;
+  status: string;
+  usable: boolean;
+  body: string[];
+  enter?: string;
+}
+
+const SPENDS = { slowly: " Spends them slowly.", medium: " Spends them at a medium rate.", fast: " Spends them fast." } as const;
+const BUY_ENTER = "Enter: buy premium credits";
+
+/** The explanation of one model: what it is, how good it is, what pays for it, and what Enter does. */
+export function pickerCard(e: PickerEntry | undefined, b: PickerBalances | undefined, o: { name?: string; byo?: boolean; best?: number; isDefault?: boolean; now?: number } = {}): PickerCard {
+  const now = o.now ?? Date.now();
+  const usable = canUse(e, b, now);
+  if (!e) return { title: o.name ?? "", status: "You can use this now", usable, body: [o.byo ? "Runs on your own key. Freepi does not charge for it." : ""].filter(Boolean), enter: "Enter: use this model" };
+  const g = pickerGroupOf(e, now);
+  const about = [
+    g === "private"
+      ? "Encrypted from your computer to secure hardware. No ads, no saved chats, no training on them. Replies arrive all at once."
+      : g === "timp"
+        ? "Runs on confidential hardware that your computer checks. Set up with /private-setup."
+        : o.isDefault
+          ? "The default model in Freepi."
+          : e.defense
+            ? "For security work, such as auditing your own code."
+            : e.maker
+              ? `Made by ${e.maker}.`
+              : "",
+    e.vision ? "Can look at images." : "",
+    e.context_window ? `Holds ${e.context_window >= 1_000_000 ? `${Math.floor(e.context_window / 1_000_000)}M` : `${Math.round(e.context_window / 1000)}K`} tokens of your project at once.` : "",
+  ].filter(Boolean).join(" ");
+  const speed = spendSpeed(e);
+  const spends = speed ? SPENDS[speed] : "";
+  const busy = e.healthy === false || cachedModelHealth(e.id) === false ? " Not answering right now, so try again later." : e.display_name?.includes(LIMITED) ? " May be busy." : "";
+  const wallet = b && !b.unlimited ? b : undefined;
+  const pays = (() => {
+    if (e.unavailable) return "Not available right now.";
+    switch (g) {
+      case "free_unlimited":
+        return `Free with no daily limit, for a limited time.${busy}`;
+      case "promo":
+        return `Free until ${until(promoEnd(e, now)!, now)}.${e.promo_then === "free" ? " After that it uses your free credits." : e.promo_then === "premium_only" ? " After that it uses premium credits." : ""}${busy}`;
+      case "free":
+        if (wallet && wallet.free <= 0) return wallet.premium > 0 ? `Your free credits are used up, so this uses your premium credits.${spends}${busy}` : `Your free credits are used up. They come back at ${backAt(wallet)}.`;
+        return `Uses your free credits.${spends}${busy}`;
+      case "private":
+      case "credit_only":
+        return wallet && wallet.premium <= 0 ? `Needs premium credits. You have ${n(wallet.premium)}.` : `Uses your premium credits.${spends}${busy}`;
+      default:
+        return "";
     }
-    const [label, color] = LABEL_COMPACT[e.access];
-    const hasMult = e.access !== "free_unlimited" && Boolean(e.usage_x);
-    const badgeW = opts.badgeColWidth ?? 20;
-    const paddedLabel = hasMult ? padRight(label, badgeW) : label;
-    const mult = hasMult ? `  ${style("muted", `${e.usage_x!.startsWith("<") ? "" : "~"}${num(e.usage_x!)}x`)}` : "";
-    const defense = e.defense ? `  ${style("muted", "defense")}` : "";
-    const route = knownUnhealthy ? `  ${style("dim", "no route")}` : "";
-    const shownName = knownUnhealthy ? style("dim", paddedName) : styledName;
-    return `${cursor}${check}${shownName}  ${style(color, paddedLabel)}${mult}${defense}${route}`;
+  })();
+  return {
+    title: nameOf(e),
+    usable,
+    status: usable ? "You can use this now" : e.unavailable ? "Not available right now" : g === "free" && b ? `Not until ${backAt(b)}` : "You need premium credits",
+    body: [about, e.intelligence !== undefined && o.best !== undefined ? `Intelligence score: ${e.intelligence}. The best here is ${o.best}.` : "", pays].filter(Boolean),
+    ...(usable ? { enter: "Enter: use this model" } : e.unavailable ? {} : { enter: BUY_ENTER }),
+  };
+}
+
+const BUY_CARD: PickerCard = {
+  title: "Premium credits",
+  status: "You need premium credits",
+  usable: false,
+  body: ["These models only run on premium credits. Your free credits do not work on them."],
+  enter: BUY_ENTER,
+};
+
+function wrap(text: string, width: number): string[] {
+  const lines = [""];
+  for (const word of text.split(" ")) {
+    const last = lines[lines.length - 1]!;
+    if (last && visibleWidth(`${last} ${word}`) > width) lines.push(word);
+    else lines[lines.length - 1] = last ? `${last} ${word}` : word;
+  }
+  return lines;
+}
+
+const fit = (t: string, w: number) => {
+  const cut = visibleWidth(t) > w ? truncateToWidth(t, w, "…") : t;
+  return cut + " ".repeat(Math.max(0, w - visibleWidth(cut)));
+};
+
+export interface PickerItem {
+  provider: string;
+  id: string;
+  model: { provider?: string; id?: string; name?: string };
+}
+const BUY_PROVIDER = "\0buy";
+// The model repeats provider and id because pi compares them with the default model.
+const BUY_ITEM: PickerItem = { provider: BUY_PROVIDER, id: "buy", model: { provider: BUY_PROVIDER, id: "buy", name: "Buy premium credits" } };
+const isBuy = (i: PickerItem | undefined) => i?.provider === BUY_PROVIDER;
+const entryOfItem = (i: PickerItem) => registry.get(keyOf(i.provider, i.id));
+
+export interface PickerView {
+  items: PickerItem[];
+  selected: number;
+  balances?: PickerBalances;
+  isCurrent(i: PickerItem): boolean;
+  /** Drawn by pi's own input (cursor, editing). */
+  searchLine: string;
+  /** Rows of the terminal; the list gets shorter when they are few. */
+  rows?: number;
+  notices?: string[];
+  /** ctrl+s is wired. */
+  canSaveDefault?: boolean;
+  /** Tab switches between this list and every model. */
+  canSwitchScope?: boolean;
+  now?: number;
+}
+
+const LIST_COLS = 65;
+/** From this width on, the explanation has its own column. */
+export const WIDE_COLS = 100;
+
+/** The whole picker as terminal lines, none wider than `width`. */
+export function renderPicker(v: PickerView, width: number): string[] {
+  const now = v.now ?? Date.now();
+  const b = v.balances;
+  const wide = width >= WIDE_COLS;
+  const max = wide ? 16 : 12;
+  // Everything around the list: rules, balances, search, columns, footer and headings, and the explanation when it sits below.
+  const visible = Math.max(5, Math.min(max, (v.rows ?? 60) - (wide ? 19 : 26)));
+  const start = Math.max(0, Math.min(v.selected - Math.floor(visible / 2), v.items.length - visible));
+  const end = Math.min(start + visible, v.items.length);
+  const nameCols = Math.max(12, Math.min(28, width - 31));
+  const groupAt = (i: number) => (isBuy(v.items[i]) ? "credit_only" : pickerGroupOf(entryOfItem(v.items[i]!), now));
+
+  const list: Array<{ text: string; selected?: boolean }> = [{ text: fg("dim", `    ${"Model".padEnd(nameCols + 1)}${"Paid with".padEnd(17)}Spends credits`) }];
+  for (let i = start; i < end; i++) {
+    const item = v.items[i]!;
+    const g = groupAt(i);
+    if (i === start || groupAt(i - 1) !== g) list.push({ text: groupHeading(g, b) });
+    const selected = i === v.selected;
+    const cursor = selected ? fg("accent", "→ ") : "  ";
+    if (isBuy(item)) {
+      list.push({ text: `${cursor}  ${fg(selected ? "accent" : ORANGE, "+ Buy premium credits to use these")}`, selected });
+      continue;
+    }
+    const e = entryOfItem(item);
+    const ok = canUse(e, b, now);
+    const icon = LOOK[g].icon;
+    const name = fit(e ? nameOf(e) : (item.model.name ?? item.id), icon ? nameCols - 3 : nameCols);
+    const pay = paidWith(e, g, b, now);
+    const speed = g === "promo" || g === "free_unlimited" || !e || e.unavailable ? "" : (spendSpeed(e) ?? "");
+    const cells = ok ? `${selected ? fg("accent", name) : name} ${fg(pay.color, pay.text.padEnd(17))}${fg("muted", speed)}` : locked(`${name} ${pay.text.padEnd(17)}${speed}`);
+    list.push({ text: `${cursor}${v.isCurrent(item) ? fg("accent", "✓ ") : "  "}${icon ? `${icon} ` : ""}${cells}`, selected });
+  }
+  if (v.items.length === 0) list.push({ text: fg("muted", "  No matching models") });
+  if (v.items.length > visible) list.push({ text: fg("dim", `  ${v.selected + 1} / ${v.items.length}`) });
+
+  const scores = [...registry.values()].flatMap((e) => (e.intelligence === undefined ? [] : [e.intelligence]));
+  const item = v.items[v.selected];
+  const card = !item
+    ? undefined
+    : isBuy(item)
+      ? BUY_CARD
+      : pickerCard(entryOfItem(item), b, { name: item.model.name ?? item.id, byo: isByoProvider(item.provider), best: scores.length ? Math.max(...scores) : undefined, isDefault: item.id === defaultModelId, now });
+
+  const body: string[] = [];
+  if (wide) {
+    const cols = Math.min(width - LIST_COLS - 2, 60);
+    const side = card
+      ? [
+          fg(card.usable ? "text" : "dim", card.title),
+          fg(card.usable ? GREEN : ORANGE, card.status),
+          "",
+          ...card.body.flatMap((p) => [...wrap(p, cols).map((l) => fg("muted", l)), ""]),
+          ...(card.enter ? [fg("accent", card.enter)] : []),
+        ]
+      : [];
+    // A steady height, so the picker does not jump as headings scroll in and out.
+    for (let i = 0; i < Math.max(list.length, side.length, visible + 6); i++) {
+      const left = fit(list[i]?.text ?? "", LIST_COLS);
+      body.push(`${list[i]?.selected ? (theme()?.bg("selectedBg", left) ?? left) : left}${fg("dim", "│ ")}${side[i] ?? ""}`);
+    }
+  } else {
+    for (const l of list) {
+      const text = fit(l.text, width);
+      body.push(l.selected ? (theme()?.bg("selectedBg", text) ?? text) : text);
+    }
+    if (card) {
+      body.push("", `  ${fg(card.usable ? "text" : "dim", card.title)}`);
+      body.push(...card.body.flatMap((p) => wrap(p, width - 4)).map((l) => `  ${fg("muted", l)}`));
+      if (card.enter) body.push(`  ${fg("accent", card.enter)}`);
+    }
   }
 
-  const checkpoint = cp ? ` ${style("muted", `(${cp})`)}` : "";
-  const [label, color] = e.access ? LABEL[e.access] : ["", "dim"];
-  const x = e.access !== "free_unlimited" && e.usage_x ? ` ${e.usage_x.startsWith("<") ? "" : "~"}${num(e.usage_x)}x` : "";
-  const tag = e.access ? ` ${style(color, `[${label}]${x}`)}` : "";
-  const defense = e.defense ? ` ${style("muted", "[defense]")}` : "";
-  const route = knownUnhealthy ? ` ${style("dim", "[no route]")}` : "";
-  const shownName = knownUnhealthy ? style("dim", name) : opts.selected ? style("accent", name) : name;
-  return `${cursor}${check}${shownName}${checkpoint}${tag}${defense}${route}`;
+  const rule = fg("dim", "─".repeat(width));
+  const top = balanceLine(b, width, [...registry.values()].some((e) => pickerGroupOf(e, now) === "free_unlimited"));
+  const footer = `  ↑↓ move · enter choose${v.canSaveDefault ? " · ctrl+s set as default" : ""}${v.canSwitchScope ? " · tab all models" : ""} · esc cancel`;
+  return [rule, ...(top ? [top, rule] : []), v.searchLine, "", ...body, "", ...(v.notices ?? []).map((t) => `  ${t}`), fg("dim", footer), rule].map((l) =>
+    visibleWidth(l) > width ? truncateToWidth(l, width, "…") : l,
+  );
 }
 
-/** Formats the `Model Name:` detail line; returns undefined when neither usage sentence nor checkpoint is present. */
-export function formatPickerDetail(
-  e: PickerEntry,
-  style: (c: string, t: string) => string = identityStyle,
-): string | undefined {
-  const rawSentence = usageSentence(e);
-  const s =
-    e.access === "premium_only" && rawSentence && !rawSentence.startsWith("Requires ")
-      ? `Requires credits · ${rawSentence}`
-      : rawSentence;
-  const cp = e.checkpoint?.trim();
-  if (!s && !cp) return undefined;
-  const base = `${e.display_name ?? e.id}${cp ? ` (${cp})` : ""}`;
-  return style("muted", s ? `  Model Name: ${base} · ${s}` : `  Model Name: ${base}`);
+function balanceLine(b: PickerBalances | undefined, width: number, unlimitedOn: boolean): string {
+  const build = (freeLabel: string, premiumLabel: string, sep: string) =>
+    `  ${[
+      ...(unlimitedOn ? [`🔥 ${fg(ORANGE, "Free Unlimited: on")}`] : []),
+      ...(b && !b.unlimited
+        ? [`${fg("muted", freeLabel)}${fg(b.free > 0 ? GREEN : ORANGE, n(b.free))}`, `${fg("muted", premiumLabel)}${fg(b.premium > 0 ? PURPLE : "muted", n(b.premium))}`]
+        : []),
+    ].join(fg("dim", sep))}`;
+  if (!unlimitedOn && (!b || b.unlimited)) return "";
+  const full = build("Free credits today: ", "Premium credits: ", width >= WIDE_COLS ? "   │   " : " │ ");
+  return visibleWidth(full) <= width ? full : build("Free: ", "Premium: ", " │ ");
 }
 
-type Item = { provider: string; id: string; model: { name?: string } };
+// ---- pi wiring --------------------------------------------------------------
+
 type Sel = {
-  scope?: string;
-  filteredModels: Item[];
+  filteredModels: PickerItem[];
+  activeModels: PickerItem[];
+  allModels: PickerItem[];
+  scopedModelItems: PickerItem[];
   selectedIndex: number;
-  refreshStatusMessage?: string;
-  refreshStatusSuccess?: boolean;
-  listContainer: { children: Array<{ text?: string; setText?(t: string): void }> };
+  errorMessage?: string;
+  searchInput: { getValue(): string; render(w: number): string[] };
+  tui?: { terminal?: { rows?: number }; requestRender?(): void };
+  currentModel?: { provider: string; id: string };
+  onSelectAsDefaultCallback?: unknown;
+  onCancelCallback(): void;
+  dispose(): void;
   updateList(): void;
   filterModels(q: string): void;
-  getScopeText?(): string;
-  getScopeHintText?(): string;
-  currentModel?: { provider: string; id: string };
+  handleInput(key: string): void;
+  render(width: number): string[];
 };
 
-let installed = false;
-/** Wraps pi's picker once. With no `access` values from the server (older server) every row renders as pi's own. */
+/** The list order this picker last built, its search text, and the highlighted row: pi rebuilds the list after a refresh and forgets both. */
+const arranged = new WeakMap<Sel, { list: PickerItem[]; query: string; key?: string }>();
+const itemKey = (i: PickerItem | undefined) => i && keyOf(i.provider, i.id);
+const ours = (s: Sel) => s.activeModels.some((i) => entryOfItem(i)?.access);
+
+function arrange(s: Sel): void {
+  const query = s.searchInput.getValue().trim();
+  const last = arranged.get(s);
+  const keep = query ? (last?.query === query ? last.key : undefined) : (last?.key ?? itemKey(s.filteredModels[s.selectedIndex]));
+  const found = s.filteredModels.filter((i) => !isBuy(i));
+  // Without a search: cheapest first. With one: pi's match order, and the group with the best match first, because pi also returns loose matches.
+  const groupOf = (i: PickerItem) => pickerGroupOf(entryOfItem(i));
+  const sorted = query ? [...new Set(found.map(groupOf))].flatMap((g) => found.filter((i) => groupOf(i) === g)) : orderPicker(found, entryOfItem, defaultModelId);
+  const b = balancesFrom(getAllowanceCache());
+  const at = sorted.findIndex((i) => pickerGroupOf(entryOfItem(i)) === "credit_only");
+  const list = at >= 0 && b && !b.unlimited && b.premium <= 0 ? [...sorted.slice(0, at), BUY_ITEM, ...sorted.slice(at)] : sorted;
+  const kept = keep === undefined ? -1 : list.findIndex((i) => itemKey(i) === keep);
+  s.filteredModels = list;
+  s.selectedIndex = kept >= 0 ? kept : Math.max(0, list.findIndex((i) => !isBuy(i)));
+  arranged.set(s, { list, query, key: itemKey(list[s.selectedIndex]) });
+}
+
+let wrapped: Sel["updateList"] | undefined;
+/** Wraps pi's picker once. With no `access` values from the server (older server) it stays pi's own. */
 export function installModelPicker(): void {
-  if (installed) return;
-  installed = true;
   const P = ModelSelectorComponent.prototype as unknown as Sel;
+  if (wrapped && P.updateList === wrapped) return;
   const origUpdate = P.updateList;
   const origFilter = P.filterModels;
-  const style = (c: string, t: string) => ((globalThis as Record<symbol, { fg(c: string, t: string): string } | undefined>)[THEME]?.fg(c, t)) ?? t;
-  const groupOfItem = (i: Item | undefined) => pickerGroupOf(i ? registry.get(keyOf(i.provider, i.id)) : undefined);
-
-  // Compact single-line scope header instead of two stacked lines.
-  P.getScopeText = function (this: Sel) {
-    const allText = this.scope === "all" ? style("accent", "all") : style("muted", "all");
-    const scopedText = this.scope === "scoped" ? style("accent", "scoped") : style("muted", "scoped");
-    return `  ${style("muted", "Scope:")} ${allText} ${style("dim", "|")} ${scopedText}  ${style("dim", "· Tab to switch")}`;
-  };
-  P.getScopeHintText = function () {
-    return "";
-  };
+  const origInput = P.handleInput;
+  const origRender = P.render;
 
   P.filterModels = function (this: Sel, q: string) {
     origFilter.call(this, q);
-    // Same three-tier grouping among matches: stable partition keeps pi's match ranking inside each tier.
-    const groups: Record<PickerGroup, Item[]> = { free_unlimited: [], free: [], credit_only: [], other: [] };
-    for (const item of this.filteredModels) groups[groupOfItem(item)].push(item);
-    this.filteredModels = [...groups.free_unlimited, ...groups.free, ...groups.credit_only, ...groups.other];
+    const query = q.trim().toLowerCase();
+    if (!query || !ours(this)) return;
+    // "google" finds Google's models: pi searches ids and names only.
+    const made = this.activeModels.filter((i) => entryOfItem(i)?.maker?.toLowerCase().includes(query) && !this.filteredModels.includes(i));
+    if (made.length === 0) return;
+    this.filteredModels = [...this.filteredModels, ...made];
     this.updateList();
   };
 
-  P.updateList = function (this: Sel) {
-    // Suppress noisy green "Model catalogs refreshed." once refresh succeeds; keep errors/active refresh visible.
-    if (this.refreshStatusSuccess) this.refreshStatusMessage = "";
-    origUpdate.call(this);
-    const items = this.filteredModels;
-    const kids = this.listContainer.children;
-    if (items.some((i) => registry.get(keyOf(i.provider, i.id))?.access)) {
-      const maxVisible = 10;
-      const start = Math.max(0, Math.min(this.selectedIndex - Math.floor(maxVisible / 2), items.length - maxVisible));
-      const end = Math.min(start + maxVisible, items.length);
-
-      // Compute uniform name column width across visible rows so badges and multipliers form crisp columns.
-      let nameColWidth = 20;
-      for (let i = start; i < end; i++) {
-        const item = items[i]!;
-        const e = registry.get(keyOf(item.provider, item.id));
-        if (!e) continue;
-        const cp = e.checkpoint?.trim();
-        const w = visibleWidth(`${e.access === "free_unlimited" ? "🔥 " : ""}${e.display_name ?? e.id}${cp ? ` (${cp})` : ""}`);
-        if (w > nameColWidth) nameColWidth = w;
-      }
-      nameColWidth = Math.min(32, nameColWidth);
-
-      for (let i = start; i < end; i++) {
-        const item = items[i]!;
-        const e = registry.get(keyOf(item.provider, item.id));
-        const k = kids[i - start];
-        if (!e || !k?.setText) continue;
-        const selected = i === this.selectedIndex;
-        const current = this.currentModel?.provider === item.provider && this.currentModel.id === item.id;
-        k.setText(formatPickerRow(e, { selected, current, style, nameColWidth }));
-      }
-      // Section headers above each visible group boundary (reverse order keeps earlier splice indices stable).
-      const TextCtor = kids[0]?.constructor as (new (t: string, x: number, y: number) => object) | undefined;
-      if (TextCtor) {
-        for (let i = end - 1; i >= start; i--) {
-          const curr = groupOfItem(items[i]);
-          const prev = i > 0 ? groupOfItem(items[i - 1]) : undefined;
-          if (prev === curr) continue;
-          if (curr === "other" && i === 0) continue;
-          kids.splice(i - start, 0, new TextCtor(pickerGroupHeader(curr, style), 0, 0) as never);
-        }
-      }
-      // Align scroll counter and drop redundant "Model Name:" prefix on the detail line.
-      const counter = kids.find((c) => typeof c.text === "string" && /^\s*\(\d+\/\d+\)\s*$/.test(c.text.replace(/\x1b\[[0-9;]*m/g, "")));
-      if (counter?.setText) {
-        counter.setText(style("dim", `  ${this.selectedIndex + 1} / ${items.length}`));
-      }
-      const sel = items[this.selectedIndex];
-      const e = sel && registry.get(keyOf(sel.provider, sel.id));
-      const detail = kids.find((c) => c.text?.includes("Model Name:"));
-      if (e && detail?.setText) {
-        const rawSentence = usageSentence(e);
-        const s =
-          e.access === "premium_only" && rawSentence && !rawSentence.startsWith("Requires ")
-            ? `Requires credits · ${rawSentence}`
-            : rawSentence;
-        const cp = e.checkpoint?.trim();
-        const base = `${e.display_name ?? e.id}${cp ? ` (${cp})` : ""}`;
-        detail.setText(s ? `  ${style("accent", base)} ${style("muted", `· ${s}`)}` : `  ${style("muted", base)}`);
+  P.updateList = wrapped = function (this: Sel) {
+    if (ours(this)) {
+      const last = arranged.get(this);
+      if (last?.list === this.filteredModels) last.key = itemKey(this.filteredModels[this.selectedIndex]);
+      else arrange(this);
+      if (!last) {
+        void refreshBalances?.().then(() => {
+          arranged.get(this)!.list = []; // new balances: rebuild (the buy row comes or goes) on the same highlighted row
+          this.updateList();
+          this.tui?.requestRender?.();
+        }, () => {});
       }
     }
+    origUpdate.call(this);
+  };
+
+  P.handleInput = function (this: Sel, key: string) {
+    const kb = getKeybindings();
+    const item = this.filteredModels[this.selectedIndex];
+    if (item && ours(this) && (kb.matches(key, "tui.select.confirm") || kb.matches(key, "app.models.save" as never))) {
+      const e = entryOfItem(item);
+      if (e?.unavailable) return;
+      if (isBuy(item) || !canUse(e, balancesFrom(getAllowanceCache()))) {
+        this.dispose();
+        this.onCancelCallback();
+        openBuyPage?.();
+        return;
+      }
+    }
+    origInput.call(this, key);
+  };
+
+  P.render = function (this: Sel, width: number) {
+    if (!ours(this)) return origRender.call(this, width);
     let cached = false;
     try {
       cached = usingCachedList?.() === true;
     } catch {
-      cached = false;
+      // A failed check only drops the notice.
     }
-    if (cached) {
-      const notice = style("dim", `  ${CACHED_LIST_PICKER_NOTICE}`);
-      const statusChild = kids.find(
-        (c) => typeof c.text === "string" && (c.text.includes("Model catalogs refreshed.") || c.text.includes("Refreshing model catalogs")),
-      );
-      if (statusChild?.setText) {
-        statusChild.setText(notice);
-      } else if (!kids.some((c) => typeof c.text === "string" && c.text.includes(CACHED_LIST_PICKER_NOTICE))) {
-        const TextCtor = kids.find((c) => typeof c.setText === "function")?.constructor as
-          | (new (t: string, x: number, y: number) => { text?: string; setText?(t: string): void })
-          | undefined;
-        if (TextCtor) kids.push(new TextCtor(notice, 0, 0));
-      }
-    }
+    const typed = this.searchInput.render(width)[0] ?? "";
+    return renderPicker(
+      {
+        items: this.filteredModels,
+        selected: this.selectedIndex,
+        balances: balancesFrom(getAllowanceCache()),
+        isCurrent: (i) => this.currentModel?.provider === i.provider && this.currentModel.id === i.id,
+        searchLine: this.searchInput.getValue() ? typed : `${typed.trimEnd()}${fg("dim", "type to search")}`,
+        rows: this.tui?.terminal?.rows,
+        notices: [...(this.errorMessage ? this.errorMessage.split("\n").map((l) => fg("error", l)) : []), ...(cached ? [fg("dim", CACHED_LIST_PICKER_NOTICE)] : [])],
+        canSaveDefault: Boolean(this.onSelectAsDefaultCallback),
+        canSwitchScope: this.scopedModelItems.length > 0 && this.activeModels === this.scopedModelItems && this.allModels.length > this.scopedModelItems.length,
+      },
+      width,
+    );
   };
 }

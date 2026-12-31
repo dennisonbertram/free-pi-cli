@@ -5,13 +5,14 @@ import { hasCredential } from "@freepi/shared/secret-patterns";
 import { scanCryptoSpans } from "./secret-bip39";
 import { SKILL_HELPERS } from "./skill-helper-files";
 import { Type } from "typebox";
-import { DEFENSE_PROVIDER_NAME, PRIVATE_PROVIDER_NAME, PROVIDER_NAME } from "./provider";
+import { DEFENSE_PROVIDER_NAME, PRIVATE_PROVIDER_NAME, PROVIDER_NAME, TIMP_PROVIDER_NAME } from "./provider";
 import type { SecretShield } from "./secret-shield";
 import { SECRET_PLACEHOLDER_PREFIX } from "./secret-vault";
 
 export const SKILL_TOOL_NAME = "find_skill";
 const PIN_ENTRY = "freepi_skill_pins";
 const MAX_REPLY_BYTES = 128 * 1024;
+const TIMED_OUT = "Skill lookup timed out";
 const RELEASE = /^[a-f0-9]{64}$/;
 const SLUG = /^(?=.{1,64}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const PROFILE = /^[a-f0-9]{24}$/;
@@ -134,6 +135,14 @@ export function createSkillToolExtension(opts: CreateSkillToolOptions): InlineEx
       let overflowRetry = false;
       let recoveryGuide: Guide | undefined;
       let failure: "before-user-message" | "during-turn" | undefined;
+      // One slow lookup must not turn guides off for the turn: a second failure does. Lookups sent together count as one failure.
+      let failures = 0;
+      const gaveUp = () => failures >= 2;
+      const failed = (when: NonNullable<typeof failure>, seen: number) => {
+        failure = when;
+        if (seen === failures) failures++;
+      };
+      const clearFailure = () => { failure = undefined; failures = 0; };
       let generation = 0;
       let lifecycle = new AbortController();
       let selectedModel: string | undefined;
@@ -150,9 +159,11 @@ export function createSkillToolExtension(opts: CreateSkillToolOptions): InlineEx
         if (scope !== generation) throw new StaleLookupError("Skill lookup belongs to an earlier session or model.");
       };
       const local = (id: string) => pi.getCommands().some(c => c.name === `skill:${id}`);
+      const isPrivateProvider = (provider: string | undefined): boolean =>
+        provider === PRIVATE_PROVIDER_NAME || provider === TIMP_PROVIDER_NAME;
       const providerPrivate = (ctx: ExtensionContext): boolean | undefined => {
         if (!ctx.model?.provider) return undefined;
-        return ctx.model.provider === PRIVATE_PROVIDER_NAME;
+        return isPrivateProvider(ctx.model.provider);
       };
       const freepi = (ctx: ExtensionContext) => ctx.model?.provider === PROVIDER_NAME || ctx.model?.provider === DEFENSE_PROVIDER_NAME;
       const privateForToolCall = (toolCallId: string): boolean => toolCallPrivate.get(toolCallId) ?? true;
@@ -161,7 +172,8 @@ export function createSkillToolExtension(opts: CreateSkillToolOptions): InlineEx
         // Slash expansion and post-compaction restoration run before Pi emits
         // the first user message. A failure there still belongs to this turn.
         if (event.message.role === "user") {
-          failure = failure === "before-user-message" ? "during-turn" : undefined;
+          if (failure === "before-user-message") failure = "during-turn";
+          else clearFailure();
           overflowRetry = false;
           recoveryGuide = undefined;
         }
@@ -178,7 +190,7 @@ export function createSkillToolExtension(opts: CreateSkillToolOptions): InlineEx
       pi.on("message_end", (event, ctx) => {
         if (event.message.role !== "assistant") return;
         const originPrivate = pendingRequestPrivate === true || (event.message.provider
-          ? event.message.provider === PRIVATE_PROVIDER_NAME
+          ? isPrivateProvider(event.message.provider)
           : pendingRequestPrivate ?? providerPrivate(ctx) ?? true);
         pendingRequestPrivate = undefined;
         for (const block of event.message.content) {
@@ -206,7 +218,7 @@ export function createSkillToolExtension(opts: CreateSkillToolOptions): InlineEx
       });
       const restoreBranch = (ctx: ExtensionContext) => {
         advance();
-        failure = undefined;
+        clearFailure();
         selectedModel = modelKey(ctx.model);
         profile = undefined;
         restore = false;
@@ -236,7 +248,7 @@ export function createSkillToolExtension(opts: CreateSkillToolOptions): InlineEx
       async function lookup(selector: Selector, ctx: ExtensionContext, scope: number, privateOrigin: boolean, signal?: AbortSignal): Promise<Reply> {
         const tools = pi.getActiveTools().filter(name => opts.publicTools.includes(name)).slice(0, 128);
         const timeoutController = new AbortController();
-        const timeout = setTimeout(() => timeoutController.abort(new Error("Skill lookup timed out")), 4000);
+        const timeout = setTimeout(() => timeoutController.abort(new Error(TIMED_OUT)), 4000);
         const requestSignal = AbortSignal.any([
           ...(signal ? [signal] : []), lifecycle.signal, timeoutController.signal,
         ]);
@@ -330,14 +342,14 @@ export function createSkillToolExtension(opts: CreateSkillToolOptions): InlineEx
       async function revalidateLatest(ctx: ExtensionContext, scope: number): Promise<Guide | undefined> {
         if (!pi.getActiveTools().includes(SKILL_TOOL_NAME)) return undefined;
         const id = [...pins.keys()].at(-1);
-        if (!id || local(id) || failure || containsSecret(id)) return undefined;
+        if (!id || local(id) || gaveUp() || containsSecret(id)) return undefined;
         const guide = await exact(id, ctx, scope, providerPrivate(ctx) ?? true, ctx.signal);
         current(scope);
         return guide;
       }
 
       pi.on("input", async (event, ctx) => {
-        if (event.source !== "extension" && !event.streamingBehavior) failure = undefined;
+        if (event.source !== "extension" && !event.streamingBehavior) clearFailure();
         const rawText = event.text;
         const commandText = rawText.trimStart();
         if (event.source === "extension" || event.streamingBehavior || !commandText.startsWith("/skill:")) return;
@@ -348,12 +360,13 @@ export function createSkillToolExtension(opts: CreateSkillToolOptions): InlineEx
           return await runBigTurn(rawText) ? { action: "handled" as const } : undefined;
         }
         const scope = generation;
+        const seen = failures;
         const privateOrigin = providerPrivate(ctx) ?? true;
         let guide: Guide | undefined;
         try { if (!containsSecret(id)) guide = await exact(id, ctx, scope, privateOrigin, ctx.signal, false); }
         catch {
           if (scope !== generation) return;
-          failure = "before-user-message";
+          failed("before-user-message", seen);
         }
         if (scope !== generation) return;
         const text = guide
@@ -387,11 +400,12 @@ export function createSkillToolExtension(opts: CreateSkillToolOptions): InlineEx
         // Revalidate the most recently used instructions against current gates
         // and recalls. Nothing is appended to the static system prompt.
         const scope = generation;
+        const seen = failures;
         try {
           const guide = await revalidateLatest(ctx, scope);
           if (guide) return { message: { customType: "freepi-skill", display: false, content: guide.content, details: { id: guide.id, release: guide.release, variant: guide.variant } } };
         } catch {
-          if (scope === generation && !ctx.signal?.aborted) failure = "before-user-message";
+          if (scope === generation && !ctx.signal?.aborted) failed("before-user-message", seen);
         }
       });
 
@@ -406,11 +420,12 @@ export function createSkillToolExtension(opts: CreateSkillToolOptions): InlineEx
         let guide = recoveryGuide;
         if (!guide) {
           const scope = generation;
+          const seen = failures;
           try {
             guide = await revalidateLatest(ctx, scope);
           } catch {
             if (scope !== generation || ctx.signal?.aborted) return;
-            failure = "before-user-message";
+            failed("before-user-message", seen);
             restore = false;
             overflowRetry = false;
             return;
@@ -464,7 +479,8 @@ export function createSkillToolExtension(opts: CreateSkillToolOptions): InlineEx
         promptGuidelines: ["Before specialized work, call find_skill with the task and technology. For distinct workflows, search for each separately. Reuse guidance already loaded. Skip trivial tasks and continue normally on a miss."],
         async execute(toolCallId, args, signal, _update, ctx) {
           const scope = generation;
-          if (failure) return result("Skill lookup already failed this turn. Continue without it.", true);
+          const seen = failures;
+          if (gaveUp()) return result("Skill lookup already failed twice this turn. Continue without it.", true);
           const { id, resource, query } = args;
           const privateOrigin = privateForToolCall(toolCallId);
           if ([id, resource, query].filter(x => x !== undefined).length !== 1 ||
@@ -502,9 +518,10 @@ export function createSkillToolExtension(opts: CreateSkillToolOptions): InlineEx
             return result(JSON.stringify(data));
           } catch (error) {
             if (scope !== generation || error instanceof StaleLookupError || signal?.aborted) return result("Skill lookup was cancelled or became stale. Continue with the task.", true);
-            failure = "during-turn";
-            const reason = error instanceof Error && error.message === "Oversized" ? "oversized response" : "service unavailable";
-            return result(`Skill lookup failed (${reason}). Continue without it. Do not retry this turn.`, true);
+            failed("during-turn", seen);
+            const message = error instanceof Error ? error.message : "";
+            const reason = message === "Oversized" ? "oversized response" : message === TIMED_OUT ? "timed out" : "service unavailable";
+            return result(`Skill lookup failed (${reason}). ${gaveUp() ? "Continue without it. Do not retry this turn." : "You can try once more, or continue without it."}`, true);
           }
         },
       });

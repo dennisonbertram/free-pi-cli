@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { COMPACTION_NOTE, createHeaderExtension, fitTail, freeModelBase, gitBranch, headerLines, helpLines, placeLine, type ThemeLike } from "../src/header";
+import { COMPACTION_NOTE, CONSENT_NOTICE_LINE, createHeaderExtension, fitTail, freeModelBase, gitBranch, headerLines, helpLines, placeLine, type ThemeLike } from "../src/header";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
@@ -19,21 +19,23 @@ const plain = (s: string) => s.replace(/<\/?b>|<fg:[a-z]+>|<\/fg>/g, "");
 
 const FREE = "Particle · 🔥 Free Unlimited: limited time";
 
-describe("headerLines: one line", () => {
-  test("free model: mark, version, fire, model, orange label", () => {
+describe("headerLines: title and consent notice", () => {
+  test("free model: mark, version, fire, model, orange label, plus dim consent notice", () => {
     const lines = headerLines(fakeTheme(), FREE, 120, "0.6.15");
-    expect(lines).toHaveLength(1);
+    expect(lines).toHaveLength(2);
     expect(plain(lines[0]!)).toBe(" ›π Freepi v0.6.15 · 🔥 Particle · Free Unlimited: limited time");
     expect(lines[0]).toContain("<fg:accent>›π</fg>");
     expect(lines[0]).toContain("<fg:warning>Free Unlimited: limited time</fg>");
+    expect(lines[1]).toBe(` <fg:dim>${CONSENT_NOTICE_LINE}</fg>`);
   });
 
-  test("paid model: name only, no fire and no free label", () => {
+  test("paid model: name only, no fire and no free label, plus dim consent notice", () => {
     const lines = headerLines(fakeTheme(), "Claude Haiku 5.5", 120, "0.6.15");
-    expect(lines).toHaveLength(1);
+    expect(lines).toHaveLength(2);
     expect(plain(lines[0]!)).toBe(" ›π Freepi v0.6.15 · Claude Haiku 5.5");
     expect(lines[0]).not.toContain("🔥");
     expect(lines[0]).not.toContain("Free Unlimited");
+    expect(lines[1]).toBe(` <fg:dim>${CONSENT_NOTICE_LINE}</fg>`);
   });
 
   test("the Ultrafast paid picker label is never treated as a free model", () => {
@@ -42,11 +44,12 @@ describe("headerLines: one line", () => {
     expect(headerLines(fakeTheme(), name, 120, "0.6.15").join("\n")).toContain(name);
   });
 
-  test("startup noise is gone: no welcome, consent, credits or command list", () => {
+  test("startup noise is gone while keeping the one-line Terms & Privacy consent notice", () => {
     const text = headerLines(fakeTheme(), FREE, 120).join("\n");
-    for (const gone of ["Welcome", "ads and training", "doesn't use any credits", "/usage", "/tos", "ctrl+o"]) {
+    for (const gone of ["Welcome", "ads and training", "doesn't use any credits", "/usage", "ctrl+o"]) {
       expect(text).not.toContain(gone);
     }
+    expect(text).toContain("By using Freepi, you consent to our Terms (/tos) and Privacy Policy (/privacy-policy).");
   });
 
   test("the update banner follows the header line", () => {
@@ -59,6 +62,16 @@ describe("headerLines: one line", () => {
     const lines = headerLines(fakeTheme(), FREE, 30, "0.6.15");
     expect(lines[0]).toStartWith(" <fg:dim>");
     expect(plain(lines[0]!).length).toBeLessThanOrEqual(30);
+  });
+
+  test("on an 80-column terminal, the consent notice wraps cleanly so /tos and /privacy-policy stay readable", () => {
+    const lines = headerLines(fakeTheme(), "Claude Haiku 5.5", 80, "0.6.15");
+    const joined = lines.map(plain).join("\n");
+    expect(joined).toContain("/tos");
+    expect(joined).toContain("/privacy-policy");
+    for (const l of lines) {
+      expect(plain(l).length).toBeLessThanOrEqual(80);
+    }
   });
 });
 
@@ -329,9 +342,10 @@ describe("header place line", () => {
   test("a dim folder and branch line sits under the title, cut to the width", () => {
     const lines = headerLines(fakeTheme(), "Claude Haiku 5.5", 120, "0.6.15", undefined, "~/develop/app (main)");
     expect(lines[1]).toBe(" <fg:dim>~/develop/app (main)</fg>");
+    expect(lines[2]).toBe(` <fg:dim>${CONSENT_NOTICE_LINE}</fg>`);
     const narrow = headerLines(fakeTheme(), "M", 13, "0.6.15", undefined, "~/a/very/long/app (main)");
     expect(plain(narrow[1]!)).toBe(" …/app (main)");
-    expect(headerLines(fakeTheme(), "M", 120, "0.6.15")).toHaveLength(1);
+    expect(headerLines(fakeTheme(), "M", 120, "0.6.15")).toHaveLength(2);
   });
 
   test("placeLine shortens home and adds the branch", () => {

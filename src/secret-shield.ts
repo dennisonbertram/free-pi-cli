@@ -16,14 +16,15 @@ import {
 const MAX_PLACEHOLDER_LEN = 64;
 const PLACEHOLDER_BODY_CHAR = /^[A-Z0-9_:]$/;
 
-function mergeSpans(a: SecretSpan[], b: SecretSpan[]): SecretSpan[] {
+export function mergeSpans(a: SecretSpan[], b: SecretSpan[]): SecretSpan[] {
   if (a.length === 0) return b;
   if (b.length === 0) return a;
   const all = [...a, ...b].sort((x, y) => x.start - y.start || y.end - x.end);
   const out: SecretSpan[] = [];
   for (const s of all) {
     const prev = out[out.length - 1];
-    if (!prev || s.start >= prev.end) out.push(s);
+    if (!prev || s.start >= prev.end) out.push({ ...s });
+    else prev.end = Math.max(prev.end, s.end);
   }
   return out;
 }

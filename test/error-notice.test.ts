@@ -55,9 +55,9 @@ describe("free-pi-error-notice extension", () => {
     const ctx = { ui: { notify: (m: string, t?: string) => void notes.push({ m, t }) } };
     return { handlers, notes, ctx };
   }
-  test("registers message_end and turn_end; an error turn notifies the server's message once per dedupe window (pi retries 3x); normal turns and non-envelope errors are ignored", () => {
+  test("registers its handlers; an error turn notifies the server's message once per dedupe window (pi retries 3x); normal turns and non-envelope errors are ignored", () => {
     const { handlers, notes, ctx } = harness([0, 1000, 2000, NOTICE_DEDUPE_MS + 1]);
-    expect(Object.keys(handlers).sort()).toEqual(["message_end", "turn_end"]);
+    expect(Object.keys(handlers).sort()).toEqual(["agent_settled", "message_end", "session_compact_failed", "turn_end"]);
     const h = handlers["turn_end"]!;
     h({ type: "turn_end", message: { role: "assistant", stopReason: "stop" } }, ctx);
     h({ type: "turn_end", message: { role: "assistant", provider: "free-pi", stopReason: "error", errorMessage: "socket hang up" } }, ctx);
@@ -466,13 +466,14 @@ describe("inline error rewrite (message_end)", () => {
     const out = rewrite(h, { role: "assistant", provider: "free-pi", stopReason: "error", errorMessage: UPSTREAM_ERROR_FRAME_MESSAGE })!;
     expect(out.errorMessage).toContain(PROVIDER_FAILING_NOTICE);
   });
-  test("context-overflow errors keep pi's overflow decision (compaction) or stay raw", () => {
+  test("context-overflow errors reach pi as an overflow (compaction)", () => {
     const h = setup();
     for (const [code, m, s] of [["context_length_exceeded", "Please shorten the conversation.", 400], ["context_too_long", "This conversation is too long for the model. Start a new session or run /compact.", 400]] as const) {
       const msg = err(code, m, s);
       const out = rewrite(h, msg);
       const next = (out ?? msg) as never;
-      expect(isContextOverflow(next, 0)).toBe(isContextOverflow(msg as never, 0));
+      // Both must reach pi as an overflow. pi does not recognise the server's own context_too_long text, so the rewrite makes it one.
+      expect(isContextOverflow(next, 0)).toBe(true);
       expect(isRetryableAssistantError(next)).toBe(isRetryableAssistantError(msg as never));
     }
     expect(isContextOverflow(err("context_length_exceeded", "Please shorten the conversation.", 400) as never, 0)).toBe(true);

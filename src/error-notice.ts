@@ -56,11 +56,6 @@ export interface CreateErrorNoticeOptions {
    * (the treatment prompt already ran, or the TUI is shutting down to relaunch).
    */
   onUpgradeRequired?: (ctx: ExtensionContext, env: ParsedEnvelope) => Promise<"handled" | "fallback">;
-  /**
-   * prompt-size-cap (`context_too_long`) or a context-overflow 400. Return
-   * "handled" to skip the default notify (treatment is compacting and retrying).
-   */
-  onPromptCapOrOverflow?: (ctx: ExtensionContext, env: ParsedEnvelope) => Promise<"handled" | "fallback">;
   /** Optional shared tracker so auto-fallback paths (like compact-fallback) avoid resending into an active limit. */
   limitTracker?: ActiveLimitTracker;
   /**
@@ -324,6 +319,19 @@ export const NON_RETRYABLE_UNAVAILABLE_CODES = new Set([
   "attribution_unavailable",
 ]);
 
+/**
+ * Size refusals that a shorter conversation fixes: the prompt caps and the slow tier's input limit (context_too_long), the character
+ * budget (context_ceiling) and the request body limit (payload_too_large). pi does not know these codes, so the message_end rewrite
+ * words them as a context overflow and pi's own recovery compacts once and resends inside the same run (AgentSession._checkCompaction).
+ * Not here on purpose: first_prompt_too_long (the latest message is the problem, compacting keeps it), context_too_long_for_fallback
+ * (the cheap route is down for now; history is not thrown away for that). context_length_exceeded already reads as an overflow to pi.
+ */
+export const COMPACT_AND_RETRY_CODES = new Set(["context_too_long", "context_ceiling", "payload_too_large"]);
+
+/** Shown when a turn ends on a size refusal: nothing to compact, or the resend was refused too. */
+export const STILL_TOO_LONG_NOTICE =
+  "Freepi could not shorten this conversation enough to send it. Start a new session with /new, or send your last message again without large pasted text or files.";
+
 /** Fixed non-retryable line for a NON_RETRYABLE_LIMIT_CODES wall whose server wording itself ever looks transient to pi's matcher. */
 export const HOURLY_LIMIT_FALLBACK = "This account hit its hourly limit; try again after it resets.";
 export const CAP_LIMIT_FALLBACK = "This account reached its usage limit; try again after it resets or use /buy-credits.";
@@ -557,19 +565,33 @@ function terminalErrorText(msg: { errorMessage?: unknown }, env: ParsedEnvelope,
 }
 
 /**
+ * The friendly line for a COMPACT_AND_RETRY_CODES refusal, worded so pi's overflow check matches it. Main session only: when pi cannot
+ * compact it drops the refused reply, and a subagent reads its result from the last reply, so it would report an old answer as done.
+ */
+function tooLongErrorText(msg: { errorMessage?: unknown }, env: ParsedEnvelope, timeZone?: string): string | undefined {
+  if (!COMPACT_AND_RETRY_CODES.has(env.code)) return undefined;
+  const suffix = `prompt too long, HTTP ${env.status}`;
+  const friendly = friendlyText(env, timeZone);
+  // The bare suffix covers server text (edited without a CLI release) that pi would read as a rate limit.
+  return [friendly, `${friendly} (${suffix})`, suffix].find((errorMessage) => isContextOverflow({ ...msg, errorMessage } as never, 0));
+}
+
+/**
  * Shared message_end rewrite for terminal non-retryable walls (NON_RETRYABLE_LIMIT_CODES and 503
- * NON_RETRYABLE_UNAVAILABLE_CODES) across main sessions and subagents.
+ * NON_RETRYABLE_UNAVAILABLE_CODES) across main sessions and subagents, and, with `compactTooLong`, for size
+ * refusals pi must compact on (COMPACT_AND_RETRY_CODES).
  * Returns the replacement message (carrying RAW_ERROR_FIELD) or undefined if untouched.
  */
 export function rewriteNonRetryableLimitMessage<T extends { role?: string; provider?: unknown; stopReason?: string; errorMessage?: unknown }>(
   msg: T,
   timeZone?: string,
+  compactTooLong = false,
 ): (T & { errorMessage: string; [RAW_ERROR_FIELD]: string }) | undefined {
   if (msg.role !== "assistant" || msg.stopReason !== "error" || typeof msg.errorMessage !== "string") return undefined;
   if (!isFreePiProvider(msg.provider)) return undefined;
   const env = envelopeOf(msg.errorMessage);
   if (env === undefined) return undefined;
-  const text = terminalErrorText(msg, env, timeZone);
+  const text = terminalErrorText(msg, env, timeZone) ?? (compactTooLong ? tooLongErrorText(msg, env, timeZone) : undefined);
   if (text === undefined) return undefined;
   return { ...msg, errorMessage: text, [RAW_ERROR_FIELD]: msg.errorMessage };
 }
@@ -589,6 +611,8 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
   const offered = new Set<string>();
   let lastTurnEntryId: string | undefined;
   let acceptedEntryId: string | undefined;
+  /** The newest turn ended on a size refusal. pi's compact-and-resend is a later turn of the same run, which clears it on success. */
+  let refusedTooLong = false;
 
   const isInteractiveTerminal = (ctx?: Partial<ExtensionContext>): boolean =>
     opts.terminal === true && ctx?.mode === "tui" && ctx?.hasUI === true;
@@ -765,7 +789,7 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
             return { message: { ...msg, errorMessage: text, [RAW_ERROR_FIELD]: msg.errorMessage } as unknown as typeof event.message };
           }
         }
-        const nonRetryable = rewriteNonRetryableLimitMessage(msg, timeZone);
+        const nonRetryable = rewriteNonRetryableLimitMessage(msg, timeZone, true);
         if (nonRetryable) {
           const hint = env ? nonInteractiveHintFor(env, ctx) : undefined;
           if (hint) {
@@ -800,6 +824,7 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
       });
       pi.on("turn_end", async (event, ctx) => {
         lastTurnEntryId = event.messageEntryId;
+        refusedTooLong = false;
         const msg = event.message as { stopReason?: string; errorMessage?: unknown; provider?: string } | undefined;
         if (!msg) return;
         if (msg.stopReason !== "error") {
@@ -817,26 +842,8 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
         if (isByoProvider(msg.provider)) return;
         const raw = rawErrorMessage(msg);
         const env = envelopeOf(raw);
-        const overflow = isContextOverflow(
-          { ...(msg as object), errorMessage: typeof raw === "string" ? raw : (msg as { errorMessage?: string }).errorMessage } as never,
-          0,
-        );
-        if (
-          opts.onPromptCapOrOverflow &&
-          ((env && (env.code === "context_too_long" || env.code === "context_length_exceeded")) || overflow)
-        ) {
-          const capEnv: ParsedEnvelope = env ?? {
-            status: 400,
-            code: "context_length_exceeded",
-            message: typeof raw === "string" ? raw : "",
-          };
-          const result = await opts.onPromptCapOrOverflow(ctx, capEnv);
-          if (result === "handled") {
-            lastAt.set(capEnv.code, now());
-            return;
-          }
-        }
         if (!env) return;
+        refusedTooLong = COMPACT_AND_RETRY_CODES.has(env.code) || env.code === "context_length_exceeded"; // pi recovers from the last one unaided
         const t = now();
         const isOnFree = Boolean(opts.freeModels?.().some((m) => m.provider === ctx.model?.provider && m.id === ctx.model?.id));
         limitTracker.record(env, isOnFree, t);
@@ -863,6 +870,14 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
         if (await offerNoServing(pi, env, event.messageEntryId, ctx)) return;
         await offerFreeModel(pi, env, event.messageEntryId, ctx);
         await offerPaidModel(pi, env, event.messageEntryId, ctx);
+      });
+      // A cancelled or failed compaction has its own message. Only pi's "one attempt was not enough" still needs the /new hint.
+      pi.on("session_compact_failed", (event) => {
+        if (event.aborted || !/after one compact-and-retry attempt/.test(event.errorMessage ?? "")) refusedTooLong = false;
+      });
+      pi.on("agent_settled", (event, ctx) => {
+        if (refusedTooLong && !event.aborted) ctx.ui.notify(STILL_TOO_LONG_NOTICE, "warning");
+        refusedTooLong = false;
       });
       if (!hasFreeFallback) return;
       // pi does not retry a 409/403 refusal (and stops retrying a 429 after three tries), so the run ends on the error.

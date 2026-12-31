@@ -18,7 +18,7 @@ export const PRIVATE_PROVIDER_NAME = "free-pi-private";
 export const TIMP_PROVIDER_NAME = "timp";
 /**
  * Context window reported to pi, which compacts above window - reserve (default 16,384). The server refuses prompts over 1,000,000
- * estimated tokens (JSON chars / 4, spend rule prompt-size-cap) and its refusal does not trigger pi auto-compaction, so each window
+ * estimated tokens (JSON chars / 4, spend rule prompt-size-cap) and compacting only after a refusal costs a failed request, so each window
  * keeps a ~15% margin under the server cap (850k for 1M models, 185k/195k for the 217k/231k caps). A model not listed here gets 262,144, the smallest
  * upstream window seeded in the catalog (union-alpha, Ling, Darkbloom), because its real window is unknown.
  */

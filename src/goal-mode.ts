@@ -2,6 +2,7 @@
 // /goal status, /goal stop. Runs multi-step turns within explicit step and time
 // budgets while respecting loop-guard, ad display, server caps/refusals, user
 // interrupts (Esc / Ctrl+C), and pre-goal git shadow-ref checkpoints (/undo).
+import { isContextOverflow } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { CheckpointEntry, CheckpointResult } from "./checkpoints";
 import {
@@ -858,6 +859,8 @@ export function registerGoalMode(pi: ExtensionAPI, opts: GoalModeOptions = {}): 
     }
 
     if (msg.stopReason === "error") {
+      // Refused as too long: pi compacts and resends this same step (once) before agent_settled, so the refused attempt is not a step.
+      if (turnCounted && isContextOverflow(msg as never, 0)) activeState.stepsUsed -= 1;
       turnCounted = false;
       lastTurnError = classifyGoalError(msg);
       return;

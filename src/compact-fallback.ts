@@ -28,8 +28,11 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { contentText } from "@earendil-works/pi-ai";
 import { withoutModelPersistence } from "./default-model";
-import { friendlyError, friendlyRawText, parseErrorEnvelope, type ActiveLimitTracker } from "./error-notice";
+import { COMPACT_AND_RETRY_CODES, friendlyError, friendlyRawText, parseErrorEnvelope, type ActiveLimitTracker } from "./error-notice";
 import { friendlyStatus } from "./friendly-error";
+
+/** The longest unanswered request (characters) a summary carries over in full; a longer one stops the recovery. */
+const MAX_CARRIED_REQUEST_CHARS = 40_000;
 
 /** pi's wording for a "length" stop (getSummarizationFailure in pi-coding-agent's compaction). */
 export const TOKEN_CAP_ERROR = /token cap/i;
@@ -488,6 +491,37 @@ function wrapStreamFnForCompaction(
   }) as StreamFn;
 }
 
+type BranchEntry = { id: string; message?: unknown };
+
+const CARRIED_REQUEST_HEADING =
+  "\n\n## Current Request\nThe user's latest message before this point, in full. Answer it unless it is already answered below.\n\n";
+const LOST_IMAGES_NOTICE = "The images in your last message were dropped to shorten this conversation. Attach them again if they are still needed.";
+
+/**
+ * After an overflow pi resends, and the request it must answer can be among the messages being summarized (the start of a long tool
+ * loop, or a last message bigger than the part pi keeps). Returns that request word for word, to append to the summary. Undefined when
+ * pi keeps the request, or when it was answered: after a finished reply pi only shortens the history and resends nothing. Throws when the request
+ * cannot be kept: too long, or with images (a summary is text) the model has not worked with yet.
+ */
+function carriedRequest(branch: BranchEntry[], firstKeptEntryId: string): { section: string; lostImages: boolean } | undefined {
+  const messages = branch.map((e) => (e.message ?? {}) as { role?: string; stopReason?: string; content?: unknown });
+  const at = messages.map((m) => m.role).lastIndexOf("user");
+  if (at < 0 || at >= branch.findIndex((e) => e.id === firstKeptEntryId)) return undefined;
+  // Answered, or stopped by the user.
+  if (messages.slice(at).some((m) => m.stopReason === "stop" || m.stopReason === "aborted")) return undefined;
+  const request = messages[at]!;
+  const text = extractMessageText(request as SummarizedMessages[number]).trim();
+  if (text.length > MAX_CARRIED_REQUEST_CHARS) {
+    throw new Error("your last message is too long to keep in a shortened conversation. Start a new session with /new, or send it in smaller parts.");
+  }
+  const lostImages = Array.isArray(request.content) && (request.content as Array<{ type?: string }>).some((p) => p?.type === "image");
+  if (lostImages && !messages.slice(at).some((m) => m.stopReason === "toolUse")) {
+    throw new Error("the images in your last message cannot be kept in a shortened conversation. Start a new session with /new and attach them there.");
+  }
+  const note = lostImages ? "\n\n(The images in this message are no longer attached. If you still need to see them, ask the user to attach them again.)" : "";
+  return { section: `${CARRIED_REQUEST_HEADING}${text}${note}`, lostImages };
+}
+
 interface AgentSessionCompactionInternal {
   agent: { streamFunction?: StreamFn };
   settingsManager: { getRetrySettings(): RetrySettings };
@@ -497,6 +531,7 @@ interface AgentSessionCompactionInternal {
     model: ModelRef,
     signal?: AbortSignal,
   ): Promise<{ model: PiModel; apiKey?: string; headers?: Record<string, string>; env?: Record<string, string>; thinkingLevel?: string }>;
+  sessionManager?: { getBranch(): BranchEntry[] };
   _summarizationRetryCallbacks(meta: { source: string; reason: string }): RetryCallbacks;
   _runDefaultCompaction(
     preparation: Preparation,
@@ -535,7 +570,7 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
 
   const origRun = p._runDefaultCompaction;
 
-  p._runDefaultCompaction = async function (
+  const summarize = async function (
     this: AgentSessionCompactionInternal,
     preparation: Preparation,
     model: ModelRef,
@@ -610,7 +645,9 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
       // _emit still formats compaction_end.errorMessage for the user.
       throw primaryError;
     }
-    if (reason === "manual" || !isRecoverableCompactionFailure(msg)) {
+    // The summary request itself was over the server's size limits: summarize in chunks, or drop the oldest messages.
+    const summaryTooLong = env !== undefined && COMPACT_AND_RETRY_CODES.has(env.code);
+    if (reason === "manual" || !(summaryTooLong || isRecoverableCompactionFailure(msg))) {
       throw new Error(formatCompactionError(msg));
     }
 
@@ -627,7 +664,7 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
     const opsSuffix = formatFileOperations(readFiles, modifiedFiles);
 
     // Stage 1: Tighter budget + brevity instruction + thinking off (skipped if primary already overflowed input context).
-    if (!CONTEXT_OVERFLOW_ERROR.test(msg)) {
+    if (!summaryTooLong && !CONTEXT_OVERFLOW_ERROR.test(msg)) {
       try {
         const tightPrep: Preparation = {
           ...activePrep,
@@ -754,6 +791,16 @@ export function installCompactionRecovery(proto: object = AgentSession.prototype
 
     notify("Session compacted by dropping older messages after summarization hit the limit.", "warning");
     return buildDeterministicCheckpoint(activePrep);
+  };
+
+  p._runDefaultCompaction = async function (this: AgentSessionCompactionInternal, preparation, model, customInstructions, signal, reason) {
+    // Before any summary is paid for: this throws when the request cannot be kept.
+    const carried = reason === "overflow" ? carriedRequest(this.sessionManager?.getBranch() ?? [], preparation.firstKeptEntryId) : undefined;
+    if (carried?.lostImages) this._extensionRunner?.uiContext?.notify?.(LOST_IMAGES_NOTICE, "warning");
+    // Carried again below: do not also summarize the copy an earlier compaction of the same turn added.
+    const prep = carried ? { ...preparation, previousSummary: preparation.previousSummary?.split(CARRIED_REQUEST_HEADING)[0] } : preparation;
+    const result = await summarize.call(this, prep, model, customInstructions, signal, reason);
+    return carried ? { ...result, summary: result.summary + carried.section } : result;
   };
 }
 

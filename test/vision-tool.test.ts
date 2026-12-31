@@ -159,6 +159,34 @@ describe("look_at_image", () => {
     });
   }
 
+  test("native path: a parseable image is loaded directly with no server call", async () => {
+    const s = stub();
+    const { tool, cwd } = setup(s.f);
+    // Minimal PNG header with IHDR dimensions (1x1): getImageDimensions can parse it.
+    const png = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from([0, 0, 0, 13]),
+      Buffer.from("IHDR"),
+      Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]),
+      Buffer.alloc(8),
+    ]);
+    writeFileSync(join(cwd, "a.png"), png);
+    const r = await tool.execute("id", { path: "a.png", question: "q" }, undefined, undefined, { model: { input: ["text", "image"] } });
+    expect(s.calls).toHaveLength(0);
+    expect(r.content.some((c: { type: string }) => c.type === "image")).toBe(true);
+    expect(r.details).toEqual({ ok: true, native: true, path: "a.png" });
+  });
+
+  test("native path: an unparseable image falls back to the server vision call instead of a turn-killing native send (#30)", async () => {
+    const s = stub();
+    const { tool, cwd } = setup(s.f);
+    writeFileSync(join(cwd, "a.png"), PNG); // magic bytes only: no parseable dimensions
+    const r = await tool.execute("id", { path: "a.png", question: "q" }, undefined, undefined, { model: { input: ["text", "image"] } });
+    expect(s.calls).toHaveLength(1);
+    expect(r.content[0]!.text).toContain("A blue button.");
+    expect(r.details).toEqual({ ok: true, cost_usd: "0.0001", model: "m/x" });
+  });
+
   test("a guest gets a /login instruction, not an HTTP status", async () => {
     const { tool, cwd } = setup((async () => json(403, { error: { code: "guest_login_required", message: "m" } })) as unknown as typeof fetch);
     writeFileSync(join(cwd, "a.png"), PNG);

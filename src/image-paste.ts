@@ -4,9 +4,10 @@
 // so pasting a screenshot and asking the model about it works with look_at_image
 // without relaxing the project-directory trust boundary for anything else.
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { sniffImageMime, type ImageMime } from "./image-card";
 
 const MAX_PASTED_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -109,6 +110,18 @@ export class ImagePasteStore {
     return `Attached: ${parts.join(" · ")}`;
   }
 
+  /** Copies a user-referenced image file into the cache (so look_at_image's project allowlist accepts it). */
+  saveFile(path: string): SavePastedImageResult {
+    try {
+      const st = statSync(path);
+      if (!st.isFile() || st.size === 0) return { ok: false, reason: "not_an_image" };
+      if (st.size > MAX_PASTED_IMAGE_BYTES) return { ok: false, reason: "too_large" };
+      return this.save(readFileSync(path));
+    } catch {
+      return { ok: false, reason: "not_an_image" };
+    }
+  }
+
   /** Deletes only files created by this session store. */
   cleanup(): void {
     for (const rec of this.records.values()) {
@@ -120,4 +133,40 @@ export class ImagePasteStore {
     }
     this.records.clear();
   }
+}
+
+const DATA_IMAGE_URI_RE = /data:image\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=]+)/g;
+const IMAGE_PATH_RE = /(?:~|\/)[^\s"'<>()]+\.(?:png|jpe?g|webp|gif)\b/gi;
+
+/**
+ * Turns images a user brings in as text into paste-cache files the model can inspect:
+ * pasted `data:image…;base64,…` URIs (the only image paste Termux terminals can deliver),
+ * typed `[Image #N]` chips from this session, and explicit image file paths (copied into
+ * the cache so look_at_image's project allowlist accepts them). Anything unrecognized or
+ * unreadable is left exactly as written.
+ */
+export function createImageInputExtension(store: ImagePasteStore): InlineExtension {
+  return {
+    name: "free-pi-image-input",
+    factory(pi: ExtensionAPI) {
+      pi.on("input", (event) => {
+        let text = event.text;
+        text = store.resolveChips(text);
+        text = text.replace(DATA_IMAGE_URI_RE, (_full, data: string) => {
+          const saved = store.save(Buffer.from(data, "base64"));
+          return saved.ok
+            ? `${saved.chip} (${saved.path})`
+            : `[image omitted: ${saved.reason === "too_large" ? "over the 5 MB paste limit" : "not a supported image"}]`;
+        });
+        text = text.replace(IMAGE_PATH_RE, (full) => {
+          if (full.startsWith(store.cacheDir)) return full;
+          const expanded = full.startsWith("~/") ? join(homedir(), full.slice(2)) : full;
+          const saved = store.saveFile(expanded);
+          return saved.ok ? `${saved.chip} (${saved.path})` : full;
+        });
+        return text !== event.text ? { action: "transform" as const, text } : undefined;
+      });
+      pi.on("session_shutdown", () => store.cleanup());
+    },
+  };
 }

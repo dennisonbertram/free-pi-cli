@@ -230,8 +230,29 @@ export function createToolAliasesExtension(opts: ToolAliasesOptions = {}): Inlin
         ...read,
         prepareArguments: (a) =>
           aliasArgs(read.prepareArguments ? read.prepareArguments(a) : a, "path", ["file", "file_path"]) as never,
-        execute: (...args) =>
-          createReadToolDefinition(cwd, { autoResizeImages: pi.getSettings().images?.autoResize ?? true }).execute(...args),
+        execute: async (...args) => {
+          const result = await createReadToolDefinition(cwd, { autoResizeImages: pi.getSettings().images?.autoResize ?? true }).execute(...args);
+          // pi's text-only note says the image will be omitted but not how to see it, so the model
+          // stops there (#30). Name the fallback here, where the path is still in hand.
+          const ctx = args[4] as { model?: { input?: readonly string[] } } | undefined;
+          const content = (result as { content?: unknown })?.content;
+          // Upstream sends no image block at all to a text-only model, only the omitted note.
+          const omittedNote = Array.isArray(content) && content.some((b) => {
+            const part = b as { type?: string; text?: string };
+            return part?.type === "text" && typeof part.text === "string" && part.text.includes("does not support images");
+          });
+          if (
+            Array.isArray(content) &&
+            (omittedNote || content.some((b) => (b as { type?: string })?.type === "image")) &&
+            Array.isArray(ctx?.model?.input) &&
+            !ctx.model.input.includes("image")
+          ) {
+            const rawPath = (args[1] as { path?: unknown } | undefined)?.path;
+            const hint = `\n[This model cannot read images directly. Call look_at_image with path "${typeof rawPath === "string" ? rawPath : ""}" to inspect it.]`;
+            return { ...result, content: [...content, { type: "text" as const, text: hint }] };
+          }
+          return result;
+        },
       });
     },
   };

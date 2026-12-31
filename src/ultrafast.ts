@@ -25,7 +25,7 @@ export function createUltrafastExtension(model: CatalogModel | undefined): Inlin
         provider: PROVIDER_NAME,
         id: ULTRAFAST_PICKER_ID,
         name: model.name,
-        input: ["text"],
+        input: model.vision ? ["text", "image"] : ["text"],
         thinkingLevels: ULTRAFAST_THINKING_LEVELS,
         contextWindow: contextWindowFor(ULTRAFAST_CATALOG_ID),
         maxTokens: MAX_OUTPUT_TOKENS,

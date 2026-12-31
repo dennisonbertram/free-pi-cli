@@ -11,7 +11,7 @@ import { sameFile } from "./safe-file";
 import { closeSync, constants, fstatSync, openSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
-import { getCapabilities, Text, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
+import { getCapabilities, getImageDimensions, Text, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { createImageCard } from "./image-card";
 
@@ -60,7 +60,7 @@ const ERROR_TEXT: Record<string, string> = {
   image_input_not_allowed: "Image reading is not available for this account right now (it usually needs a linked GitHub account at least 7 days old, or any credit purchase). Do not retry; explain this to the user and continue without this tool.",
   image_input_unreadable: "An image in the request could not be read for checking. Do not retry the same call; continue without this tool.",
   image_rejected: "This image cannot be used. Do not retry; continue without it.",
-  image_unscreenable: "This image could not be checked (unsupported format, animation, oversized dimensions, or corrupted file). Convert or resize it to a static PNG, JPEG, or WebP and do not retry the same file.",
+  image_unscreenable: "This image could not be checked (unsupported format, animation, oversized dimensions, or corrupted file). Convert or resize it to a standard static PNG, JPEG, GIF, or WebP and do not retry the same file.",
   image_screen_unavailable: "The image safety check is offline right now due to a temporary server outage (not an account restriction). You may retry once; otherwise continue without this tool.",
   attribution_unavailable: "Image reads are offline right now due to a temporary server outage (not an account restriction). You may retry once; otherwise continue without this tool.",
 };
@@ -146,7 +146,10 @@ export function createVisionToolExtension(opts: CreateVisionToolOptions): Inline
           const provider = (ctx as { model?: { provider?: string } } | undefined)?.model?.provider;
           // Natively multimodal models can inspect the image directly without a server /tools/vision round-trip.
           const modelInput = (ctx as { model?: { input?: readonly string[] } } | undefined)?.model?.input;
-          if (Array.isArray(modelInput) && modelInput.includes("image")) {
+          // Only inject natively when the bytes at least parse as an image: Freepi's server
+          // screens native images too and refuses corrupt ones with a turn-killing 400, while
+          // the /tools/vision path below returns that refusal as ordinary tool text.
+          if (Array.isArray(modelInput) && modelInput.includes("image") && getImageDimensions(img.data.toString("base64"), img.type)) {
             return {
               content: [
                 {

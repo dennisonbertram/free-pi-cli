@@ -123,6 +123,10 @@ Run `npx -y free-pi-cli@latest` again anytime and you stay signed in. Settings a
 
 Ads shown in the terminal and free-tier session data cover the cost of hosted models. Signed-in CLI users get unlimited free Particle-1 (limited time). Other free models, including DeepSeek V4.1 Flash and GLM 5.3 Flash, use a daily allowance that refills each day. You can also buy optional credits or plans at [freepi.ai/pricing](https://freepi.ai/pricing).
 
+### How do I buy credits over SSH?
+
+Run `/buy-credits` in your session. If a purchase URL appears, open it in a browser on your own device. Keep the link private. After checkout, use `/usage` to check your purchased balance before starting another payment.
+
 ### What models are available?
 
 The catalog changes over time. Run `/model` inside Freepi to see the live list. Larger models use your daily allowance faster.

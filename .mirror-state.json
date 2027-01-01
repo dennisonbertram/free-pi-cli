@@ -1,6 +1,6 @@
 {
   "note": "Written by scripts/sync-public-cli.ts in the free-pi monorepo. `files` is the sha256 of everything the last sync wrote; the next sync refuses to run if any of it changed here without being ported back into the monorepo. Do not edit by hand.",
-  "source_version": "0.6.53",
+  "source_version": "0.6.54",
   "files": {
     "src/agent-drive-tool.ts": "8777733cc7c2e2e28c43070bd55972d752d5babcffe01f81c3c5f6b49c39c7b8",
     "src/agent-rules.ts": "1a8a3e853dee7d174c64114eb6e42ec766d2602e43a3656ba916c07b86ae5c92",
@@ -110,7 +110,7 @@
     "src/run.ts": "875d7f4a07f37132f9f368a0d4d8eb48be23471017c7d2e938aafc936eed1fb5",
     "src/safe-file.ts": "aaa367c39634e46b354cdd7424de919548e09a62eb642ed73d2dea3dabebbdea",
     "src/safe-url-open.ts": "24242e4624a52d0ab1f6a15da57ba30495aa90e0db4fbfcf87bbbb3816c4df79",
-    "src/saved-credits.ts": "61873aa916c3374a14602f4936c4e4b7977c4a398571eb702dca3a5cde81f329",
+    "src/saved-credits.ts": "ca826dc8e3d9db61e8b83dc326ff1a9524070c2a96a261609b40e397231fc69c",
     "src/screenshot-tool.ts": "60b8fabd594c016b7e6816256adb46933a7db18d127b830af2c1f6d6e0755e01",
     "src/second-task-hint.ts": "e8b54ec0a511c4441659f2db2ba722ad649a87336ee1ea8f1f39838f34ad5c91",
     "src/secret-bip39.ts": "99e85d22c75c1f47ec52eb4bfe8931a8612365b181e10e5f8a5b8baf8d51fd36",
@@ -310,7 +310,7 @@
     "test/reverse-engineer-command.test.ts": "25b18ff32f7000307fb67abef381263de42853532e82b7c667abf42e0599a06c",
     "test/run-cli-child.ts": "318a572014b2c1ee8f25a63311eae14cd6c544e98a51d096e87745bc2bf7d3ed",
     "test/safe-file.test.ts": "594648ff749cb72bd3684a9b26e4c2d05bad6efe912f77342bad63a040c17b10",
-    "test/saved-credits.test.ts": "1edf54affe3accf7cb36b485e137dbcce35025d47041906b1997cb399e4ed832",
+    "test/saved-credits.test.ts": "85b86c291c640a923706ec133bce76e3d1ad2f0cd71a2e4f95bf183f7efdb1d1",
     "test/screenshot-tool.test.ts": "ade0479dd6acca6b50d05d464d66310fd48d24d760d89d7a6100b5b455f870ac",
     "test/second-task-hint.test.ts": "16e3c43d6116bc83cbffcd87d219c6fb8ab268c837f01e3cfc3f527b5430f3c8",
     "test/secret-shield.test.ts": "f44a2bb00bc6d92f58db4f1496be8e10a5ac296c6f6ec922d00a89f78f591945",
@@ -394,7 +394,7 @@
     "src/vendor/pi-ads/resize.test.ts": "8324680ca1540b36c5b8be9ccc22c0ba0276ee1beca24d316ea15d4b71fd2aa9",
     "src/vendor/pi-ads/width.test.ts": "05f1903e850b9813713474ab0807f4d484ab8f66d75af32be06492dbb433db2c",
     "src/vendor/shared/api.ts": "c531ee122e47e36e4e080ec7bef72c52cc3c203b35cd6c6ced4b22e012b43907",
-    "src/vendor/shared/changelog.ts": "fc3da1e2d369d66ebc25cb5a67f097aed0f9d6b35be8acecdfda7ae4df70bbbc",
+    "src/vendor/shared/changelog.ts": "d807d1b954aff2820e688c665f2e6f29f956342ec89590d279102622b16427c5",
     "src/vendor/shared/credit-tiers.ts": "f99547c944793ca553d9446c67e938e2065a14de3388b4dabf8b74be95623b2e",
     "src/vendor/shared/credits.ts": "d69765a260888c73b84406420c8669970a92827262b7f8f18097c88f90bea8bf",
     "src/vendor/shared/errors.ts": "8227c1f6c12b70357bd1230f23092d0726c7caa69c5d1f72d14fce96248ea224",
@@ -420,10 +420,10 @@
     "src/skill-helpers/validate-findings.cjs": "e85f232e36bfac0f866f244da50376692d6b45c690beadcb00608b0e6c8b5283",
     "src/skill-helpers/report-schema.json": "6575c9de4a62255699ea052ebf9a49ebfb373a32891bcd89af6f55cc84b35519",
     "README.md": "a423be79d971c81a10b6d578252973bae891a0f037386ed611eb4a67838b6bf3",
-    "CHANGELOG.md": "72a346b5599d816190ecb5bfa486c1919c184d28f0c9985748ce914baebe6ba3",
-    "package.json": "d90ff917f66a5224905506e469cd8f962055aed2a4d47fac6fed026d5fc18a63",
+    "CHANGELOG.md": "ee5acb3b04c94d9fb6778e93be6c163347295620a7074d3ba63ff07cc3b96a15",
+    "package.json": "9c0d225c596026bdf972671572330d7a989d5d5d5bf81235cfe37685fe170ba0",
     "scripts/build.ts": "c46b4565333ad6d827700f47c5767cc93760b6eb40c9ab37d779e95ad4273eca",
-    "npm-shrinkwrap.json": "379f57ef1751eb416ef46a7629d53c9becc1dda33addacfd5a77998b0a74e402",
+    "npm-shrinkwrap.json": "970af33c45d4e10f55040672821c0a4bb23efe0cd083256f014c895fcc9b4480",
     "src/vendor/shared/index.ts": "ac804d65ae6f2490d022423ce0ca112134c0e21cdf7a6d65b082b27d67498b99"
   }
 }

@@ -11,6 +11,10 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.54",
+    highlights: ["If you have credits for one model, Freepi now says they are used before your Premium credits."],
+  },
+  {
     version: "0.6.53",
     highlights: ["Ultra Private now shows a waiting animation, because private answers arrive all at once."],
   },

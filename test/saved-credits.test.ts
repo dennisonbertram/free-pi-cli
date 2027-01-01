@@ -64,6 +64,17 @@ test("a promo that ended while the session was open asks again before premium cr
   }
 });
 
+test("credit for the chosen model is named as paid first; credit for another model is not", async () => {
+  for (const [model_credits, title] of [
+    [{ astra: 4_889 }, "GPT-6.2 Astra uses your 4,889 credits for this model first, then your Premium credits (500 left). Use them?"],
+    [{ flash: 9 }, "GPT-6.2 Astra requires Premium credits (you have 500 Premium credits left; daily free credits don't apply). Use them?"],
+  ] as const) {
+    const q = ask(NOT_NOW);
+    await mk({ balances: { ...BALANCES, model_credits } }).guard.check({ model: PREMIUM_MODEL, select: q.select });
+    expect(q.titles).toEqual([title]);
+  }
+});
+
 describe("savedCreditsAtStake", () => {
   test("free_unlimited, missing, and unknown access never draw on saved credits", () => {
     for (const access of ["free_unlimited", undefined, "partner", ""]) {
@@ -320,6 +331,13 @@ describe("fetchSavedCreditBalances", () => {
     });
     expect(auth).toBe("Bearer tok");
     expect(hasSignal).toBe(true);
+  });
+
+  test("adds up the credits for each model, and ignores a malformed list", async () => {
+    const read = (model_credits: unknown) =>
+      fetchSavedCreditBalances({ baseUrl: "https://api.test", getToken: () => "tok", fetchImpl: (async () => res(200, { premium_credits: 7, model_credits })) as unknown as typeof fetch });
+    expect(await read([{ model_id: "a", credits: 5 }, { model_id: "a", credits: 2 }, { model_id: "b" }, null])).toEqual({ premium_credits: 7, model_credits: { a: 7 } });
+    expect(await read("x")).toEqual({ premium_credits: 7 });
   });
 
   test("undefined on a non-2xx, a non-object body, and a thrown fetch", async () => {

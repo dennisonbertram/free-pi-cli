@@ -25,6 +25,8 @@ export interface SavedCreditBalances {
   remaining_credits_today?: number;
   bonus_credits?: number;
   premium_credits?: number;
+  /** Credits that work on one model only, by model id. The server spends them first and takes the rest from Premium credits. */
+  model_credits?: Record<string, number>;
 }
 
 /**
@@ -111,11 +113,15 @@ export function createSavedCreditsGuard(opts: {
       const atStake = !balances ? 0 : savedList ? savedCreditsAtStake("premium_only", balances) : savedCreditsAtStake(access, balances);
       if (atStake <= 0) return send;
       const left = atStake.toLocaleString("en-US");
+      const name = entry.display_name ?? entry.name;
+      const own = balances?.model_credits?.[entry.id] ?? 0;
       const title = savedList
         ? `We couldn't confirm current prices. This message may use your Premium credits (${left} Premium credits left). Use them?`
         : access === "free"
           ? `Today's free credits are used up. This message will use your saved credits (${left} saved credits left). Use them?`
-          : `${entry.display_name ?? entry.name} requires Premium credits (you have ${left} Premium credits left; daily free credits don't apply). Use them?`;
+          : own > 0
+          ? `${name} uses your ${own.toLocaleString("en-US")} credits for this model first, then your Premium credits (${left} left). Use them?`
+          : `${name} requires Premium credits (you have ${left} Premium credits left; daily free credits don't apply). Use them?`;
       const answer = await select(title, SAVED_CREDITS_OPTIONS);
       if (answer === USE_THEM) {
         accepted.add(askKey);
@@ -165,12 +171,14 @@ export async function fetchSavedCreditBalances(opts: {
       signal: AbortSignal.timeout(3_000),
     });
     if (!res.ok) return undefined;
-    const me = (await res.json()) as { remaining_credits_today?: unknown; bonus_credits?: unknown; premium_credits?: unknown } | null;
+    const me = (await res.json()) as { remaining_credits_today?: unknown; bonus_credits?: unknown; premium_credits?: unknown; model_credits?: unknown } | null;
     if (me === null || typeof me !== "object") return undefined;
     const balances: SavedCreditBalances = {};
     if (typeof me.remaining_credits_today === "number") balances.remaining_credits_today = me.remaining_credits_today;
     if (typeof me.bonus_credits === "number") balances.bonus_credits = me.bonus_credits;
     if (typeof me.premium_credits === "number") balances.premium_credits = me.premium_credits;
+    for (const m of Array.isArray(me.model_credits) ? (me.model_credits as Array<{ model_id?: unknown; credits?: unknown } | null>) : [])
+      if (typeof m?.model_id === "string" && typeof m.credits === "number") (balances.model_credits ??= {})[m.model_id] = (balances.model_credits[m.model_id] ?? 0) + m.credits;
     return balances;
   } catch {
     return undefined;

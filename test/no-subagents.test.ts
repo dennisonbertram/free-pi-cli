@@ -122,6 +122,7 @@ describe("closed extension list", () => {
         "free-pi-preview-3d",
         "free-pi-model3d-tool",
         MOBILE_DEVICE_EXT_NAME,
+        "free-pi-image-input",
         "free-pi-image-tool",
         "free-pi-artifact-tool",
         "free-pi-sites-tool",

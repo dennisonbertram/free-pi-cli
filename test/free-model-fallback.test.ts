@@ -16,7 +16,7 @@ import {
   selectFreeFallbackTarget,
 } from "../src/error-notice";
 import { createFreeFallbackPromptComponent, renderFreeFallbackPrompt } from "../src/free-fallback-prompt";
-import { allowanceCatalogModels, freeCatalogModels } from "../src/pi-launch";
+import { allowanceCatalogModels, buildSettingsManager, freeCatalogModels } from "../src/pi-launch";
 import { PROVIDER_NAME } from "../src/provider";
 
 const envelope = (status: number, code: string, message: string, extra: Record<string, unknown> = {}) =>
@@ -117,6 +117,38 @@ describe("free fallback model selection", () => {
     });
     // Membership check: if current model is an unavailable free_unlimited model, do not suggest switching.
     expect(selectFreeFallbackTarget(env, { provider: PROVIDER_NAME, id: "down-free" }, registry, { freeModels: () => freeList })).toBeUndefined();
+  });
+
+  test("route health: a model the server reports healthy is preferred, an unhealthy one is a last resort (#65)", () => {
+    const models = [
+      { id: "busy", name: "Busy · 🔥 Free Unlimited: limited time", access: "free_unlimited" as const, healthy: false },
+      { id: "ok", name: "Ok · 🔥 Free Unlimited: limited time", access: "free_unlimited" as const, healthy: true },
+      { id: "hy4-flash", name: "Hy4 Flash", access: "free" as const, healthy: false },
+    ];
+    const freeList = freeCatalogModels({ ...base, models });
+    expect(freeList).toEqual([
+      { provider: PROVIDER_NAME, id: "busy", healthy: false },
+      { provider: PROVIDER_NAME, id: "ok", healthy: true },
+    ]);
+    expect(allowanceCatalogModels({ ...base, models })).toEqual([{ provider: PROVIDER_NAME, id: "hy4-flash", healthy: false }]);
+    const registry = { find: (provider: string, id: string) => ({ provider, id }) };
+    const env = parseErrorEnvelope(envelope(403, "model_requires_credits", "Needs credits"))!;
+    expect(selectFreeFallbackTarget(env, { provider: PROVIDER_NAME, id: "claude-opus-4-6" }, registry, { freeModels: () => freeList })).toEqual({
+      target: { provider: PROVIDER_NAME, id: "ok", healthy: true },
+      isUnlimited: true,
+    });
+    // all routes unhealthy: still a target (last resort), never "no fallback"
+    const allBad = [{ provider: PROVIDER_NAME, id: "busy", healthy: false }];
+    expect(selectFreeFallbackTarget(env, { provider: PROVIDER_NAME, id: "claude-opus-4-6" }, registry, { freeModels: () => allBad })).toEqual({
+      target: { provider: PROVIDER_NAME, id: "busy", healthy: false },
+      isUnlimited: true,
+    });
+    // default model selection also prefers a healthy route
+    const { mkdtempSync } = require("node:fs");
+    const { tmpdir } = require("node:os");
+    const { join } = require("node:path");
+    const sm = buildSettingsManager({ agentDir: mkdtempSync(join(tmpdir(), "health-default-")) } as never, models as never, false);
+    expect(sm.getGlobalSettings().defaultModel).toBe("ok");
   });
 
   test("selectFreeFallbackTarget falls back to free daily-allowance model for credit-only refusals when no unlimited model exists, but not on daily_cap or free-allowance exhaustion", () => {

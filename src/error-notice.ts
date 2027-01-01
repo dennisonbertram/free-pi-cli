@@ -28,6 +28,8 @@ export interface FreeModelCandidate {
   id: string;
   name?: string;
   unavailable?: boolean;
+  /** Cached route health from /client-version. false = no healthy route right now; undefined = unknown. */
+  healthy?: boolean;
 }
 
 export interface CreateErrorNoticeOptions {
@@ -426,8 +428,11 @@ export function selectFreeFallbackTarget(
     if (list.length === 0 || list.some(isCurrent)) return undefined;
     const available = list.filter((m) => !m.unavailable);
     if (available.length === 0) return undefined;
-    if (!modelRegistry) return available[0];
-    return available.find((m) => Boolean(modelRegistry.find(m.provider, m.id))) ?? available[0];
+    // Prefer a model the server still reports healthy; a known-dead route is a last resort only (#65).
+    const healthy = available.filter((m) => m.healthy !== false);
+    const pool = healthy.length > 0 ? healthy : available;
+    if (!modelRegistry) return pool[0];
+    return pool.find((m) => Boolean(modelRegistry.find(m.provider, m.id))) ?? pool[0];
   };
   const unlimited = opts.freeModels?.() ?? [];
   const unlimitedTarget = pickFrom(unlimited);
@@ -454,7 +459,7 @@ export function selectNoServingTarget(
   if (!suggested) return undefined;
   const isCurrent = (m: FreeModelCandidate) => m.provider === currentModel?.provider && m.id === currentModel?.id;
   const listed = [...(opts.freeModels?.() ?? []), ...(opts.allowanceFreeModels?.() ?? [])];
-  const match = listed.find((m) => m.id === suggested && !m.unavailable && !isCurrent(m));
+  const match = listed.find((m) => m.id === suggested && !m.unavailable && m.healthy !== false && !isCurrent(m));
   if (!match) return undefined;
   if (modelRegistry && !modelRegistry.find(match.provider, match.id)) return undefined;
   const unlimited = (opts.freeModels?.() ?? []).some((m) => m.id === match.id);

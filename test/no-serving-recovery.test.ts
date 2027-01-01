@@ -58,6 +58,12 @@ describe("parse no_serving recovery from the server envelope", () => {
         freeModels: () => [{ provider: PROVIDER_NAME, id: "particle" }],
       }),
     ).toBeUndefined();
+    // A suggested model whose route the server reports unhealthy is not offered as the recovery target.
+    expect(
+      selectNoServingTarget(env, { provider: PROVIDER_NAME, id: "gemini-4-hydrogen" }, registry, {
+        freeModels: () => [{ provider: PROVIDER_NAME, id: "particle", healthy: false }],
+      }),
+    ).toBeUndefined();
   });
 });
 

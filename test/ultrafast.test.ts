@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionFactory, InlineExtension, ModelRoute } from "@earendil-works/pi-coding-agent";
 import { CONTEXT_WINDOW, PROVIDER_NAME, buildProviderConfig, contextWindowFor } from "../src/provider";
 import { MAX_OUTPUT_TOKENS } from "../src/output-limit";
@@ -33,7 +34,7 @@ describe("Ultrafast virtual model", () => {
     const registered: Array<Record<string, unknown>> = [];
     const pi = { registerVirtualModel: (definition: Record<string, unknown>) => registered.push(definition) };
     inlineFactory(createUltrafastExtension(catalogModel()))(pi as unknown as ExtensionAPI);
-    expect(registered[0]!.thinkingLevels).toEqual(["off", "minimal", "low", "medium", "high"]);
+    expect(registered[0]!.thinkingLevels).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
     expect(registered[0]!.contextWindow).toBe(200_000);
     expect(registered[0]!.maxTokens).toBe(MAX_OUTPUT_TOKENS);
   });
@@ -74,6 +75,12 @@ describe("per-model context window", () => {
     expect(contextWindowFor("savant-1.4")).toBe(3_400_000);
     expect(contextWindowFor("union-alpha")).toBe(262_144);
     expect(contextWindowFor("some-new-model")).toBe(262_144);
+  });
+  test("catalog models expose the full thinking range including xhigh and max", () => {
+    const cfg = buildProviderConfig("https://x", "jwt", "sid", [{ id: "deepseek-v4.1-flash", name: "f" }]);
+    const [model] = cfg.models as Array<Parameters<typeof getSupportedThinkingLevels>[0]>;
+    expect(getSupportedThinkingLevels(model!)).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    expect(clampThinkingLevel(model!, "max")).toBe("max");
   });
   test("the provider config reports each model's window to pi", () => {
     const cfg = buildProviderConfig("https://x", "jwt", "sid", [{ id: "deepseek-v4-pro", name: "p" }, { id: "m", name: "m" }, { id: "ling-3.0-flash", name: "l" }]);

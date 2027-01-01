@@ -970,6 +970,8 @@ export type AccountStatsWallet = {
   regular_wallet_credits: number;
   premium_expiring_credits: number;
   premium_expires_at: string;
+  /** Credit locked to one model, in no other balance. Absent when there is none. */
+  model_credits: Array<{ model_id: string; model_name: string; credits: number; expires_at: string | null }>;
 };
 // POST /internal/account-redeem: 200 {ok, credits_added}; errors {code: bad_request|no_account|unauthorized} or the /me/redeem codes.
 export type AccountRedeemResponse = { ok: true; credits_added: number; balance: number | null; /** Set when the numbers need explaining: credit locked to a model. */ message?: string };

@@ -5,6 +5,15 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.52] - 2027-01-01
+
+### Added
+- Some codes give credits for one model only, and that model uses them first. `/model` shows how many you have when the model is private or needs premium credits. Redeeming a code says which model it is for, and how long the credits last if they expire.
+
+### Fixed
+- `/remote` stays on through server restarts and network drops: it keeps trying to reconnect for about 10 minutes. It also tells you when no Telegram link could be made, gives a fresh link when you run it again before linking, and says so when `/clear`, `/new` or `/resume` turns it off.
+- `/goal status` and `/goal stop` run on the first Enter.
+
 ## [0.6.51] - 2026-12-31
 
 ### Added

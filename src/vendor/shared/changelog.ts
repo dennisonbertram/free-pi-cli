@@ -11,6 +11,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.52",
+    highlights: [
+      "Codes can now give credits for one model only. That model uses them first.",
+      "/remote now reconnects by itself after a network drop.",
+    ],
+  },
+  {
     version: "0.6.51",
     highlights: [
       "Ultra Private no longer stops after your first message to ask about your own key.",

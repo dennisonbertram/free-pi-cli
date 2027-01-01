@@ -45,8 +45,9 @@ describe("footerLines", () => {
     expect(strip(out[0]!)).toEndWith("41,200 credits · resets 9:27 PM · 0 premium credits");
   });
 
-  test("the context meter shows only once the context is half full", () => {
-    expect(strip(footerLines([dim("~/d"), STATS, STATUS], 90, { contextPercent: 12 })[0]!)).not.toContain("context");
+  test("the context meter shows from the first percent, and stays hidden at 0 or unknown", () => {
+    expect(strip(footerLines([dim("~/d"), STATS, STATUS], 90, { contextPercent: 12 })[0]!)).toEndWith("12% context · 14,383 credits left · resets 7:00 PM");
+    expect(strip(footerLines([dim("~/d"), STATS, STATUS], 90, { contextPercent: 0 })[0]!)).not.toContain("context");
     expect(strip(footerLines([dim("~/d"), STATS, STATUS], 90, { contextPercent: 62.4 })[0]!)).toEndWith("62% context · 14,383 credits left · resets 7:00 PM");
     expect(strip(footerLines([dim("~/d"), STATS, STATUS], 90, { contextPercent: null })[0]!)).not.toContain("context");
   });

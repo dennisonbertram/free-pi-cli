@@ -6,7 +6,7 @@
 import { THINKING_LABEL } from "./thinking-fold";
 import { isByoModel } from "@freepi/pi-ads";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
-import { matchesKey, Text, visibleWidth } from "@earendil-works/pi-tui";
+import { matchesKey, sliceByColumn, Text, visibleWidth } from "@earendil-works/pi-tui";
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -145,9 +145,11 @@ export function updateBannerLines(theme: ThemeLike, latest: string, width: numbe
 
 function truncate(text: string, maxWidth: number): string {
   if (maxWidth <= 0) return "";
-  if (text.length <= maxWidth) return text;
-  if (maxWidth <= 1) return text.slice(0, maxWidth);
-  return `${text.slice(0, maxWidth - 1)}…`;
+  // Columns, not JS length: wide (CJK) characters and emoji count double, and an
+  // over-wide header line makes pi's renderer throw.
+  if (visibleWidth(text) <= maxWidth) return text;
+  if (maxWidth <= 1) return sliceByColumn(text, 0, maxWidth, true);
+  return `${sliceByColumn(text, 0, maxWidth - 1, true)}…`;
 }
 
 function wrapWords(text: string, maxWidth: number): string[] {
@@ -190,7 +192,7 @@ export function headerLines(
   const head = `${mark} Freepi v${version} · `;
   const plain = free ? `${head}🔥 ${free} · ${FREE_LABEL}` : `${head}${modelName}`;
   const line =
-    plain.length > inner
+    visibleWidth(plain) > inner
       ? theme.fg("dim", truncate(plain, inner))
       : `${theme.fg("accent", mark)}${plain.slice(mark.length)}`.replace(
           FREE_LABEL,

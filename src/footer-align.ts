@@ -13,7 +13,10 @@ const MIN_GAP = 2;
 const MIN_CWD = 8; // below this the cwd is unreadable; put the status on its own line instead
 const MIN_FOLDER = 16; // next to the model, a folder cut shorter than this is dropped
 const CREDITS_STATUS_KEY = "freepi-credits"; // pi-ads METER_STATUS_KEY
-const CONTEXT_SHOWN_AT = 50; // percent; below this the context meter is noise
+// Percent from which the context meter shows. It used to be 50, which on an 850k-token model hides
+// the meter until ~425k tokens (and on 1M+ models even later): users hit "conversation is too long"
+// with no warning. Show it from the first percent; 0/unknown stays hidden so a fresh session is clean.
+const CONTEXT_SHOWN_AT = 1;
 const LEADING_SGR = /^(?:\x1b\[[0-9;]*m)+/;
 const dim = (s: string) => `\x1b[2m${s}\x1b[22m`;
 
@@ -408,15 +411,37 @@ export function createLineClamp(max = CLAMP_CACHE_MAX, clampOne: (lines: string[
  * Guard for lines free-pi does not own. pi's renderer throws "Rendered line N exceeds terminal width" and
  * ends the session when a line is a column too wide (wide characters, emoji or tabs in tool or HTML output).
  * Wrapping the section containers' render keeps that to a cut line.
+ *
+ * Idempotent: already-wrapped containers carry `clampsWidth` and are skipped, and each call re-scans the
+ * mode for `*Container` fields, so containers pi creates after install (fullscreen roots, future layout
+ * containers) are picked up by the next call. The known list includes the fullscreen `documentContainer`
+ * and the viewport `fullscreenLayoutRoot`, which used to rely only on their children being guarded.
  */
 export function installWidthGuard(mode: object): void {
   const m = mode as unknown as Record<string, Renderable | undefined>;
-  for (const k of ["headerContainer", "loadedResourcesContainer", "chatContainer", "pendingMessagesContainer", "statusContainer", "widgetContainerAbove", "editorContainer", "widgetContainerBelow", "footerContainer"]) {
+  const keys = new Set([
+    "documentContainer",
+    "fullscreenLayoutRoot",
+    "headerContainer",
+    "loadedResourcesContainer",
+    "chatContainer",
+    "pendingMessagesContainer",
+    "statusContainer",
+    "widgetContainerAbove",
+    "editorContainer",
+    "widgetContainerBelow",
+    "footerContainer",
+  ]);
+  for (const k of Object.keys(m)) if (k.endsWith("Container")) keys.add(k);
+  for (const k of keys) {
     const c = m[k];
-    if (!c || (c.render as { clampsWidth?: boolean }).clampsWidth) continue; // the chat clamps each child once (retry-failed-line.ts)
+    if (!c || typeof c.render !== "function") continue;
+    if ((c.render as { clampsWidth?: boolean }).clampsWidth) continue; // already guarded; the chat clamps each child once (retry-failed-line.ts)
     const render = c.render.bind(c);
     const { clamp } = createLineClamp();
-    c.render = (w: number) => clamp(render(w), w);
+    const clamped = (w: number) => clamp(render(w), w);
+    (clamped as { clampsWidth?: boolean }).clampsWidth = true;
+    c.render = clamped;
   }
 }
 

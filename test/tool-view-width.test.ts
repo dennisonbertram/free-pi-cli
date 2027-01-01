@@ -17,6 +17,15 @@ test("wrapByWidth keeps every character of a plain URL", () => {
   expect(wrapByWidth(url, 30).join("")).toBe(url);
 });
 
+test("a compact row whose one-line summary is all CJK stays within the width (columns, not JS length)", () => {
+  // 70 wide characters = 140 columns: a JS-length check would pass it through as 70 < 100.
+  for (const w of [40, 76, 120]) {
+    for (const l of component([{ text: "漢".repeat(70), error: false }], theme, 2).render(w)) {
+      expect(visibleWidth(l)).toBeLessThanOrEqual(w);
+    }
+  }
+});
+
 test("a compact row (non-raw) is truncated to the width", () => {
   for (const w of [10, 76]) {
     for (const l of component([{ text: "✓ Ran " + "🔥".repeat(100), error: false }], theme, 2).render(w)) expect(visibleWidth(l)).toBeLessThanOrEqual(w);
@@ -32,6 +41,29 @@ test("installWidthGuard cuts an over-wide line in a pi container and leaves imag
   expect(visibleWidth(out[0]!)).toBeLessThanOrEqual(10);
   expect(out[1]).toBe("ok");
   expect(out[2]).toBe(img);
+  // idempotent: a second install does not wrap the same container again
+  const once = mode.chatContainer.render;
+  installWidthGuard(mode);
+  expect(mode.chatContainer.render).toBe(once);
+});
+
+test("installWidthGuard also guards fullscreen roots and unknown *Container fields, including ones added later", async () => {
+  const { installWidthGuard } = await import("../src/footer-align");
+  const wide = "漢".repeat(40);
+  const mode: Record<string, unknown> = {
+    documentContainer: { render: () => [wide] },
+    fullscreenLayoutRoot: { render: () => [wide] },
+    customContainer: { render: () => [wide] },
+  };
+  installWidthGuard(mode);
+  for (const k of ["documentContainer", "fullscreenLayoutRoot", "customContainer"]) {
+    const out = (mode[k] as { render(w: number): string[] }).render(10);
+    expect(visibleWidth(out[0]!), k).toBeLessThanOrEqual(10);
+  }
+  // a container pi creates after install is picked up by the next scan
+  mode.lateContainer = { render: () => [wide] };
+  installWidthGuard(mode);
+  expect(visibleWidth((mode.lateContainer as { render(w: number): string[] }).render(10)[0]!)).toBeLessThanOrEqual(10);
 });
 
 test("wrapByWidth drops ANSI color and OSC 8 sequences instead of showing their payload", () => {

@@ -57,6 +57,12 @@ describe("/redeem", () => {
     expect(notes).toEqual([{ msg: "Added 10,000 credits. You now have 12,500 credits.", type: "info" }]);
   });
 
+  test("success with a sentence from the server (credit locked to a model) shows that sentence", async () => {
+    const message = "Added 5,000 credits for Ultra Private. They work on Ultra Private only and last 3 days.";
+    const { notes } = await redeemWith("ULTRAPRIVATE", () => Response.json({ ok: true, credits_added: 5000, balance: 5000, message }));
+    expect(notes).toEqual([{ msg: message, type: "info" }]);
+  });
+
   test("trims the pasted code", async () => {
     const { calls } = await redeemWith("  FREEPI-ABCD-2345  ", () => Response.json({ ok: true, credits_added: 1, balance: 1 }));
     expect(JSON.parse(String(calls[0]!.init?.body))).toEqual({ code: "FREEPI-ABCD-2345" });

@@ -375,6 +375,8 @@ export const MeResponseSchema = z.object({
   refill_at: z.string().optional(),
   lane: UsageLaneSchema.optional(),
   bonus_credits: z.number().optional(),
+  /** Credit locked to one model, in no other balance. Absent when there is none. */
+  model_credits: z.array(z.object({ model_id: z.string(), model_name: z.string(), credits: z.number(), expires_at: z.string().nullable() })).optional(),
   /** Remaining promotional wallet (return bonuses + referral one-shots). Older CLIs ignore it. */
   bonus_wallet_credits: z.number().optional(),
   /** Credit tiers: premium credits = bought + gifted (never reset). Display-only; absent on old servers. */
@@ -425,6 +427,8 @@ export const MeResponseSchema = z.object({
 export type MeResponse = z.infer<typeof MeResponseSchema>;
 
 export const MeStatsResponseSchema = z.object({
+  /** Credit locked to one model, in no other balance. Absent when there is none. */
+  model_credits: z.array(z.object({ model_id: z.string(), model_name: z.string(), credits: z.number(), expires_at: z.string().nullable() })).optional(),
   user_id: z.string(),
   handle: z.string(),
   /** Signed-in account's verified email when present on a user's own session token. Absent on old servers, guests, or delegated tokens. */
@@ -767,6 +771,8 @@ export type HealthDeepResponse = z.infer<typeof HealthDeepResponseSchema>;
 export const RedeemResponseSchema = z.object({
   ok: z.literal(true),
   credits_added: z.number().int(),
+  /** Set when the numbers need explaining: credit locked to a model. */
+  message: z.string().optional(),
   balance: z.number().int(),
 });
 export type RedeemResponse = z.infer<typeof RedeemResponseSchema>;
@@ -966,7 +972,7 @@ export type AccountStatsWallet = {
   premium_expires_at: string;
 };
 // POST /internal/account-redeem: 200 {ok, credits_added}; errors {code: bad_request|no_account|unauthorized} or the /me/redeem codes.
-export type AccountRedeemResponse = { ok: true; credits_added: number; balance: number | null };
+export type AccountRedeemResponse = { ok: true; credits_added: number; balance: number | null; /** Set when the numbers need explaining: credit locked to a model. */ message?: string };
 
 // ---- create_video: paid Fal AI video jobs, charged to premium credit only ----
 // The contract (docs/plans/2026-11-23-create-video/contract.md) is fixed; both PRs implement it.

@@ -39,6 +39,7 @@ export async function redeemCode(opts: RedeemOptions, rawCode: string): Promise<
       | { ok?: unknown; credits_added?: unknown; balance?: unknown; code?: unknown; message?: unknown }
       | undefined;
     if (res.ok && body?.ok === true && typeof body.credits_added === "number" && typeof body.balance === "number") {
+      if (typeof body.message === "string" && body.message) return { text: body.message, type: "info" };
       const n = (v: number) => v.toLocaleString("en-US");
       return { text: `Added ${n(body.credits_added)} credits. You now have ${n(body.balance)} credits.`, type: "info" };
     }

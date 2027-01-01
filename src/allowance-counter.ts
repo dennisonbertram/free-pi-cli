@@ -27,6 +27,8 @@ export interface AllowanceSnapshot {
   premium?: number;
   regularWallet?: number;
   getLine?: string;
+  /** Credits locked to one model, by model id: they pay for that model and nothing else. */
+  modelCredits?: Record<string, number>;
 }
 
 let cached: AllowanceSnapshot | undefined;
@@ -70,6 +72,7 @@ export function updateAllowanceCache(input: {
   premium_credits?: unknown;
   premium_get_line?: unknown;
   regular_wallet_credits?: unknown;
+  model_credits?: unknown;
 }): AllowanceSnapshot | undefined {
   if (typeof input.remaining_credits_today !== "number" || typeof input.allowance_credits !== "number") {
     return cached;
@@ -88,7 +91,11 @@ export function updateAllowanceCache(input: {
           : undefined;
   const lane: UsageLane | undefined =
     input.lane === "standard" || input.lane === "fallback" || input.lane === "wait" ? input.lane : undefined;
+  const modelCredits: Record<string, number> = {};
+  for (const m of Array.isArray(input.model_credits) ? (input.model_credits as Array<{ model_id?: unknown; credits?: unknown } | null>) : [])
+    if (typeof m?.model_id === "string" && typeof m.credits === "number") modelCredits[m.model_id] = (modelCredits[m.model_id] ?? 0) + m.credits;
   cached = {
+    ...(Object.keys(modelCredits).length > 0 ? { modelCredits } : {}),
     remaining: input.remaining_credits_today,
     allowance: input.allowance_credits,
     refillAt: refill,

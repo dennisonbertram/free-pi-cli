@@ -45,6 +45,8 @@ export interface PickerBalances {
   refillAt?: Date;
   /** Owner accounts: nothing is billed, so nothing is locked. */
   unlimited?: boolean;
+  /** Credits locked to one model, by model id. */
+  models?: Record<string, number>;
 }
 
 export const CACHED_LIST_PICKER_NOTICE = "Using cached model list (server unreachable); prices may have changed.";
@@ -140,12 +142,13 @@ export function balancesFrom(s: AllowanceSnapshot | undefined): PickerBalances |
     premium: s.premium ?? s.bonusCredits ?? s.boughtCredits ?? 0,
     ...(s.refillAt ? { refillAt: s.refillAt } : {}),
     ...(s.ownerUnlimited ? { unlimited: true } : {}),
+    ...(s.modelCredits ? { models: s.modelCredits } : {}),
   };
 }
 
 export function canUse(e: PickerEntry | undefined, b: PickerBalances | undefined, now = Date.now()): boolean {
   if (e?.unavailable) return false;
-  if (!b || b.unlimited) return true;
+  if (!b || b.unlimited || (e && (b.models?.[e.id] ?? 0) > 0)) return true;
   const g = pickerGroupOf(e, now);
   if (g === "free") return b.free > 0 || b.premium > 0;
   return g === "credit_only" || g === "private" ? b.premium > 0 : true;
@@ -262,6 +265,7 @@ export function pickerCard(e: PickerEntry | undefined, b: PickerBalances | undef
         return `Uses your free credits.${spends}${busy}`;
       case "private":
       case "credit_only":
+        if (wallet?.models?.[e.id]) return `Uses your ${n(wallet.models[e.id]!)} credits for this model first.${spends}${busy}`;
         return wallet && wallet.premium <= 0 ? `Needs premium credits. You have ${n(wallet.premium)}.` : `Uses your premium credits.${spends}${busy}`;
       default:
         return "";

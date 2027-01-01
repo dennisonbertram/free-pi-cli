@@ -70,6 +70,10 @@ describe("what you can use", () => {
   const paid = CATALOG[0]!;
   test("follows the balances; nothing is locked when they are not known", () => {
     expect([canUse(free, NONE), canUse(paid, NONE)]).toEqual([true, false]);
+    // Credit locked to one model opens that model and no other.
+    const locked = { ...NONE, models: { [paid.id]: 5000 } };
+    expect([canUse(paid, locked), canUse({ ...paid, id: "another" }, locked)]).toEqual([true, false]);
+    expect(pickerCard(paid, locked, { now: NOW }).body.join(" ")).toContain("Uses your 5,000 credits for this model first.");
     expect([canUse(free, { free: 0, premium: 0 }), canUse(free, { free: 0, premium: 5 }), canUse(paid, { free: 0, premium: 5 })]).toEqual([false, true, true]);
     expect([canUse(paid, undefined), canUse(paid, { free: 0, premium: 0, unlimited: true })]).toEqual([true, true]);
     expect(canUse({ ...free, unavailable: true }, undefined)).toBe(false);

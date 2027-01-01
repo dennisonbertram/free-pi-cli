@@ -815,9 +815,9 @@ describe("startGuestSession — /auth/guest is not idempotent", () => {
       const timeoutSpy = spyOn(AbortSignal, "timeout").mockImplementation((_ms: number) => realTimeout(20));
       let calls = 0;
       const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
-        ((_u: unknown, init?: RequestInit) =>
+        ((u: unknown, init?: RequestInit) =>
           new Promise<Response>((_resolve, reject) => {
-            calls++;
+            if (String(u).endsWith("/auth/guest")) calls++; // a late request from an earlier test also lands on this global stub
             init?.signal?.addEventListener("abort", () => reject((init.signal as AbortSignal).reason), { once: true });
           })) as unknown as typeof fetch,
       );

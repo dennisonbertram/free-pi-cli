@@ -189,7 +189,7 @@
     "test/atomic-rename.test.ts": "7047168e6cb73acd578b4ff2fe3fcfac3bda8a448dc207174cbabb71870fd415",
     "test/attribution.test.ts": "061c1451da18b56356193351af7c61f2585bfdbd01e7ac63eb7ad408be8ffc60",
     "test/audio-card.test.ts": "be19cb4ca6bab949711b1a3773ad0780d7a06ce2848d211b4d860ccba9506d20",
-    "test/auth-flow.test.ts": "9db437c2ea0b23d92db8e70429157c7d07c06fbff3bb87f77fe86b14173669df",
+    "test/auth-flow.test.ts": "f00b110e99c4b80de3df37aa6f9107260fb221fe37dd1b1480f3de92f2d2da81",
     "test/bg-shell.test.ts": "70073792447c81d7feac897e8eebd5940fa93f77dde9af360dfe7b5df22c5167",
     "test/big-turn-handler.test.ts": "4686b82a5da7199eead44b01d6c2dfe3e3663b66dbc9159e10eedb1de88bae02",
     "test/big-turn.test.ts": "9aecb146d3ed755e283b40c0cca945d0469262f342b4297aae911781d5a00755",

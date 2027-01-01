@@ -165,6 +165,21 @@ describe("automatic compaction whose summary hits the output token cap", () => {
     expect(t.notices.some((n) => /chunked summary/i.test(n.message))).toBe(true);
   });
 
+  test("fallback summary calls are budgeted and not retried with pi's full policy per stage", async () => {
+    // Primary hits the output cap; every fallback attempt then fails with a retryable 500.
+    const failures = Array.from({ length: 20 }, () => ({ status: 500, body: { error: { message: "upstream error", type: "server_error" } } }));
+    const t = await setup([{ finish: "length", text: "" }, ...failures]);
+    await (t.session as any)._runAutoCompaction("threshold", false);
+    await t.waitFor(() => t.compactionEntries().length > 0);
+    await Bun.sleep(150);
+
+    const entries = t.compactionEntries();
+    expect(entries).toHaveLength(1);
+    // primary (1) + stage 1 capped to 1 retry (2) + first chunk capped to 1 retry (2) = 5, then deterministic checkpoint.
+    expect(t.requests.length).toBeLessThanOrEqual(1 + 2 * 2);
+    expect((entries[0] as { summary: string }).summary).toContain("## Checkpoint");
+  });
+
   test("falls back to deterministic checkpoint dropping oldest messages when all summary calls return empty", async () => {
     const t = await setup([
       { finish: "length", text: "" },

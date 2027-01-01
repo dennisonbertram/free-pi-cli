@@ -224,6 +224,29 @@ async function realJsonFiles(dir: string): Promise<string[]> {
 
 type SqliteReader = { all: (sql: string, params?: unknown[]) => unknown[]; close: () => void };
 
+/**
+ * Runs `load` while dropping Node's "SQLite is an experimental feature" ExperimentalWarning.
+ * Node 22.x (still allowed by engines: >=22.19.0) prints it on first require; since the startup
+ * import hint opens opencode.db on every launch when it exists, every launch printed it (#65).
+ * Node 24.24 no longer warns. Every other warning is forwarded unchanged, and the real
+ * emitWarning is restored synchronously right after the load.
+ */
+export function withoutNodeSqliteExperimentalWarning<T>(load: () => T): T {
+  const original = process.emitWarning;
+  process.emitWarning = function (warning: string | Error, ...args: unknown[]) {
+    const text = typeof warning === "string" ? warning : (warning?.message ?? "");
+    const first = args[0];
+    const type = typeof first === "string" ? first : (first as { type?: string } | undefined)?.type;
+    if (type === "ExperimentalWarning" && /sqlite/i.test(text)) return;
+    return (original as (...a: unknown[]) => void).call(process, warning, ...args);
+  } as typeof process.emitWarning;
+  try {
+    return load();
+  } finally {
+    process.emitWarning = original;
+  }
+}
+
 function openSqliteReadonly(path: string): SqliteReader | undefined {
   try {
     if (typeof Bun !== "undefined") {
@@ -246,7 +269,7 @@ function openSqliteReadonly(path: string): SqliteReader | undefined {
     }
   } catch {}
   try {
-    const { DatabaseSync } = require("node:sqlite") as {
+    const { DatabaseSync } = withoutNodeSqliteExperimentalWarning(() => require("node:sqlite")) as {
       DatabaseSync: new (p: string, o?: { readOnly?: boolean }) => {
         prepare: (s: string) => { all: (...a: unknown[]) => unknown[] };
         close: () => void;

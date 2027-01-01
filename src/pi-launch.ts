@@ -116,7 +116,8 @@ import { installRetryErrorCollapse, installRetryFailedLine } from "./retry-faile
 import { installTuiPerfGuards } from "./tui-perf";
 import { chatCacheKey, sameKey } from "./chat-cache";
 import { brandMcpSignIn } from "./mcp-command";
-import { decideProjectTrustInteractive, projectTrustForCwd } from "./project-trust";
+import { decideProjectTrust, decideProjectTrustInteractive, projectTrustForCwd } from "./project-trust";
+import { runHeadless, type HeadlessResult } from "./print-mode";
 import { formatLowAllowanceCard, suppressCardOnAllowanceMismatch, reportRefillCardShown, type RefillCardSession } from "./refill-card";
 import { getAllowanceCache, onAllowanceChange, updateAllowanceCache } from "./allowance-counter";
 import { createSecretShieldExtension } from "./secret-shield-ext";
@@ -252,6 +253,8 @@ export interface LaunchOptions {
   clearSessionAndSelectModel?: (targetModel: unknown, clearedNotice?: string) => Promise<boolean>;
   /** Refuses model requests that would carry private history elsewhere (launchPi sets it). */
   privateGate?: PrivateGate;
+  /** One-shot non-interactive mode: run this prompt once and exit. */
+  print?: { prompt: string; json: boolean };
 }
 
 /** The models to register + scope the picker to: the server catalog when it
@@ -1651,7 +1654,7 @@ export function installPiPatches(mode: object, p: InstallPiPatchesOptions): void
   if (p.bottomPin) installBottomPin(mode);
 }
 
-export async function launchPi(opts: LaunchOptions): Promise<string> {
+export async function launchPi(opts: LaunchOptions): Promise<string | HeadlessResult> {
   await brandMcpSignIn();
   installSessionResilience();
   const cwd = process.cwd();
@@ -1717,7 +1720,13 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
   const directTimpBridge =
     directTimpModelsFor().length > 0 ? await startDirectTimpBridge({ sessionId }) : undefined;
   launchOpts.directTimpBridge = directTimpBridge;
-  const projectTrusted = await decideProjectTrustInteractive(cwd, opts.agentDir);
+  const projectTrusted = opts.print
+    ? await decideProjectTrust(cwd, opts.agentDir, {
+        stdinIsTTY: false,
+        log: (message) => console.error(message),
+        askLine: async () => "n",
+      })
+    : await decideProjectTrustInteractive(cwd, opts.agentDir);
   let runtimeRef:
     | {
         newSession: (options?: {
@@ -1794,6 +1803,15 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     sessionManager: sm,
   });
   runtimeRef = runtime as unknown as typeof runtimeRef;
+
+  if (opts.print) {
+    try {
+      return await runHeadless(runtime, { prompt: opts.print.prompt, json: opts.print.json });
+    } finally {
+      await timpProxy?.close();
+      await directTimpBridge?.close();
+    }
+  }
 
   const mode = new InteractiveMode(runtime, interactiveModeOptions(opts));
   // Start from a clean screen (after the first-run terms and the folder-trust prompt), like Claude Code.

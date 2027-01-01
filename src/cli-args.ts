@@ -70,6 +70,20 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
         i += 1;
         continue;
       }
+      if (arg === "-p" || arg === "--print") {
+        const value = argv[i + 1];
+        if (value !== undefined && !value.startsWith("--")) i += 1;
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith("-p=") || arg.startsWith("--print=")) {
+        i += 1;
+        continue;
+      }
+      if (arg === "--json") {
+        i += 1;
+        continue;
+      }
       return { kind: "unknown", arg };
     }
     return { kind: "run" };

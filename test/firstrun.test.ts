@@ -1229,7 +1229,7 @@ describe("stored credential issuer at startup", () => {
 describe("a rejected stored login on a scripted run", () => {
   test.each([
     ["a positional prompt", ["node", "free-pi-cli", "fix the bug"]],
-    ["print mode", ["node", "free-pi-cli", "--print"]],
+    ["print mode", ["node", "free-pi-cli", "--print", "fix the bug"]],
   ])(
     "%s exits with the sign-in message instead of minting a guest over the stored credential",
     async (_label, argv) => {

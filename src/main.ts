@@ -10,6 +10,7 @@ import { readOneKeypress } from "./resume-on-launch";
 import { prepareSwitchInOffer, SWITCH_IN_EXPERIMENT } from "./switch-in";
 import { maybeTip } from "./tips";
 import { HELP_TEXT, parseCliArgs, versionLine } from "./cli-args";
+import { parsePrintRequest } from "./print-args";
 import { readAutoUpdate } from "./cli-config";
 import { clearJwt, loadCredentials } from "./credentials";
 import { resolveBaseUrl } from "./env";
@@ -103,6 +104,8 @@ async function main(): Promise<void> {
   }
 
   const baseUrl = resolveBaseUrl();
+  const printRequested = parsePrintRequest(process.argv.slice(2)).requested;
+  const log = printRequested ? (message: string) => console.error(message) : (message: string) => console.log(message);
   const code = await run({
     baseUrl,
     prepareImport: ({ source, jwt, model }) =>
@@ -155,14 +158,14 @@ async function main(): Promise<void> {
     credentialsPath: getCredentialsPath(agentDir),
     promptConsent: promptConsentInteractive,
     promptSecretShield:
-      process.stdin.isTTY && process.stdout.isTTY && !process.env.CI
+      !printRequested && process.stdin.isTTY && process.stdout.isTTY && !process.env.CI
         ? promptSecretShieldInteractive
         : undefined,
     openBrowser,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     launchPi,
     fetchVideoCatalog: (baseUrl, jwt) => fetchVideoCatalog({ baseUrl, getToken: () => jwt }),
-    log: (message) => console.log(message),
+    log,
     checkClientVersion: (baseUrl, cliVersion, jwt) => checkClientVersion(baseUrl, cliVersion, fetch, jwt),
     startGravityPixel: (jwt) => startGravityPixel(jwt, join(dirname(agentDir), "gravity")),
     relaunchLatest: (latest, onSkip, opts) =>

@@ -152,7 +152,7 @@ describe("returning guest with a valid stored token", () => {
   test.each([
     ["no TTY", { tty: false }],
     ["a prompt on the command line", { argv: ["fix the bug"] }],
-    ["print mode", { argv: ["-p"] }],
+    ["print mode", { argv: ["-p", "hi"] }],
   ])("is skipped with %s", async (_name, extra) => {
     const r = await startup({ storedToken: GUEST_TOKEN, choice: "signin", ...extra });
     expect(r.prompts).toBe(0);

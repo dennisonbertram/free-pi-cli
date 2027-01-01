@@ -32,7 +32,9 @@ import { DEFAULT_BASE_URL } from "./env";
 import { reportExperiment } from "./experiment-telemetry";
 import { redactSecrets } from "./import-sessions";
 import { sourceAskedPath } from "./source-question";
-import { CONSENT_VERSION, hasCurrentConsentReceipt, REPROMPT_CONSENT_TEXT, saveConsentReceipt } from "./consent";
+import { CONSENT_VERSION, hasCurrentConsentReceipt, NON_INTERACTIVE_CONSENT_TEXT, REPROMPT_CONSENT_TEXT, saveConsentReceipt } from "./consent";
+import { parsePrintRequest } from "./print-args";
+import { isHeadlessResult, readStdinPrompt, type HeadlessResult } from "./print-mode";
 import { emphasize, runLoginAuto, signedInLine, GUEST_REFUSAL_LINE, LOGIN_DENIED_LINE, LOGIN_REWARD_LINE, LOGIN_TIMEOUT_LINE } from "./login-ux";
 import { formatGuestBonusBox, isHandoffTreatment, LOGIN_VALUE_LINE } from "./guest-handoff";
 import { clearPendingLogin, FINISH_SIGNIN_LINE, loadPendingLogin } from "./pending-login";
@@ -95,7 +97,7 @@ export interface RunDeps {
   /** Best-effort browser open; must never throw. May return (or resolve) false when the open failed. */
   openBrowser: (url: string) => unknown;
   sleep: (ms: number) => Promise<void>;
-  launchPi: (opts: LaunchOptions) => Promise<string | void>;
+  launchPi: (opts: LaunchOptions) => Promise<string | void | HeadlessResult>;
   log: (message: string) => void;
   /**
    * Startup update check. Injectable so tests can stub it, mirroring
@@ -176,6 +178,8 @@ export interface RunDeps {
   promptSecretShield?: () => Promise<"enable" | "disable" | "aborted">;
   /** Optional path override for ~/.free-pi/config.json (used in tests). */
   configPath?: string;
+  /** Test seam for reading the prompt piped to `-p -`. */
+  readStdinPrompt?: () => Promise<string>;
   /**
    * Subscribe to SIGTERM/SIGHUP for the 426 handoff abort. Returns unsubscribe.
    * Default: process prependListener. Tests inject a bus — never emit SIGTERM on
@@ -324,6 +328,8 @@ async function loginFlow(
 export const SIGNIN_UNFINISHED_LINE = "Sign-in didn't finish. Run npx -y free-pi-cli@latest again when you're ready.";
 export const SIGNIN_NEEDS_TERMINAL_LINE =
   "Your Freepi sign-in has expired and this run can't prompt. Run Freepi interactively to sign in.";
+export const PRINT_NEEDS_SIGNIN_LINE =
+  "Not signed in. Run `npx -y free-pi-cli@latest` in a terminal once to sign in; then -p/--print works.";
 
 /** Pre-TUI end of a sign-in the user cancelled or let time out. */
 function loginEndLine(err: unknown): string {
@@ -573,6 +579,22 @@ async function stampIssuer(credentialsPath: string, token: string, issuer: strin
 }
 
 export async function run(deps: RunDeps, argv: readonly string[] = process.argv): Promise<number> {
+  const printRequest = parsePrintRequest(argv);
+  if (printRequest.error) {
+    deps.log(printRequest.error);
+    return 1;
+  }
+  let printPrompt: string | undefined;
+  if (printRequest.requested) {
+    const fromStdin = printRequest.prompt === "-";
+    printPrompt = fromStdin
+      ? await (deps.readStdinPrompt ?? readStdinPrompt)().then((text) => text.trim())
+      : printRequest.prompt;
+    if (!printPrompt) {
+      deps.log(fromStdin ? "No prompt on stdin." : "Prompt is empty.");
+      return 1;
+    }
+  }
   const resumeFlags = parseResumeFlags(argv);
   if (resumeFlags.sessionError) {
     deps.log(resumeFlags.sessionError);
@@ -620,6 +642,10 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
 
   let jwt = stored?.token ?? null;
   const hadJwt = Boolean(jwt);
+  if (printRequest.requested && !jwt) {
+    deps.log(PRINT_NEEDS_SIGNIN_LINE);
+    return 1;
+  }
 
   // Startup results (guest trial line and bonus code, --redeem outcome, notices, hints) are queued and shown
   // inside the TUI under the header, because the TUI clears the screen. Before an early exit they print as before.
@@ -666,7 +692,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
 
   const interactive = deps.stdinIsTTY ?? process.stdin.isTTY === true;
   /** Startup sign-in offers never block a scripted run: no TTY, a prompt on the command line, or print mode. */
-  const canPrompt = interactive && !resumeFlags.hasPrompt && !argv.some((a) => a === "-p" || a === "--print");
+  const canPrompt = interactive && !resumeFlags.hasPrompt && !printRequest.requested;
   // Prefetch the local importable-session scan in parallel with /me and the resume prompt so returning launches
   // do not pay a ~300ms disk scan sequentially after the user presses Y/Enter.
   const prefetchImportable =
@@ -721,6 +747,10 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       // Declining asks again next startup (nothing is remembered locally).
       consentCurrent = serverConsent === CONSENT_VERSION;
       if (serverConsent !== undefined && serverConsent !== CONSENT_VERSION) {
+        if (printRequest.requested) {
+          deps.log(NON_INTERACTIVE_CONSENT_TEXT);
+          return 1;
+        }
         if (!(await promptConsent(REPROMPT_CONSENT_TEXT))) {
           // A non-interactive run already got the "needs a terminal" text from the prompt and did not run: exit 1.
           if (!interactive) return 1;
@@ -764,6 +794,10 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   }
 
   if (!jwt) {
+    if (printRequest.requested) {
+      deps.log(SIGNIN_NEEDS_TERMINAL_LINE);
+      return 1;
+    }
     // A rejected sign-in is still on disk and this run cannot prompt (no TTY, a positional prompt, or
     // --print): minting a guest over it would strand the account behind a guest identity. Tell the
     // user to sign in interactively instead.
@@ -1015,7 +1049,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   // load the local 0o600 vault so API keys, private keys & seed phrases stay off the wire.
   const shieldConfigPath = deps.configPath ?? getConfigPath();
   let shieldEnabled = readSecretShield(shieldConfigPath);
-  if (shieldEnabled === undefined && deps.promptSecretShield) {
+  if (shieldEnabled === undefined && deps.promptSecretShield && !printRequest.requested) {
     const choice = await deps.promptSecretShield();
     if (choice === "aborted") return 130;
     shieldEnabled = choice === "enable";
@@ -1090,7 +1124,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
     !resumeFlags.hasPrompt &&
     !importFlag.requested &&
     variant === "treatment" &&
-    interactive
+    canPrompt
   ) {
     const latest = await lookupLatest(process.cwd(), deps.agentDir);
     const now = deps.now?.() ?? new Date();
@@ -1305,6 +1339,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
 
   let finalSessionId: string | void | undefined;
   let launchError: unknown | undefined;
+  let headlessExit: number | undefined;
   try {
     const launched = deps.launchPi({
       baseUrl: deps.baseUrl,
@@ -1353,6 +1388,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       ...(prefetchVideoModels ? { videoModelsPromise: prefetchVideoModels } : {}),
       ...(askSource ? { askSource } : {}),
       ...(canPrompt && !introSkipped() ? { showSecondTaskHint: true } : {}),
+      ...(printPrompt ? { print: { prompt: printPrompt, json: printRequest.json } } : {}),
     }).then(
       (id) => ({ kind: "returned" as const, id }),
       (err: unknown) => ({ kind: "threw" as const, err }),
@@ -1361,8 +1397,14 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       launched,
       tuiExited.then((code) => ({ kind: "exited" as const, code })),
     ]);
-    if (raced.kind === "returned") finalSessionId = raced.id;
-    else if (raced.kind === "threw") launchError = raced.err;
+    if (raced.kind === "returned") {
+      if (isHeadlessResult(raced.id)) {
+        headlessExit = raced.id.exitCode;
+        finalSessionId = raced.id.sessionId;
+      } else {
+        finalSessionId = raced.id;
+      }
+    } else if (raced.kind === "threw") launchError = raced.err;
   } finally {
     noteTuiExit = undefined;
     popExitHijack();
@@ -1415,6 +1457,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
     if (updateResumeAttempted) reportUpdateResume(deps, jwt, "relaunch_crash");
     throw launchError;
   }
+  if (headlessExit !== undefined) return headlessExit;
 
   const endRefill = await fetchRefillStats(deps.baseUrl, jwt).catch(() => undefined);
   const exitCard = formatExitRefillCard(refillSession, endRefill);

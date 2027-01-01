@@ -367,13 +367,13 @@ describe("run() mid-session 426 relaunch handoff", () => {
             return 7;
           },
         },
-        ["node", "free-pi-cli", "--print"],
+        ["node", "free-pi-cli", "--print", "fix the bug"],
       );
       expect(code).toBe(7);
       expect(relaunch).toEqual([
         {
           latest: "0.9.1",
-          argv: ["--print", "--session", "sess-42"],
+          argv: ["--print", "fix the bug", "--session", "sess-42"],
           extraEnv: { [UPDATE_RESUME_ATTEMPTED_ENV]: "1" },
         },
       ]);

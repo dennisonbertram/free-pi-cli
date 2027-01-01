@@ -162,7 +162,7 @@ describe("run() import wiring", () => {
   test.each([
     ["not a TTY", { stdinIsTTY: false }, ["node", "cli"]],
     ["a prompt was passed", {}, ["node", "cli", "fix the bug"]],
-    ["print mode", {}, ["node", "cli", "-p"]],
+    ["print mode", {}, ["node", "cli", "-p", "hi"]],
     ["resuming", {}, ["node", "cli", "--continue"]],
     ["a new session was requested", {}, ["node", "cli", "--new"]],
     ["an import was requested", {}, ["node", "cli", "--import"]],
@@ -216,7 +216,7 @@ describe("run() startup tip wiring", () => {
   test.each([
     ["not a TTY", { stdinIsTTY: false }, ["node", "cli"]],
     ["a prompt was passed", {}, ["node", "cli", "fix it"]],
-    ["print mode", {}, ["node", "cli", "-p"]],
+    ["print mode", {}, ["node", "cli", "-p", "hi"]],
   ] as const)("no tip when %s", async (_n, extra, argv) => {
     const s = setup();
     await saveJwt(s.credentialsPath, "jwt", { issuer: s.deps.baseUrl });

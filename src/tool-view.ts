@@ -107,6 +107,12 @@ export function callSummary(name: string, args: Record<string, unknown> | undefi
     case "grep":
     case "find":
       return oneLine([str(a.pattern), a.path ? `in ${shortPath(str(a.path))}` : ""].filter(Boolean).join(" "));
+    case "todo": {
+      const action = str(a.action);
+      if (action === "add") return oneLine(str(a.text));
+      if (action === "toggle") return a.id !== undefined ? `#${str(a.id) || String(a.id)}` : "";
+      return action;
+    }
     default: {
       const first = Object.values(a).find((v) => typeof v === "string" && v !== "") as string | undefined;
       return first ? oneLine(first) : "";
@@ -140,6 +146,13 @@ function doneNote(name: string, args: Record<string, unknown> | undefined, resul
     const added = lines.filter((l) => l.startsWith("+") && !l.startsWith("+++")).length;
     const removed = lines.filter((l) => l.startsWith("-") && !l.startsWith("---")).length;
     if (diff) parts.push(`+${added} −${removed}`);
+  } else if (name === "todo") {
+    const details = result?.details as { action?: unknown; todos?: unknown } | undefined;
+    if (details?.action === "clear") parts.push("cleared");
+    else if (Array.isArray(details?.todos)) {
+      const list = details.todos as Array<{ done?: unknown }>;
+      parts.push(`${list.filter((t) => t.done === true).length}/${list.length} done`);
+    }
   } else if (name === "write") {
     parts.push(plural(lineCount(str(args?.content)), "line"));
   }

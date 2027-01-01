@@ -12,6 +12,21 @@ test("a URL row wraps by terminal columns: wide characters, emoji and tabs never
   }
 });
 
+test("compact todo rows name the action and show progress instead of 'Todo add'", async () => {
+  const { toolLines, callSummary } = await import("../src/tool-view");
+  expect(callSummary("todo", { action: "add", text: "write tests" })).toBe("write tests");
+  expect(callSummary("todo", { action: "toggle", id: 2 })).toBe("#2");
+  const rows = toolLines({
+    name: "todo",
+    args: { action: "toggle", id: 1 },
+    result: {
+      content: [{ type: "text", text: "Todo #1 completed" }],
+      details: { action: "toggle", todos: [{ id: 1, text: "a", done: true }, { id: 2, text: "b", done: false }], nextId: 3 },
+    },
+  });
+  expect(rows[0]!.text).toContain("1/2 done");
+});
+
 test("wrapByWidth keeps every character of a plain URL", () => {
   const url = "https://example.com/" + "a".repeat(100);
   expect(wrapByWidth(url, 30).join("")).toBe(url);

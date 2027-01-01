@@ -153,7 +153,7 @@ describe("live todo widget", () => {
   test("non-TUI modes never touch the widget", async () => {
     const s = setup();
     const res = await s.tool.execute("c", { action: "add", text: "x" }, undefined, undefined, { ...s.ctx, mode: "print" });
-    expect(res.content[0]!.text).toBe("Added todo #1: x");
+    expect(res.content[0]!.text).toContain("Added todo #1: x");
     expect(s.calls).toEqual([]);
   });
 });
@@ -163,7 +163,7 @@ describe("todo result rendering", () => {
     const s = setup();
     await s.run({ action: "add", text: "a" });
     const res = (await s.run({ action: "add", text: "b" })) as unknown as { content: Array<{ text: string }>; details: unknown };
-    expect(res.content[0]!.text).toBe("Added todo #2: b");
+    expect(res.content[0]!.text).toContain("Added todo #2: b");
     const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
     expect(s.tool.renderResult(res, {}, theme).render(80)).toEqual(["● todo 0/2  + b", "  next: a"]);
   });

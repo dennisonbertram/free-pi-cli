@@ -2,6 +2,7 @@ import type { InlineExtension, ModelRoute, ModelRouteRequest } from "@earendil-w
 import { Type } from "typebox";
 import { withoutModelPersistence } from "./default-model";
 import { PROVIDER_NAME } from "./provider";
+import { openTodosFromBranch } from "./todo-tool";
 
 /** Legacy id: still registered so saved settings and sessions resolve, but hidden from the picker. */
 export const FUSION_ID = "fusion";
@@ -275,10 +276,20 @@ export function createFusionExtension(defaultModelId: string, ids: FusionIds = r
       });
       // A text-only planner response would end the turn; continue once. Bounded to once per handoff by a
       // continuation message in the transcript, even if routing falls back to the planner.
-      pi.on("agent_before_settle", (event, ctx) =>
-        isFusion(ctx.model) && event.outcome === "completed" && !alreadyContinued(ctx) && plannerStalled(branchMessages(ctx), ids.planner)
-          ? STALL_CONTINUATION
-          : undefined);
+      pi.on("agent_before_settle", (event, ctx) => {
+        if (!(isFusion(ctx.model) && event.outcome === "completed" && !alreadyContinued(ctx) && plannerStalled(branchMessages(ctx), ids.planner))) return undefined;
+        const open = openTodosFromBranch(ctx.sessionManager.getBranch());
+        if (open.length === 0) return STALL_CONTINUATION;
+        return {
+          continue: true,
+          entries: [
+            {
+              ...STALL_CONTINUATION.entries[0],
+              content: `The plan is recorded. Carry out the unfinished todo items now: ${open.map((t) => `#${t.id} ${t.text}`).join("; ")}. Toggle each done with the todo tool as you finish it, then finish the user's task.`,
+            },
+          ],
+        };
+      });
       for (const id of [FUSION_PICKER_ID, FUSION_ID]) {
         pi.registerVirtualModel<FusionState>({
           provider: PROVIDER_NAME,

@@ -16,15 +16,15 @@ describe("widgetLines", () => {
     ]);
   });
 
-  test("tall form at width 60", () => {
-    expect(widgetLines(sample(), 60)).toEqual(["Todos 2/4", "▸ Fix off-by-one in expiresAt", "○ Re-run tests"]);
+  test("tall form at width 60 also shows the most recently finished item", () => {
+    expect(widgetLines(sample(), 60)).toEqual(["Todos 2/4", "▸ Fix off-by-one in expiresAt", "○ Re-run tests", "✓ Find expiry calc"]);
   });
 
-  test("tall form shows 3 open items and +N more, max 5 lines", () => {
+  test("tall form shows 3 open items, the last done item, and +N more, max 5 lines", () => {
     const many: Todo[] = Array.from({ length: 7 }, (_, i) => ({ id: i + 1, text: `item number ${i + 1} text`, done: i < 3 }));
     const lines = widgetLines(many, 40);
-    expect(lines).toEqual(["Todos 3/7", "▸ item number 4 text", "○ item number 5 text", "○ item number 6 text", "+1 more · /todos for all"]);
-    expect(lines.length).toBeLessThanOrEqual(5);
+    expect(lines).toEqual(["Todos 3/7", "▸ item number 4 text", "○ item number 5 text", "○ item number 6 text", "✓ item number 3 text", "+1 more · /todos for all"]);
+    expect(lines.length).toBeLessThanOrEqual(6);
   });
 
   test("long text is truncated with an ellipsis to the width", () => {

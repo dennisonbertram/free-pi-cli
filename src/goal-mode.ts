@@ -674,7 +674,9 @@ export function registerGoalMode(pi: ExtensionAPI, opts: GoalModeOptions = {}): 
         { value: "status", label: "status", description: "Show current goal progress and budget" },
         { value: "stop", label: "stop", description: "Halt the active goal and print summary" },
       ];
-      return subs.filter((s) => s.value.startsWith(p));
+      // Not the word already typed in full: its suggestion would take the Enter meant to run the command.
+      const left = subs.filter((s) => s.value.startsWith(p) && s.value !== p.trimEnd());
+      return left.length > 0 ? left : null;
     },
     handler: async (args, ctx) => {
       latestCtx = ctx;

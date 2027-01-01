@@ -37,6 +37,8 @@ function wsUrl(baseUrl: string): string {
 }
 
 export function createRemoteExtension(opts: CreateRemoteOptions): InlineExtension {
+  // Outside the factory: pi builds the extension again for the session it switches to.
+  let endedByShutdown = false;
   return {
     name: "free-pi-remote",
     factory(pi: ExtensionAPI) {
@@ -48,6 +50,9 @@ export function createRemoteExtension(opts: CreateRemoteOptions): InlineExtensio
       let compacting = false;
       let allowTurn = false;
       let localDetach = false;
+      /** The server took this attachment at least once: a later failed handshake is an outage, not a refusal. */
+      let wasReady = false;
+      let linked = false;
       let reconnectAttempt = 0;
       let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
       let injectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -130,8 +135,9 @@ export function createRemoteExtension(opts: CreateRemoteOptions): InlineExtensio
         const command = summary.slice(0, 2000);
         const run = async (): Promise<ToolCallEventResult | undefined> => {
           if (!opts.state.remoteTurn) return { block: true, reason: "Remote: turn ended before approval" };
-          if (allowTurn) return undefined;
+          // Before allowTurn: nobody can see or stop the turn while the remote is disconnected.
           if (ws?.readyState !== OPEN) return { block: true, reason: "Remote: disconnected before approval" };
+          if (allowTurn) return undefined;
 
           const id = randomUUID();
           let timer: ReturnType<typeof setTimeout> | undefined;
@@ -168,9 +174,14 @@ export function createRemoteExtension(opts: CreateRemoteOptions): InlineExtensio
       function handle(frame: RemoteServerFrame): void {
         switch (frame.type) {
           case "ready":
+            wasReady = true;
+            linked = frame.linked;
             if (!frame.linked && frame.link_url) {
               notify("Remote: open this link in Telegram to connect your account: " + frame.link_url);
-            } else if (frame.linked) {
+            } else if (!frame.linked) {
+              detach("Remote: couldn't make a Telegram link right now. Wait an hour, then run /remote again.");
+              break;
+            } else {
               notify("Remote is on. Messages you send to the Freepi bot in Telegram go to this session.");
             }
             ctxRef?.ui.setStatus("remote", "remote: on");
@@ -178,6 +189,7 @@ export function createRemoteExtension(opts: CreateRemoteOptions): InlineExtensio
             if (!settled) send({ type: "busy", settled: false });
             break;
           case "prompt": {
+            linked = true; // prompts only come from a linked chat
             if (!settled || compacting) {
               send({ type: "prompt_result", prompt_id: frame.prompt_id, accepted: false, reason: "busy" });
               break;
@@ -239,7 +251,7 @@ export function createRemoteExtension(opts: CreateRemoteOptions): InlineExtensio
             const token = await opts.getToken();
             if (ws !== socket) return;
             socket.send(JSON.stringify({ type: "auth", token }));
-            socket.send(JSON.stringify({ type: "hello", session_id: opts.sessionId, title }));
+            socket.send(JSON.stringify({ type: "hello", session_id: opts.sessionId, title, ...(wasReady ? { reconnect: true } : {}) }));
           } catch {
             socket.close();
           }
@@ -247,16 +259,20 @@ export function createRemoteExtension(opts: CreateRemoteOptions): InlineExtensio
         socket.onerror = () => {
           if (ws !== socket) return;
           // A refused handshake (e.g. 404 when remote is off) errors before the socket ever opens; retrying cannot help.
-          // clearSocket() unsets ws first, so close() re-firing error (Node 22) lands in the guard above.
-          if (!opened) refuse();
-          else socket.close();
+          // Once attached, it is an outage instead (a deploy answers 502, a laptop wakes without Wi-Fi): keep retrying.
+          // ws is unset before either path, so close() re-firing error (Node 22) lands in the guard above.
+          if (opened) socket.close();
+          else if (wasReady) {
+            ws = undefined;
+            retryConnect();
+          } else refuse();
         };
         socket.onclose = (event: { reason?: string }) => {
           if (ws !== socket) return;
           if (event?.reason === "unauthorized") return refuse();
           ws = undefined;
           ctxRef?.ui.setStatus("remote", undefined);
-          cancelQuestion("disconnected");
+          endApprovals("disconnected");
           if (!localDetach) retryConnect();
         };
         socket.onmessage = (event: MessageEvent) => {
@@ -280,7 +296,8 @@ export function createRemoteExtension(opts: CreateRemoteOptions): InlineExtensio
 
       function retryConnect(): void {
         if (localDetach) return;
-        const delays = opts.reconnectDelaysMs ?? [1000, 2000, 5000, 15000, 30000];
+        // About 10 minutes: whoever is on Telegram is away from this keyboard and cannot run /remote again.
+        const delays = opts.reconnectDelaysMs ?? [1000, 2000, 5000, 15000, ...Array<number>(20).fill(30000)];
         if (reconnectAttempt >= delays.length) {
           localDetach = true;
           opts.state.attached = false;
@@ -298,8 +315,12 @@ export function createRemoteExtension(opts: CreateRemoteOptions): InlineExtensio
 
       function attach(ctx: ExtensionContext): void {
         if (ws || reconnectTimer) {
-          notify("Remote is already attached.");
-          return;
+          // Still unlinked: the first link lasts 10 minutes, so reconnect for a fresh one (or to see the new link).
+          if (linked || !wasReady || reconnectTimer) {
+            notify("Remote is already attached.");
+            return;
+          }
+          clearSocket();
         }
         ctxRef = ctx;
         if (opts.isGuest?.()) {
@@ -317,6 +338,8 @@ export function createRemoteExtension(opts: CreateRemoteOptions): InlineExtensio
         compacting = false;
         localDetach = false;
         reconnectAttempt = 0;
+        wasReady = false;
+        linked = false;
         connect();
       }
 
@@ -362,10 +385,19 @@ export function createRemoteExtension(opts: CreateRemoteOptions): InlineExtensio
       pi.on("session_compact_failed", compactionEnded);
       pi.on("session_start", (_event, ctx) => {
         ctxRef = ctx;
+        if (endedByShutdown) notify("Remote is off for this session. Run /remote to attach it.", "warning"); // a warning: /clear's own info line replaces an info
+        endedByShutdown = false;
         if (attachedCwd && ctx.cwd !== attachedCwd) detach();
       });
-      pi.on("session_before_switch", () => detach());
-      pi.on("session_shutdown", () => detach());
+      // Not session_before_switch: a switch can still be cancelled there, and /fork and /reload do not send it.
+      pi.on("session_shutdown", (event) => {
+        endedByShutdown = opts.state.attached && event.reason !== "quit";
+        // pi has already settled the turn: neither its timer nor its marker may reach the next session.
+        clearTimeout(injectTimer);
+        injectTimer = undefined;
+        clearRemoteState();
+        detach();
+      });
       pi.on("input", (event) => {
         if (event.source !== "extension") sendEntry({ kind: "prompt", text: event.text.slice(0, HIVE_MAX_PROMPT_CHARS) });
         return { action: "continue" };

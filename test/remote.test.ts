@@ -22,7 +22,7 @@ type Json = Record<string, any>;
 type Handler = (event: any, ctx: any) => any;
 
 let closes = 0;
-const mode: { reject?: boolean; errorOnClose?: boolean; closeReason?: string } = {};
+const mode: { reject?: boolean; closeAfterReject?: boolean; errorOnClose?: boolean; closeReason?: string } = {};
 function makeFakeWebSocket() {
   const instances: FakeWebSocket[] = [];
   class FakeWebSocket {
@@ -35,7 +35,8 @@ function makeFakeWebSocket() {
     onerror: ((e: unknown) => void) | null = null;
     constructor(public url: string) {
       instances.push(this);
-      if (mode.reject) queueMicrotask(() => this.onerror?.({}));
+      // Node 22 sends only error for a refused handshake; Node 24 sends error, then close.
+      if (mode.reject) queueMicrotask(() => { this.onerror?.({}); if (mode.closeAfterReject) this.onclose?.({}); });
       else queueMicrotask(() => {
         this.readyState = 1;
         this.onopen?.({});
@@ -107,7 +108,7 @@ function setup(options: {
 } = {}) {
   idle = true;
   closes = 0;
-  delete mode.reject; delete mode.errorOnClose; delete mode.closeReason;
+  delete mode.reject; delete mode.closeAfterReject; delete mode.errorOnClose; delete mode.closeReason;
   const ws = makeFakeWebSocket();
   const fake = makeFakePi(options.sendUserMessage);
   const state = { remoteTurn: false, attached: false };
@@ -147,7 +148,7 @@ function setup(options: {
     await until(() => ws.instances.length > 0 && ws.instances[0]!.sent.length >= 2);
     return { sock: ws.instances[0]!, done };
   };
-  return { ...fake, ws, state, noted, statuses, aborts, fetches, ctx, run, emit, attach };
+  return { ...fake, extension, ws, state, noted, statuses, aborts, fetches, ctx, run, emit, attach };
 }
 
 beforeEach(() => { h = setup(); });
@@ -496,5 +497,65 @@ describe("refusals", () => {
     const { sock } = await h.attach();
     sock.close();
     await until(() => h.ws.instances.length === 2);
+  });
+  test.each([false, true])("refused handshakes during an outage are retried once each after attaching (close after error: %p)", async (closeAfter) => {
+    h = setup({ reconnectDelaysMs: [1, 1, 1] });
+    const { sock } = await h.attach();
+    sock.receive({ type: "ready", linked: true });
+    mode.reject = true; mode.errorOnClose = true; mode.closeAfterReject = closeAfter;
+    sock.close();
+    await until(() => h.ws.instances.length === 3);
+    mode.reject = false;
+    await until(() => h.ws.instances.length === 4);
+    await until(() => h.ws.instances[3]!.of("hello").length === 1);
+    expect(h.ws.instances[3]!.of("hello")[0]!.reconnect).toBe(true);
+    h.ws.instances[3]!.receive({ type: "ready", linked: true });
+    await Bun.sleep(20);
+    expect(h.ws.instances).toHaveLength(4);
+    expect(h.state.attached).toBe(true);
+    expect(h.noted.join(" ")).not.toContain("not available");
+  });
+  test("no link from the server is reported and detaches instead of showing remote as on", async () => {
+    h = setup();
+    const { sock } = await h.attach();
+    sock.receive({ type: "ready", linked: false });
+    expect(h.noted.at(-1)).toContain("couldn't make a Telegram link");
+    expect(h.state.attached).toBe(false);
+  });
+  test("/remote while still unlinked reconnects for a fresh link; once linked it says already attached", async () => {
+    h = setup();
+    const { sock } = await h.attach();
+    sock.receive({ type: "ready", linked: false, link_url: "https://t.me/x?start=1" });
+    await h.run();
+    expect(h.ws.instances).toHaveLength(2);
+    h.ws.instances[1]!.receive({ type: "ready", linked: true });
+    await h.run();
+    expect(h.ws.instances).toHaveLength(2);
+    expect(h.noted.at(-1)).toBe("Remote is already attached.");
+  });
+  test("the next session, built by a second factory call, says once that the remote is off", async () => {
+    h = setup();
+    const { sock } = await h.attach();
+    sock.receive({ type: "prompt", prompt_id: "p1", text: "hi" });
+    await h.emit("session_shutdown", { reason: "fork" });
+    expect(h.state).toEqual({ remoteTurn: false, attached: false });
+    const next = makeFakePi();
+    h.extension.factory(next.pi);
+    const start = () => Promise.all((next.handlers.get("session_start") ?? []).map((fn) => fn({ reason: "fork" }, h.ctx)));
+    await start();
+    await start();
+    expect(h.noted.filter((n) => n.includes("Remote is off for this session"))).toHaveLength(1);
+  });
+  test("run-all approval does not outlive a disconnect", async () => {
+    h = setup({ reconnectDelaysMs: [1000] });
+    const { sock } = await h.attach();
+    sock.receive({ type: "prompt", prompt_id: "p1", text: "hi" });
+    await h.emit("agent_start", {});
+    const first = h.emit("tool_call", { toolName: "bash", input: { command: "echo 1" } });
+    await until(() => sock.of("question").length === 1);
+    sock.receive({ type: "answer", question_id: sock.of("question")[0]!.id, choice: "turn" });
+    expect(await first).toBeUndefined();
+    sock.close();
+    expect(await h.emit("tool_call", { toolName: "bash", input: { command: "echo 2" } })).toMatchObject({ block: true });
   });
 });

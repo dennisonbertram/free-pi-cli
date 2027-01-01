@@ -258,6 +258,14 @@ describe("signal detection and error classification", () => {
 });
 
 describe("registerGoalMode bounded execution lifecycle", () => {
+  test("a fully typed subcommand has no suggestion, so Enter runs it", () => {
+    let complete!: (prefix: string) => Array<{ value: string }> | null;
+    registerGoalMode({ on() {}, registerCommand: (_n: string, o: { getArgumentCompletions: typeof complete }) => void (complete = o.getArgumentCompletions) } as unknown as ExtensionAPI);
+    expect(complete("st")?.map((s) => s.value)).toEqual(["status", "stop"]);
+    expect(complete("status")).toBeNull();
+    expect(complete("stop ")).toBeNull();
+    expect(complete("fix the build")).toBeNull();
+  });
   test("creates pre-goal checkpoint, updates footer, continues across steps, and stops on <goal_complete>", async () => {
     let ckptCount = 2;
     let t = 1_000_000;

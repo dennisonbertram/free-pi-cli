@@ -18,7 +18,8 @@ export type RemoteChoice = z.infer<typeof RemoteChoiceSchema>;
 
 export const RemoteSessionFrameSchema = z.discriminatedUnion("type", [
   HiveAuthFrameSchema,
-  z.object({ type: z.literal("hello"), session_id: IdSchema, title: z.string().max(REMOTE_MAX_TITLE_CHARS) }),
+  /** `reconnect`: the session is coming back after a drop by itself, so it must not displace another attached session. */
+  z.object({ type: z.literal("hello"), session_id: IdSchema, title: z.string().max(REMOTE_MAX_TITLE_CHARS), reconnect: z.boolean().optional() }),
   z.object({ type: z.literal("entry"), entry: HiveEntrySchema }),
   z.object({ type: z.literal("busy"), settled: z.boolean() }),
   z.object({ type: z.literal("prompt_result"), prompt_id: IdSchema, accepted: z.boolean(), reason: z.string().max(100).optional() }),

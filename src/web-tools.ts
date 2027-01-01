@@ -6,8 +6,11 @@
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { MICROS_PER_CREDIT, usdToMicros } from "@freepi/shared";
 import { friendlyStatus, friendlyThrown } from "./friendly-error";
+import { costUsdToCredits } from "./tool-cost";
+import type { SpendCheck } from "./tool-spend";
+
+export { costUsdToCredits } from "./tool-cost";
 
 export const WEB_SEARCH_TOOL_NAME = "web_search";
 export const DOCS_LOOKUP_TOOL_NAME = "docs_lookup";
@@ -18,6 +21,8 @@ export interface CreateWebToolsOptions {
   fetchImpl?: typeof fetch;
   /** Extra headers for /tools/web-search: x-sponsored-ok when ads are on, x-ad-context: none when opted out. */
   webSearchHeaders?: Record<string, string>;
+  /** Asks on screen before a call would spend saved credits (daily allowance used up). */
+  spendCheck?: SpendCheck;
 }
 
 const COST_GUIDELINE = "Each web_search or docs_lookup call costs part of the user's daily allowance; one or two well-aimed calls usually suffice.";
@@ -93,16 +98,6 @@ interface RenderedResult {
 }
 
 /** A plain decimal string only — BigInt inside usdToMicros would otherwise accept "0x10" or "1e3". */
-const COST_USD_RE = /^\d+(\.\d+)?$/;
-
-/** cost_usd (the decimal string the server charged) -> whole credits, rounded up; undefined when there is nothing to show. Integer micros only, never a float. */
-export function costUsdToCredits(costUsd: unknown): number | undefined {
-  if (typeof costUsd !== "string" || !COST_USD_RE.test(costUsd.trim())) return undefined;
-  const micros = usdToMicros(costUsd.trim());
-  if (micros <= 0n) return undefined;
-  return Number((micros + MICROS_PER_CREDIT - 1n) / MICROS_PER_CREDIT);
-}
-
 /** The dim "Used N credits…" line under a web_search/docs_lookup result, or null when the call failed or cost_usd is missing, malformed or zero. Render-only — never in the model's content. */
 export function toolCostLine(details: unknown, noun: "Searches" | "Docs lookups"): string | null {
   const d = details as { ok?: unknown; cost_usd?: unknown } | undefined;
@@ -146,7 +141,9 @@ export function createWebToolsExtension(opts: CreateWebToolsOptions): InlineExte
           if (cost) lines.push(theme.fg("dim", cost));
           return new Text(lines.join("\n"), 0, 0);
         },
-        async execute(_id, params, signal) {
+        async execute(_id, params, signal, _onUpdate, ctx) {
+          const spend = await opts.spendCheck?.(ctx, "web search", signal);
+          if (spend && !spend.ok) return done({ text: spend.text, details: { ok: false } });
           const r = await post(opts, "/tools/web-search", params, "", signal, opts.webSearchHeaders);
           if (!r.ok) return done({ text: r.text, details: { ok: false } });
           const results = (r.data.results ?? []) as Array<{ title: string; url: string; published_date: string | null; text: string }>;
@@ -182,7 +179,9 @@ export function createWebToolsExtension(opts: CreateWebToolsOptions): InlineExte
           if (cost) lines.push(theme.fg("dim", cost));
           return new Text(lines.join("\n"), 0, 0);
         },
-        async execute(_id, params, signal) {
+        async execute(_id, params, signal, _onUpdate, ctx) {
+          const spend = await opts.spendCheck?.(ctx, "docs lookup", signal);
+          if (spend && !spend.ok) return done({ text: spend.text, details: { ok: false } });
           const r = await post(opts, "/tools/docs", params, params.library, signal);
           if (!r.ok) return done({ text: r.text, details: { ok: false } });
           const d = r.data as { library_id: string; title: string; docs: string; cost_usd: string };

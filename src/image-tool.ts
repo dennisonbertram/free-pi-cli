@@ -15,6 +15,8 @@ import { friendlyStatus, friendlyThrown } from "./friendly-error";
 import { createImageCard } from "./image-card";
 import { createClickableFileResult, maybeOpenGeneratedFile } from "./local-open";
 import { SVG_QUALITY_GUIDELINE } from "./svg-tool";
+import { creditCostLine } from "./tool-cost";
+import type { SpendCheck } from "./tool-spend";
 
 export const IMAGE_TOOL_NAME = "generate_image";
 
@@ -27,6 +29,8 @@ export interface CreateImageToolOptions {
   openFile?: (absPath: string) => boolean;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
+  /** Asks on screen before a call would spend saved credits (daily allowance used up). */
+  spendCheck?: SpendCheck;
 }
 
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -137,9 +141,14 @@ export function renderImageResult(
         hasUI: ctx.hasUI,
       })
     : new Text(theme.fg("toolOutput", text), 0, 0);
+  const costLine = creditCostLine(res.details);
   return {
     card,
-    render: (w: number) => (card ? [...header.render(w), "", ...card.render(w)] : header.render(w)),
+    render: (w: number) => [
+      ...header.render(w),
+      ...(costLine ? [theme.fg("dim", costLine)] : []),
+      ...(card ? ["", ...card.render(w)] : []),
+    ],
     handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined =>
       card?.handleMouse?.(event) ?? header.handleMouse?.(event),
     invalidate: () => { header.invalidate(); card?.invalidate(); },
@@ -169,6 +178,8 @@ export function createImageToolExtension(opts: CreateImageToolOptions): InlineEx
         renderResult: (res, _opts, theme, ctx) =>
           renderImageResult(res, ctx, theme, { onOpen: opts.openFile, env: opts.env, platform: opts.platform }),
         async execute(_id, params, signal, _onUpdate, ctx) {
+          const spend = await opts.spendCheck?.(ctx, "image generation", signal);
+          if (spend && !spend.ok) return fail(spend.text);
           const r = await post(opts, { prompt: params.prompt, ...(params.aspect_ratio ? { aspect_ratio: params.aspect_ratio } : {}) }, signal);
           if (!r.ok) return fail(r.text);
           const d = r.data as { image_b64: string; media_type: string; cost_usd: string; model: string };

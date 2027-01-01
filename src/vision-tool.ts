@@ -14,6 +14,8 @@ import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-ag
 import { getCapabilities, Text, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { createImageCard } from "./image-card";
+import { creditCostLine } from "./tool-cost";
+import type { SpendCheck } from "./tool-spend";
 
 export const VISION_TOOL_NAME = "look_at_image";
 
@@ -27,6 +29,8 @@ export interface CreateVisionToolOptions {
   cwd?: string;
   /** Additional allowlisted directories (e.g. session clipboard paste cache). */
   allowedRoots?: string[];
+  /** Asks on screen before a call would spend saved credits (daily allowance used up). */
+  spendCheck?: SpendCheck;
 }
 
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -166,6 +170,8 @@ export function createVisionToolExtension(opts: CreateVisionToolOptions): Inline
           if (isPrivateProvider(provider) || opts.privateGate?.refusal(provider)) {
             return fail("This image was not sent because the chat is private. Do not call look_at_image again in this chat.");
           }
+          const spend = await opts.spendCheck?.(ctx, "image reading", signal);
+          if (spend && !spend.ok) return fail(spend.text);
           try {
             const timeout = AbortSignal.timeout(TIMEOUT_MS);
             const res = await (opts.fetchImpl ?? fetch)(`${opts.baseUrl}/tools/vision`, {
@@ -196,7 +202,8 @@ export function createVisionToolExtension(opts: CreateVisionToolOptions): Inline
           const d = res.details as { ok?: boolean; path?: string } | undefined;
           const imgPath = d?.path ?? (ctx.args as { path?: string } | undefined)?.path;
           const text = res.content.find((c) => c.type === "text")?.text ?? "";
-          const textBlock = new Text(theme.fg("toolOutput", text), 0, 0);
+          const cost = creditCostLine(res.details);
+          const textBlock = new Text([theme.fg("toolOutput", text), ...(cost ? [theme.fg("dim", cost)] : [])].join("\n"), 0, 0);
           let card: Component | undefined;
           if (d?.ok && imgPath && ctx.showImages && getCapabilities().images) {
             const st = ctx.state as { path?: string; card?: Component };

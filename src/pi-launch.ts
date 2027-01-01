@@ -42,6 +42,7 @@ import { createSvgToolExtension, SVG_TOOL_NAME } from "./svg-tool";
 import { createTweetToolExtension, TWEET_TOOL_NAME } from "./tweet-tool";
 import { createVideoToolExtension, fetchVideoCatalog, RESUME_VIDEO_TOOL_NAME, VIDEO_TOOL_NAME } from "./video-tool";
 import { createWebToolsExtension, DOCS_LOOKUP_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from "./web-tools";
+import { createToolSpendCheck } from "./tool-spend";
 import { createBuyToolExtension, BUY_TOOL_NAME } from "./buy-tool";
 import { AGENT_DRIVE_TOOL_NAMES, createAgentDriveToolExtension } from "./agent-drive-tool";
 import { createDocsSectionExtension, createDocsToolExtension, DOCS_TOOL_NAME } from "./docs-tool";
@@ -91,7 +92,7 @@ import type { BackgroundUpdateStatus } from "./self-update";
 import { createYearRecapExtension } from "./year-recap";
 import { resolveFreePiScope } from "./provider-lock";
 import { createBigTurnGuard, fetchPremiumBalance, type BigTurnGuard } from "./big-turn";
-import { createSavedCreditsGuard, fetchSavedCreditBalances, type SavedCreditsGuard } from "./saved-credits";
+import { createSavedCreditsGuard, fetchSavedCreditBalances, isUnconfirmedFreeUnlimited, type SavedCreditsGuard } from "./saved-credits";
 import { readSpendBonusCredits, writeSpendBonusCredits } from "./cli-config";
 import { byoProviderLabel, byoScopedModels, byoSetup, createGuardedModelRuntime, noKeyBackend, postByoTurn, type ByoController, type KeyBackend } from "./byo";
 import { createFusionExtension, fetchHasPremium, premiumFromMe, FUSION_PICKER_ID, FUSION_PLAN_TOOL, resolveFusionIds } from "./fusion";
@@ -397,7 +398,9 @@ export function timpTargetsFor(models: CatalogModel[]): TimpModelTarget[] {
 /** The completely free models the server is serving (it labels them FREE_LABEL), main section first in the server's order. */
 export function freeCatalogModels(opts: LaunchOptions): Array<{ provider: string; id: string; unavailable?: boolean }> {
   const candidates = (opts.models ?? [])
-    .filter((m) => m.section !== "private" && !m.promo_until && (m.access === "free_unlimited" || m.name.includes(FREE_LABEL)));
+    // The name label is only a fallback for older servers that send no `access`; an explicit
+    // other access ("free", "premium_only") is never promoted to free_unlimited by its name (#62).
+    .filter((m) => m.section !== "private" && !m.promo_until && (m.access === "free_unlimited" || (m.access === undefined && m.name.includes(FREE_LABEL))));
   const main = candidates.filter((m) => m.section !== "defense");
   const defense = candidates.filter((m) => m.section === "defense");
   return [...main, ...defense].map((m) => ({
@@ -774,17 +777,26 @@ export function buildRuntimeOptions(
   // login`) for the free-pi one above.
   const docsSectionExtension: InlineExtension = createDocsSectionExtension();
 
+  // Shared pre-call consent for the paid server tools: once today's allowance is used up, a call
+  // would spend saved credits, so ask on screen first (fails open if /me is unreadable).
+  const toolSpendCheck = createToolSpendCheck({
+    baseUrl: opts.baseUrl,
+    getToken: () => auth.getJwt(),
+  });
+
   // web_search + docs_lookup: server-executed, metered against the daily allowance.
   const webToolsExtension: InlineExtension = createWebToolsExtension({
     baseUrl: opts.baseUrl,
     getToken: () => auth.getJwt(),
     webSearchHeaders: webSearchAdHeaders(opts.adContext),
+    spendCheck: toolSpendCheck,
   });
 
   // generate_image: server-generated, saved under <cwd>/images/, metered like web tools.
   const imageToolExtension: InlineExtension = createImageToolExtension({
     baseUrl: opts.baseUrl,
     getToken: () => auth.getJwt(),
+    spendCheck: toolSpendCheck,
   });
 
   // create_artifact: saves a self-contained HTML page into artifacts/ in the project folder and rebuilds
@@ -814,18 +826,21 @@ export function buildRuntimeOptions(
     baseUrl: opts.baseUrl,
     getToken: () => auth.getJwt(),
     allowedRoots: [defaultPasteCacheDir(opts.agentDir)],
+    spendCheck: toolSpendCheck,
   });
 
   // image_to_svg: deferred tool (behind tool_search) that vectorizes a project image via POST /tools/svg.
   const svgToolExtension: InlineExtension = createSvgToolExtension({
     baseUrl: opts.baseUrl,
     getToken: () => auth.getJwt(),
+    spendCheck: toolSpendCheck,
   });
 
   // draft_tweet: deferred tool (behind tool_search) that drafts & ranks human-voice tweets via POST /tools/tweet.
   const tweetToolExtension: InlineExtension = createTweetToolExtension({
     baseUrl: opts.baseUrl,
     getToken: () => auth.getJwt(),
+    spendCheck: toolSpendCheck,
   });
 
   // freepi_stack: the six GEO tools through POST /tools/stack; reports cost $0.10 of premium credits, tracking is free.
@@ -1099,7 +1114,15 @@ export function buildRuntimeOptions(
       }
       return false;
     },
-    isFreeUnlimited: (modelId) => !!modelId && models.some((m) => m.id === modelId && m.access === "free_unlimited" && !m.promo_until),
+    isFreeUnlimited: (modelId) =>
+      !!modelId &&
+      models.some(
+        (m) =>
+          m.id === modelId &&
+          m.access === "free_unlimited" &&
+          !m.promo_until &&
+          !isUnconfirmedFreeUnlimited(m, opts.listIsSaved?.() === true),
+      ),
     subscribe: onAllowanceChange,
     // The same key store, origin guard and free-pi binding as the lead, never pi's default auth.json runtime.
     createModelRuntime: () =>
@@ -1673,6 +1696,7 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     providerName: PROVIDER_NAME,
     models: () => opts.models ?? [],
     getBalance: () => fetchPremiumBalance({ baseUrl: opts.baseUrl, getToken: () => auth.getJwt() }),
+    listIsSaved: opts.listIsSaved,
   });
   // Same dependencies as bigTurn, plus the config file's spendBonusCredits mode (cli-config.ts).
   const configPath = getConfigPath();

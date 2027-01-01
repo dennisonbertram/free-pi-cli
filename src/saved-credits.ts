@@ -42,6 +42,27 @@ export function savedCreditsAtStake(access: string | undefined, balances: SavedC
   return 0; // free_unlimited, absent, or an access value this CLI does not know
 }
 
+/**
+ * Whether a catalog row's `free_unlimited` label is unconfirmed: the list is the saved (up to 24h
+ * old) copy, or the row itself contradicts the label (premium tier, per-token rates, a non-zero
+ * usage multiplier). #62 showed a model labeled free_unlimited still drew from the daily
+ * allowance, so an unconfirmed label is treated like a saved `free` row: ask before paid use.
+ */
+export function isUnconfirmedFreeUnlimited(
+  entry:
+    | Pick<CatalogModel, "access" | "tier" | "input_credits_per_mtok" | "output_credits_per_mtok" | "usage_x">
+    | undefined,
+  listIsSaved: boolean,
+): boolean {
+  if (entry?.access !== "free_unlimited") return false;
+  if (listIsSaved) return true;
+  if (entry.tier === "premium") return true;
+  if (entry.input_credits_per_mtok !== undefined || entry.output_credits_per_mtok !== undefined) return true;
+  const usageX = entry.usage_x;
+  if (typeof usageX === "string" && usageX.trim() !== "" && Number(usageX) > 0) return true;
+  return false;
+}
+
 export interface SavedCreditsCheck {
   decision: "send" | "cancel" | "buy";
   /** "Always use them" was picked: the write outcome (false = the save failed). Absent otherwise. */
@@ -85,13 +106,19 @@ export function createSavedCreditsGuard(opts: {
       const catalogId = model.id === ULTRAFAST_PICKER_ID || model.id === ULTRAFAST_LEGACY_PICKER_ID ? ULTRAFAST_CATALOG_ID : model.id;
       const entry = opts.models().find((m) => m.id === catalogId);
       const access = entry && accessNow(entry);
-      if (!entry || (access !== "free" && access !== "premium_only")) return send;
-      let savedList = false;
+      if (!entry) return send;
+      let savedListOnDisk = false;
       try {
-        savedList = access === "free" && opts.listIsSaved?.() === true;
+        savedListOnDisk = opts.listIsSaved?.() === true;
       } catch {
         // keep false
       }
+      // A free_unlimited row from a saved list, or one whose own fields contradict the label, is not
+      // trusted as unlimited (#62): ask like a saved free row before it may spend paid credits.
+      const unconfirmedUnlimited = isUnconfirmedFreeUnlimited({ ...entry, access }, savedListOnDisk);
+      if (access === "free_unlimited" && !unconfirmedUnlimited) return send;
+      if (access !== "free" && access !== "premium_only" && access !== "free_unlimited") return send;
+      const savedList = unconfirmedUnlimited || (access === "free" && savedListOnDisk);
       // The saved-list question is about premium credits, not the free wall's bonus credits: its own yes.
       const askKey = savedList ? "saved_free" : access;
       if (accepted.has(askKey)) return send;

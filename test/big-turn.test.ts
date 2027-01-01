@@ -188,6 +188,23 @@ describe("model-switch warnings", () => {
     expect(a.titles).toEqual([]);
   });
 
+  test("a saved-list free_unlimited row gets the free-model switch notice and long-session warning (#62)", async () => {
+    const notes: string[] = [];
+    const guard = createBigTurnGuard({
+      providerName: "free-pi",
+      models: () => models,
+      getBalance: async () => 100_000,
+      listIsSaved: () => true,
+    });
+    await guard.check({ model: { provider: "free-pi", id: "flash" }, sessionId: "s1", inputTokens: 30_000, select: ask(SEND).select, notify: (m) => notes.push(m) });
+    await guard.check({ model: { provider: "free-pi", id: "particle" }, sessionId: "s1", inputTokens: 30_000, select: ask(SEND).select, notify: (m) => notes.push(m) });
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain("You switched to Particle");
+    await guard.check({ model: { provider: "free-pi", id: "particle" }, sessionId: "s1", inputTokens: 200_000, select: ask(SEND).select, notify: (m) => notes.push(m) });
+    expect(notes).toHaveLength(2);
+    expect(notes[1]).toContain("Long session");
+  });
+
   test("switching back to a model it already asked about follows the twice-as-large rule", async () => {
     const a = ask(SEND);
     const { guard } = mk(100_000);

@@ -4,6 +4,7 @@ import {
   BUY_MORE_CREDITS,
   createSavedCreditsGuard,
   fetchSavedCreditBalances,
+  isUnconfirmedFreeUnlimited,
   NOT_NOW,
   SAVED_CREDITS_OPTIONS,
   savedCreditsAtStake,
@@ -91,6 +92,34 @@ describe("savedCreditsAtStake", () => {
     expect(savedCreditsAtStake("free", { bonus_credits: 1_200 })).toBe(0);
     expect(savedCreditsAtStake("free", { remaining_credits_today: 0 })).toBe(0);
     expect(savedCreditsAtStake("free", {})).toBe(0);
+  });
+});
+
+describe("isUnconfirmedFreeUnlimited", () => {
+  test("only free_unlimited rows can be unconfirmed, and only for a saved list or a contradicting row", () => {
+    expect(isUnconfirmedFreeUnlimited({ access: "free_unlimited" }, false)).toBe(false);
+    expect(isUnconfirmedFreeUnlimited({ access: "free_unlimited" }, true)).toBe(true);
+    expect(isUnconfirmedFreeUnlimited({ access: "free_unlimited", tier: "premium" }, false)).toBe(true);
+    expect(isUnconfirmedFreeUnlimited({ access: "free_unlimited", input_credits_per_mtok: 1 }, false)).toBe(true);
+    expect(isUnconfirmedFreeUnlimited({ access: "free_unlimited", usage_x: "0.6" }, false)).toBe(true);
+    expect(isUnconfirmedFreeUnlimited({ access: "free_unlimited", usage_x: "0" }, false)).toBe(false);
+    expect(isUnconfirmedFreeUnlimited({ access: "free", tier: "premium" }, true)).toBe(false);
+    expect(isUnconfirmedFreeUnlimited(undefined, true)).toBe(false);
+  });
+
+  test("a contradicting free_unlimited row asks even on a fresh list", async () => {
+    const models: CatalogModel[] = [{ id: "particle", name: "Particle", access: "free_unlimited", usage_x: "0.6" }];
+    const guard = createSavedCreditsGuard({
+      providerName: "free-pi",
+      models: () => models,
+      getBalances: () => Promise.resolve(BALANCES),
+      listIsSaved: () => false,
+      readMode: () => "ask",
+      setAuto: () => true,
+    });
+    const a = ask(NOT_NOW);
+    expect((await guard.check({ model: { provider: "free-pi", id: "particle" }, select: a.select })).decision).toBe("cancel");
+    expect(a.titles).toHaveLength(1);
   });
 });
 
@@ -289,15 +318,26 @@ describe("saved model list", () => {
     const m = mk({ balances: ALLOWANCE_LEFT, saved: false });
     expect((await m.guard.check({ model: FREE_MODEL, select: noDialog })).decision).toBe("send");
   });
-  test("no premium credits, auto mode and free_unlimited do not ask", async () => {
+  test("no premium credits, auto mode and unreadable balances do not ask", async () => {
     const none = mk({ balances: { ...ALLOWANCE_LEFT, premium_credits: 0 }, saved: true });
     expect((await none.guard.check({ model: FREE_MODEL, select: noDialog })).decision).toBe("send");
     const auto = mk({ balances: ALLOWANCE_LEFT, saved: true, mode: "auto" });
     expect((await auto.guard.check({ model: FREE_MODEL, select: noDialog })).decision).toBe("send");
-    const unlimited = mk({ balances: ALLOWANCE_LEFT, saved: true });
-    expect((await unlimited.guard.check({ model: { provider: "free-pi", id: "particle" }, select: noDialog })).decision).toBe("send");
     const unreadable = mk({ balances: "fail", saved: true });
     expect((await unreadable.guard.check({ model: FREE_MODEL, select: noDialog })).decision).toBe("send");
+    const unlimitedNone = mk({ balances: { ...ALLOWANCE_LEFT, premium_credits: 0 }, saved: true });
+    expect((await unlimitedNone.guard.check({ model: { provider: "free-pi", id: "particle" }, select: noDialog })).decision).toBe("send");
+  });
+
+  test("a saved-list free_unlimited label is unconfirmed and asks before paid use, like a saved free row (#62)", async () => {
+    const m = mk({ balances: ALLOWANCE_LEFT, saved: true });
+    const a = ask(USE_THEM);
+    expect((await m.guard.check({ model: { provider: "free-pi", id: "particle" }, select: a.select })).decision).toBe("send");
+    expect(a.titles).toEqual([TITLE]);
+    // a fresh list with a clean free_unlimited row still never asks
+    const fresh = mk({ balances: ALLOWANCE_LEFT, saved: false });
+    expect((await fresh.guard.check({ model: { provider: "free-pi", id: "particle" }, select: noDialog })).decision).toBe("send");
+    expect(fresh.balanceCalls()).toBe(0);
   });
 });
 

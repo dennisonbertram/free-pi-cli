@@ -83,4 +83,23 @@ describe("paid-credit offer when the free models are overloaded", () => {
     expect(h.setModels).toEqual([]);
     expect(h.accepted()).toBe(0);
   });
+
+  test("the paid switch is undone after the first successful turn, unless the user switched elsewhere", async () => {
+    const h = harness();
+    await h.handlers["turn_end"]!(capacity("err-1"), h.ctx);
+    expect(h.setModels).toEqual([{ provider: "free-pi", id: "astra" }]);
+    // pi is now on the paid model; the retried turn succeeds
+    (h.ctx as { model: { provider: string; id: string } }).model = { provider: "free-pi", id: "astra" };
+    await h.handlers["turn_end"]!({ type: "turn_end", messageEntryId: "ok-1", message: { role: "assistant", provider: "free-pi", stopReason: "stop" } }, h.ctx);
+    expect(h.setModels).toEqual([
+      { provider: "free-pi", id: "astra" },
+      { provider: "free-pi", id: "particle" },
+    ]);
+
+    const manual = harness();
+    await manual.handlers["turn_end"]!(capacity("err-1"), manual.ctx);
+    (manual.ctx as { model: { provider: string; id: string } }).model = { provider: "free-pi", id: "user-picked" };
+    await manual.handlers["turn_end"]!({ type: "turn_end", messageEntryId: "ok-2", message: { role: "assistant", provider: "free-pi", stopReason: "stop" } }, manual.ctx);
+    expect(manual.setModels).toEqual([{ provider: "free-pi", id: "astra" }]);
+  });
 });

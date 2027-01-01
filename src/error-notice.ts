@@ -641,6 +641,16 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
   };
 
   let pendingRetry = false;
+  // A switch to a paid model (paid-credit offer) is meant for the refused turn only: once a turn
+  // succeeds on it, put the user's model back (like compaction's fallback does), unless they
+  // switched somewhere else themselves in the meantime. Free-model recovery switches
+  // (no-serving route failures, limit offers) stay for the session: they moved the user to a
+  // working route on purpose, and restoring the dead/limited model would just fail again.
+  type PaidRecoverySwitch = { from: NonNullable<ExtensionContext["model"]>; to: NonNullable<ExtensionContext["model"]> };
+  let paidRecoverySwitch: PaidRecoverySwitch | undefined;
+  const rememberPaidRecoverySwitch = (from: ExtensionContext["model"], to: NonNullable<ExtensionContext["model"]>) => {
+    if (from && (from.provider !== to.provider || from.id !== to.id)) paidRecoverySwitch = { from, to };
+  };
 
   /** Treatment-only: explain no_serving_step and offer Enter retry / m picker. */
   async function offerNoServing(pi: ExtensionAPI, env: ParsedEnvelope, entryId: string | undefined, ctx: ExtensionContext): Promise<boolean> {
@@ -750,6 +760,7 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
     if (choice !== PAID_OFFER_ACCEPT) return;
     const model = ctx.modelRegistry.find(target.provider, target.id);
     if (!model || !(await switchForRecovery(pi, model))) return;
+    rememberPaidRecoverySwitch(ctx.model, model);
     opts.onPaidAccepted?.();
     ctx.ui.notify(paidOfferSwitched(target.name), "info");
     acceptedEntryId = entryId;
@@ -834,6 +845,14 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
             if (pendingRetry) {
               pendingRetry = false;
               opts.reportNoServing?.("retry_succeeded");
+            }
+            if (paidRecoverySwitch) {
+              const pending = paidRecoverySwitch;
+              paidRecoverySwitch = undefined;
+              // Restore only when still on the paid model the offer picked: a manual switch since then wins.
+              if (ctx.model && ctx.model.provider === pending.to.provider && ctx.model.id === pending.to.id) {
+                await switchForRecovery(pi, pending.from).catch(() => {});
+              }
             }
           }
           return;

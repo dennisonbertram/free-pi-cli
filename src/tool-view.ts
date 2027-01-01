@@ -7,6 +7,7 @@
 //   hidden:  nothing per call (failures still show one line) and a running `· N tool calls` count for the turn.
 // Supported hook: pi.registerToolRenderer (a resolver per tool name). The only unsupported part is dropping the
 // blank line pi puts above every self-rendered tool row, done by wrapping ToolExecutionComponent.prototype.render.
+import { pulseFrames } from "./cli-chrome";
 import { isSubagentToolDetails } from "./subagent-card";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -310,11 +311,20 @@ const empty: Line = new ToolRows([], { fg: (_c: string, t: string) => t } as The
 /** The working line after `s` seconds of a turn. */
 export const workingText = (s: number): string => `Working · ${s}s`;
 
+interface WorkingUi {
+  setWorkingMessage?(m?: string): void;
+  setWorkingIndicator?(o?: { frames?: string[]; intervalMs?: number }): void;
+}
+
 export type TurnPhase =
   | { kind: "working"; startedAt: number }
   | { kind: "waiting_model"; startedAt: number }
+  | { kind: "waiting_whole"; startedAt: number }
   | { kind: "streaming"; startedAt: number }
   | { kind: "tool"; label: string; startedAt: number; lastOutputAt: number };
+
+/** Width of the waiting animation for an answer that arrives in one piece. */
+const WHOLE_WAIT_CELLS = 7;
 
 function fmtSeconds(s: number): string {
   const n = Math.max(0, Math.floor(s));
@@ -322,7 +332,7 @@ function fmtSeconds(s: number): string {
 }
 
 /** Phase-aware working line with automatic stall hints for slow model responses or silent commands. */
-export function formatWorkingPhase(phase: TurnPhase, now = Date.now()): string {
+export function formatWorkingPhase(phase: TurnPhase, now = Date.now(), columns = process.stdout.columns || 80): string {
   const elapsedSec = Math.max(0, Math.floor((now - phase.startedAt) / 1000));
   if (phase.kind === "working") {
     const base = `Working · ${fmtSeconds(elapsedSec)}`;
@@ -331,6 +341,14 @@ export function formatWorkingPhase(phase: TurnPhase, now = Date.now()): string {
   if (phase.kind === "waiting_model") {
     const base = `Waiting for model · ${fmtSeconds(elapsedSec)}`;
     return elapsedSec >= 30 ? `${base} (slow response — Esc to cancel)` : base;
+  }
+  if (phase.kind === "waiting_whole") {
+    // Slow is normal here, so no "slow response" warning. The editor border cuts a long line off; use the longest text that fits.
+    const room = columns - WHOLE_WAIT_CELLS - 7;
+    const full = `Private answers can't stream. Yours arrives all at once · ${fmtSeconds(elapsedSec)}`;
+    const cancel = `${full} · Esc to cancel`;
+    if (elapsedSec >= 30 && cancel.length <= room) return cancel;
+    return full.length <= room ? full : `Full answer at once · ${fmtSeconds(elapsedSec)}`;
   }
   if (phase.kind === "streaming") {
     return `Writing response · ${fmtSeconds(elapsedSec)}`;
@@ -346,7 +364,8 @@ export const toolCountText = (n: number): string => `· ${plural(n, "tool call")
 // The row-spacing wrapper below is installed once on pi's prototype; it reads the mode of the latest registerToolView.
 let activeMode: () => ToolMode = () => "compact";
 
-export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(): ToolMode; /** True when the compact view never folds this call away. */ isPinned(toolCallId: string): boolean; setMode(m: ToolMode): void; redraws: Map<string, () => void> } {
+/** `answersWhole`: true for a model whose answer cannot stream (Ultra Private); its wait gets its own animation and text. */
+export function registerToolView(pi: ExtensionAPI, modePath: string, answersWhole?: (id: string, provider?: string) => boolean): { getMode(): ToolMode; /** True when the compact view never folds this call away. */ isPinned(toolCallId: string): boolean; setMode(m: ToolMode): void; redraws: Map<string, () => void> } {
   let mode = readToolMode(modePath);
   activeMode = () => mode;
   let count = 0;
@@ -460,9 +479,20 @@ export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(
   // The working line tracks turn phase and warns when a model or command goes silent.
   let timer: ReturnType<typeof setInterval> | undefined;
   let phase: TurnPhase | undefined;
-  let activeUi: { setWorkingMessage?(m?: string): void } | undefined;
+  let activeUi: WorkingUi | undefined;
   let lastWorkingMessage: string | undefined;
+  let wholeWaitShown = false;
+  const showWholeWait = (on: boolean) => {
+    if (on === wholeWaitShown) return;
+    wholeWaitShown = on;
+    try {
+      activeUi?.setWorkingIndicator?.(on ? { frames: pulseFrames(WHOLE_WAIT_CELLS), intervalMs: 110 } : undefined);
+    } catch {
+      // the session is gone; its indicator went with it
+    }
+  };
   const stopTimer = () => {
+    showWholeWait(false);
     if (timer) clearInterval(timer);
     timer = undefined;
     phase = undefined;
@@ -471,6 +501,7 @@ export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(
   };
   const pushPhase = () => {
     if (!phase || !activeUi?.setWorkingMessage) return;
+    showWholeWait(phase.kind === "waiting_whole");
     try {
       const next = formatWorkingPhase(phase);
       if (next === lastWorkingMessage) return;
@@ -485,21 +516,28 @@ export function registerToolView(pi: ExtensionAPI, modePath: string): { getMode(
     fold.startTurn();
     show(ctx);
     stopTimer();
-    const ui = (ctx as { ui: { setWorkingMessage?(m?: string): void } }).ui;
+    const ui = (ctx as { ui: WorkingUi }).ui;
     if (!ui.setWorkingMessage) return;
     activeUi = ui;
     phase = { kind: "working", startedAt: Date.now() };
     timer = setInterval(pushPhase, 1000);
     timer.unref?.();
   });
-  pi.on("before_provider_request", () => {
+  pi.on("before_provider_request", (_e, ctx) => {
     if (!activeUi) return;
-    phase = { kind: "waiting_model", startedAt: Date.now() };
+    const model = ctx?.model;
+    phase = { kind: model && answersWhole?.(model.id, model.provider) ? "waiting_whole" : "waiting_model", startedAt: Date.now() };
     pushPhase();
   });
   pi.on("message_update", () => {
     if (!activeUi || phase?.kind === "streaming" || phase?.kind === "tool") return;
     phase = { kind: "streaming", startedAt: Date.now() };
+    pushPhase();
+  });
+  // An error or a cancel has no message_update, and agent_end can wait behind another extension's dialog.
+  pi.on("message_end", (e) => {
+    if (phase?.kind !== "waiting_whole" || e.message.role !== "assistant") return;
+    phase = { kind: "working", startedAt: Date.now() };
     pushPhase();
   });
   pi.on("tool_execution_start", (e) => {

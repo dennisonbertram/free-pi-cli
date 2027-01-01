@@ -272,6 +272,8 @@ export interface CreateHeaderExtensionOptions {
   updateLatest?: string;
   /** Where /tools remembers its choice. Absent: tool rendering is left to pi. */
   toolModePath?: string;
+  /** True for a model whose answer arrives in one piece instead of streaming (Ultra Private). */
+  answersWhole?: (id: string, provider?: string) => boolean;
   /** Startup results shown once, as one info notification, on the first session start. */
   startupNotes?: string[];
   /** Framed What's New card shown prominently above startup notes until the first prompt. */
@@ -319,7 +321,7 @@ export function createHeaderExtension(opts: CreateHeaderExtensionOptions): Inlin
   return {
     name: "free-pi-header",
     factory(pi: ExtensionAPI) {
-      if (opts.toolModePath) registerToolView(pi, opts.toolModePath);
+      if (opts.toolModePath) registerToolView(pi, opts.toolModePath, opts.answersWhole);
       pi.registerCommand("help", {
         description: "List every Freepi command.",
         handler: async (_args, ctx) =>

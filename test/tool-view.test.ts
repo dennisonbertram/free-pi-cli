@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { pulseFrames } from "../src/cli-chrome";
+import { answersWhole } from "../src/pi-launch";
 import { callSummary, component, formatWorkingPhase, readToolMode, registerToolView, shortPath, toolCountText, toolLines } from "../src/tool-view";
 
 const text = (rows: { text: string }[]) => rows.map((r) => r.text);
@@ -84,7 +86,7 @@ describe("toolLines (compact rows)", () => {
 });
 
 // A minimal pi: records the renderer resolver, command, and handlers.
-function setup(initial?: string) {
+function setup(initial?: string, answersWholeFor?: (id: string, provider?: string) => boolean) {
   const dir = mkdtempSync(join(tmpdir(), "tool-view-"));
   const path = join(dir, "tools-mode");
   if (initial) require("node:fs").writeFileSync(path, initial);
@@ -96,7 +98,7 @@ function setup(initial?: string) {
     registerCommand: (_n: string, c: typeof command) => (command = c),
     on: (n: string, h: (e: unknown, c: unknown) => void) => handlers.set(n, h),
   };
-  const view = registerToolView(pi as never, path);
+  const view = registerToolView(pi as never, path, answersWholeFor);
   const notes: string[] = [];
   const widgets: Array<string[] | undefined> = [];
   const ctx = { ui: { notify: (m: string) => notes.push(m), setWidget: (_k: string, c: string[] | undefined) => widgets.push(c) } };
@@ -308,6 +310,70 @@ describe("working line", () => {
     const n = msgs.length;
     await Bun.sleep(1100);
     expect(msgs.length).toBe(n); // the timer stopped
+  });
+
+  test("only a private model that cannot stream gets the whole-answer animation, and it stops with the answer, an error, a cancel or the session", () => {
+    const models = [
+      { id: "private/whole", name: "w", section: "private", timp_enclave_url: "https://e.test", timp_stream_supported: false },
+      { id: "private/streams", name: "s", section: "private", timp_enclave_url: "https://e.test", timp_stream_supported: true },
+    ];
+    const s = setup(undefined, (id, provider) => answersWhole({ models } as never, { id, provider }));
+    const realSet = globalThis.setInterval;
+    const realClear = globalThis.clearInterval;
+    const live = new Set<unknown>();
+    globalThis.setInterval = ((...a: Parameters<typeof realSet>) => {
+      const t = realSet(...a);
+      live.add(t);
+      return t;
+    }) as never;
+    globalThis.clearInterval = ((t: never) => {
+      live.delete(t);
+      realClear(t);
+    }) as never;
+    try {
+      let frames: string[] | undefined;
+      let message: string | undefined;
+      const ui = { ...s.ctx.ui, setWorkingMessage: (m?: string) => (message = m), setWorkingIndicator: (o?: { frames?: string[] }) => (frames = o?.frames) };
+      const ask = (provider: string, id: string) => {
+        const ctx = { ui, model: { provider, id } };
+        s.handlers.get("agent_start")!({}, ctx);
+        s.handlers.get("before_provider_request")!({}, ctx);
+        return ctx;
+      };
+      for (const [provider, id] of [["free-pi", "private/whole"], ["free-pi-private", "private/streams"], ["timp", "private/whole"]] as const) {
+        const ctx = ask(provider, id);
+        expect(frames).toBeUndefined();
+        expect(message).toStartWith("Waiting for model");
+        s.handlers.get("agent_end")!({}, ctx);
+      }
+      // An error and a cancel reach the extension as message_end, then agent_end, with no message_update.
+      for (const end of ["message_update", "message_end", "agent_end", "agent_settled", "session_shutdown"]) {
+        const ctx = ask("free-pi-private", "private/whole");
+        expect(frames!.length).toBeGreaterThan(1);
+        expect(message).toContain("at once");
+        s.handlers.get(end)!({ message: { role: "assistant" } }, ctx);
+        expect(frames).toBeUndefined();
+        if (end.startsWith("message_")) {
+          expect(message).toStartWith(end === "message_update" ? "Writing response" : "Working");
+          s.handlers.get("agent_end")!({}, ctx);
+        }
+        expect(live.size).toBe(0);
+      }
+    } finally {
+      globalThis.setInterval = realSet;
+      globalThis.clearInterval = realClear;
+    }
+  });
+
+  test("the whole-answer line shortens to fit the terminal, and its frames keep one width", () => {
+    const line = (s: number, columns: number) => formatWorkingPhase({ kind: "waiting_whole", startedAt: 0 }, s * 1000, columns);
+    expect(line(12, 80)).toBe("Private answers can't stream. Yours arrives all at once · 12s");
+    expect(line(72, 120)).toBe("Private answers can't stream. Yours arrives all at once · 1m 12s · Esc to cancel");
+    expect(line(12, 50)).toBe("Full answer at once · 12s");
+    const plain = pulseFrames(7, { noColor: true });
+    expect(plain[0]).toBe("●•·····");
+    expect(new Set(plain).size).toBeGreaterThan(5);
+    expect(plain.every((f) => f.length === 7)).toBe(true);
   });
 
   test("formatWorkingPhase shows phase labels and stall hints at 30s/45s thresholds", () => {

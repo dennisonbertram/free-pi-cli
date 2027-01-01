@@ -5,6 +5,11 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.53] - 2027-01-01
+
+### Added
+- Ultra Private shows a waiting animation with the elapsed time. Private answers can't stream, so the full answer arrives all at once.
+
 ## [0.6.52] - 2027-01-01
 
 ### Added

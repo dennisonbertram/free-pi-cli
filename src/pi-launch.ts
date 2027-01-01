@@ -377,6 +377,11 @@ export function privateModelsFor(opts: LaunchOptions, env: Record<string, string
   ];
 }
 
+/** True for a private TEE model whose enclave seals the whole answer at once: the CLI gets nothing to show until it is finished. */
+export function answersWhole(opts: LaunchOptions, model: { provider?: string; id?: string }): boolean {
+  return model.provider === PRIVATE_PROVIDER_NAME && privateModelsFor(opts).some((m) => m.id === model.id && !m.timp_stream_supported);
+}
+
 /** Attestation policy per private model, as the local TIMP proxy enforces it. */
 export function timpTargetsFor(models: CatalogModel[]): TimpModelTarget[] {
   return models
@@ -1004,6 +1009,7 @@ export function buildRuntimeOptions(
     deferredInitialMessage: opts.updateOffer ? opts.initialMessage : undefined,
     backgroundUpdate: opts.backgroundUpdate,
     toolModePath: getToolModePath(opts.agentDir),
+    answersWhole: (id, provider) => answersWhole(opts, { id, provider }),
     modelNameFor: (id, provider) => headerModelName(opts, { id, provider }),
   });
 

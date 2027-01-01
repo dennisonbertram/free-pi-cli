@@ -29,6 +29,12 @@ function fgRgb(rgb: readonly [number, number, number], text: string): string {
   return `\x1b[38;2;${rgb[0]};${rgb[1]};${rgb[2]}m${text}\x1b[39m`;
 }
 
+/** The violet -> mint gradient at `t` in `[0, 1]`. */
+function gradientRgb(t: number): [number, number, number] {
+  const at = (i: 0 | 1 | 2) => Math.round(GRAD_START[i] + (GRAD_END[i] - GRAD_START[i]) * t);
+  return [at(0), at(1), at(2)];
+}
+
 /** Status bullet: warm amber ●/◐, mint ✓, coral ✗, or dim ·. */
 export function statusBullet(kind: "running" | "done" | "error" | "info", opts?: ChromeColorOptions): string {
   const { trueColor, noColor } = colorFlags(opts);
@@ -64,9 +70,7 @@ export function renderGradientBar(pct: number, width = 18, opts?: ChromeColorOpt
   let out = "";
   for (let i = 0; i < filled; i++) {
     const t = w > 1 ? i / (w - 1) : 1;
-    const r = Math.round(GRAD_START[0] + (GRAD_END[0] - GRAD_START[0]) * t);
-    const g = Math.round(GRAD_START[1] + (GRAD_END[1] - GRAD_START[1]) * t);
-    const b = Math.round(GRAD_START[2] + (GRAD_END[2] - GRAD_START[2]) * t);
+    const [r, g, b] = gradientRgb(t);
     out += `\x1b[38;2;${r};${g};${b}m━`;
   }
   if (filled > 0) out += "\x1b[39m";
@@ -74,6 +78,22 @@ export function renderGradientBar(pct: number, width = 18, opts?: ChromeColorOpt
     out += fgRgb(TRACK_RGB, "━".repeat(w - filled));
   }
   return out;
+}
+
+/** Frames of a dot gliding back and forth over `cells` columns (`··•●•··`), each frame the same width. */
+export function pulseFrames(cells = 7, opts?: ChromeColorOptions): string[] {
+  const { trueColor, noColor } = colorFlags(opts);
+  const last = cells - 1;
+  return Array.from({ length: last * 2 }, (_, step) => {
+    const head = step <= last ? step : last * 2 - step;
+    return Array.from({ length: cells }, (_, i) => {
+      const distance = Math.abs(i - head);
+      const glyph = distance === 0 ? "●" : distance === 1 ? "•" : "·";
+      if (noColor) return glyph;
+      if (distance > 1) return trueColor ? fgRgb(MUTED_RGB, glyph) : `\x1b[90m${glyph}\x1b[39m`;
+      return trueColor ? fgRgb(gradientRgb(i / last), glyph) : `\x1b[36m${glyph}\x1b[39m`;
+    }).join("");
+  });
 }
 
 /** Formats a media/tool header line: `● Image: GPT Image · 2 files`. */

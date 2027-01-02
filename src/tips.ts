@@ -15,7 +15,7 @@ export interface Tip {
 
 // Every command and flag named here exists: /usage, /invite, /todos, /close-other-session, /buy-credits,
 // /feedback and /import are free-pi's (commands.ts, todo-tool.ts, import-handoff.ts); /model, /compact and
-// /resume are pi's built-ins; --continue is parsed in resume-on-launch.ts; `mcp add` in mcp-command.ts.
+// /resume are pi's built-ins; -c / --continue is parsed in resume-on-launch.ts; `mcp add` in mcp-command.ts.
 export const TIPS: readonly Tip[] = [
   { text: "/import brings over your Claude Code or Codex session.", needsImportSession: true },
   { text: "Resume your last session here with npx -y free-pi-cli@latest --continue." },

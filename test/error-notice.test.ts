@@ -18,6 +18,7 @@ import {
   IMAGE_SCREEN_UNAVAILABLE_FALLBACK,
   CAP_LIMIT_FALLBACK,
   CONCURRENT_SESSION_FALLBACK,
+  UPGRADE_REQUIRED_FALLBACK,
   NON_RETRYABLE_LIMIT_CODES,
   PREMIUM_MODEL_NOTICE,
   NOTICE_DEDUPE_MS,
@@ -399,7 +400,7 @@ describe("inline error rewrite (message_end)", () => {
       expect(isRetryableAssistantError(out as never), code).toBe(true);
     }
   });
-  test("non-retryable limit codes (hourly_ceiling, daily_cap, rolling_cap, cap_hit, concurrent_session) flip retryable to false in main sessions", () => {
+  test("non-retryable limit codes (hourly_ceiling, daily_cap, rolling_cap, cap_hit, concurrent_session, upgrade_required) flip retryable to false in main sessions", () => {
     const h = setup();
     for (const code of ["hourly_ceiling", "daily_cap", "rolling_cap", "cap_hit", "concurrent_session"]) {
       expect(NON_RETRYABLE_LIMIT_CODES.has(code)).toBe(true);
@@ -410,6 +411,29 @@ describe("inline error rewrite (message_end)", () => {
     }
     expect(rewrite(h, err("daily_cap", "server busy, try your request again", 429))!.errorMessage).toBe(CAP_LIMIT_FALLBACK);
     expect(rewrite(h, err("concurrent_session", "rate limit, try your request again", 429))!.errorMessage).toBe(CONCURRENT_SESSION_FALLBACK);
+  });
+
+  test("upgrade_required 426 is non-retryable and does not hot-loop even when the body looks transient", () => {
+    const h = setup();
+    expect(NON_RETRYABLE_LIMIT_CODES.has("upgrade_required")).toBe(true);
+    const clear = err(
+      "upgrade_required",
+      "Your Freepi CLI 0.6.40 is below the required minimum (0.6.45; latest is 0.6.48). Update with: npx free-pi-cli@latest",
+      426,
+    );
+    expect(isRetryableAssistantError(clear as never)).toBe(false);
+    const clearOut = rewrite(h, clear)!;
+    expect(isRetryableAssistantError(clearOut as never)).toBe(false);
+    expect(clearOut.errorMessage).toContain("npx free-pi-cli@latest");
+    expect(clearOut.errorMessage).not.toMatch(/try (your request )?again/i);
+
+    const transient = err("upgrade_required", "server busy, try your request again", 426);
+    // pi-ai retries on the "try your request again" regex even for 426; the rewrite must flip that.
+    expect(isRetryableAssistantError(transient as never)).toBe(true);
+    const out = rewrite(h, transient)!;
+    expect(out.errorMessage).toBe(UPGRADE_REQUIRED_FALLBACK);
+    expect(isRetryableAssistantError(out as never)).toBe(false);
+    expect(UPGRADE_REQUIRED_FALLBACK).not.toMatch(/try (your request )?again/i);
   });
   test("non-envelope errors and non-errors are untouched", () => {
     const h = setup();
@@ -556,7 +580,7 @@ describe("free-pi-hourly-no-retry extension (subagent sessions, #2100)", () => {
   test("non-retryable 429/409 limit codes (daily_cap, rolling_cap, cap_hit, concurrent_session) are also rewritten to non-retryable in subagents", () => {
     const h = setup();
     expect(createNoRetryLimitExtension().name).toBe("free-pi-hourly-no-retry");
-    for (const [code, status] of [["daily_cap", 429], ["rolling_cap", 429], ["cap_hit", 429], ["concurrent_session", 429], ["concurrent_session", 409]] as const) {
+    for (const [code, status] of [["daily_cap", 429], ["rolling_cap", 429], ["cap_hit", 429], ["concurrent_session", 429], ["concurrent_session", 409], ["upgrade_required", 426]] as const) {
       const msg = err(code, "rate limit exceeded", status, { limit: code, remaining_credits_today: 0, allowance_credits: 15000 });
       const out = rewrite(h, msg)!;
       expect(out, `${code}:${status}`).toBeDefined();

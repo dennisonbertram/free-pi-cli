@@ -9,6 +9,14 @@ export const DEFAULT_RESUME_RECENT_HOURS = 48;
 
 export const RESUME_PROMPT_SUFFIX = " [Y/n] ";
 
+/** `-c` matches Claude Code / OpenCode; `--resume` is the older long alias of `--continue`. */
+export function isContinueFlag(arg: string): boolean {
+  return arg === "-c" || arg === "--continue" || arg === "--resume";
+}
+
+export const CONTINUE_NO_SESSION_NOTE = "No earlier session in this folder; starting a new one.";
+export const CONTINUE_UNREADABLE_NOTE = "Could not reopen the last session; starting a new one.";
+
 export interface RecentSession {
   id: string;
   modified: Date;
@@ -57,7 +65,7 @@ export function parseResumeFlags(argv: readonly string[]): ResumeFlags {
       else session = value;
       continue;
     }
-    if (arg === "-c" || arg === "--continue" || arg === "--resume") {
+    if (isContinueFlag(arg)) {
       continueLast = true;
       continue;
     }

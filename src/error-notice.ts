@@ -313,6 +313,7 @@ export const NON_RETRYABLE_LIMIT_CODES = new Set([
   "rolling_cap",
   "cap_hit",
   "concurrent_session",
+  "upgrade_required",
 ]);
 export const NON_RETRYABLE_UNAVAILABLE_CODES = new Set([
   "image_screen_unavailable",
@@ -336,8 +337,11 @@ export const STILL_TOO_LONG_NOTICE =
 export const HOURLY_LIMIT_FALLBACK = "This account hit its hourly limit; try again after it resets.";
 export const CAP_LIMIT_FALLBACK = "This account reached its usage limit; try again after it resets or use /buy-credits.";
 export const CONCURRENT_SESSION_FALLBACK = "Another Freepi session is already active; close it with /close-other-session or wait for it to finish.";
+/** Fixed non-retryable line when the server 426 body itself would look transient to pi. */
+export const UPGRADE_REQUIRED_FALLBACK = "This Freepi CLI is below the required minimum. Update with: npx free-pi-cli@latest";
 
 function nonRetryableFallbackFor(code: string): string {
+  if (code === "upgrade_required") return UPGRADE_REQUIRED_FALLBACK;
   if (code === "concurrent_session") return CONCURRENT_SESSION_FALLBACK;
   if (code === "daily_cap" || code === "rolling_cap" || code === "cap_hit") return CAP_LIMIT_FALLBACK;
   if (PAID_MODEL_REFUSAL_CODES.has(code)) return PREMIUM_MODEL_NOTICE;

@@ -18,6 +18,7 @@ import { BYO_PROVIDER_IDS, createAdsExtension, createSubagentHeartbeatExtension,
 import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { adOptOutHeaders, buildDirectTimpProviderConfig, buildProviderConfig, webSearchAdHeaders, completionsBaseUrl, DEFENSE_PROVIDER_NAME, HTTP_IDLE_TIMEOUT_MS, MODEL_ID, PRIVATE_PROVIDER_NAME, PROVIDER_NAME, SAFE_TOOLS, splitCatalogModels, TIMP_PROVIDER_NAME, type CatalogModel } from "./provider";
+import { CONTINUE_UNREADABLE_NOTE } from "./resume-on-launch";
 import { startTimpE2eeProxy, type TimpE2eeProxyHandle, type TimpModelTarget } from "./timp-e2ee";
 import { TIMP_MAINNET_DEFAULTS } from "./timp-mainnet-defaults";
 import { approvedTimpModels, defaultTimpModel, formatUsdcMicro } from "./timp";
@@ -137,6 +138,11 @@ export interface LaunchOptions {
   credentialIssuer?: string;
   agentDir: string;
   session?: string;
+  /**
+   * When the session id came from `-c` / `--continue`, a missing or
+   * unreadable file starts a new session instead of throwing.
+   */
+  sessionFallback?: boolean;
   /** Server-reported active model to display (falls back to MODEL_ID). */
   model?: string;
   /** The selectable model catalog from /client-version. When present the
@@ -1293,7 +1299,12 @@ export async function findLatestSession(
   sessionDir: string,
   api: Pick<SessionManagerApi, "list"> = SessionManager,
 ): Promise<RecentSessionInfo | undefined> {
-  const infos = await api.list(cwd, sessionDir);
+  let infos: Awaited<ReturnType<SessionManagerApi["list"]>>;
+  try {
+    infos = await api.list(cwd, sessionDir);
+  } catch {
+    return undefined;
+  }
   if (infos.length === 0) return undefined;
   const latest = [...infos].sort((a, b) => +new Date(b.modified) - +new Date(a.modified))[0];
   if (!latest) return undefined;
@@ -1317,14 +1328,31 @@ export async function createSessionManager(
   sessionDir: string,
   sessionId: string | undefined,
   api: SessionManagerApi = SessionManager,
+  notes?: string[],
+  fallback = false,
 ): Promise<SessionManager> {
   if (sessionId) {
-    const infos = await api.list(cwd, sessionDir);
+    let infos: Awaited<ReturnType<SessionManagerApi["list"]>> = [];
+    try {
+      infos = await api.list(cwd, sessionDir);
+    } catch (error) {
+      if (!fallback) throw error;
+    }
     const info = infos.find((session) => session.id === sessionId);
     if (!info) {
+      if (fallback) {
+        notes?.push(CONTINUE_UNREADABLE_NOTE);
+        return api.create(cwd, sessionDir);
+      }
       throw new Error(`No session found matching '${sessionId}' in this directory`);
     }
-    return api.open(info.path, sessionDir);
+    try {
+      return await api.open(info.path, sessionDir);
+    } catch (error) {
+      if (!fallback) throw error;
+      notes?.push(CONTINUE_UNREADABLE_NOTE);
+      return api.create(cwd, sessionDir);
+    }
   }
   return api.create(cwd, sessionDir);
 }
@@ -1671,7 +1699,7 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
   // Hidden unless FREEPI_BYO=1: no /connect, no key storage (see byoSetup).
   const { enabled: byoOn, keyBackend, controller: byo } = byoSetup(opts.agentDir);
   const [sm, byoConnected] = await Promise.all([
-    createSessionManager(cwd, sessionDir, opts.session),
+    createSessionManager(cwd, sessionDir, opts.session, SessionManager, opts.startupNotes, opts.sessionFallback),
     byoOn
       ? Promise.all(BYO_PROVIDER_IDS.map(async (id) => ((await keyBackend.has(id).catch(() => false)) ? id : undefined))).then((ids) =>
           ids.filter((id): id is (typeof BYO_PROVIDER_IDS)[number] => id !== undefined),
@@ -1693,7 +1721,9 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     readMode: () => (readSpendBonusCredits(configPath) ? "auto" : "ask"),
     setAuto: (auto) => writeSpendBonusCredits(configPath, auto),
   });
-  const launchOpts: LaunchOptions = { ...opts, sessionAuth: auth, byo, byoCommands: byoOn, keyBackend, byoConnected, bigTurn, savedCredits };
+  // -c may have started a new session instead of the one asked for; then nothing was resumed.
+  const session = sm.getSessionId() === opts.session ? opts.session : undefined;
+  const launchOpts: LaunchOptions = { ...opts, session, sessionAuth: auth, byo, byoCommands: byoOn, keyBackend, byoConnected, bigTurn, savedCredits };
   let credentialIssuer = opts.credentialIssuer;
   const onLogin = (token: string) => {
     credentialIssuer = normalizeOrigin(opts.baseUrl);

@@ -98,7 +98,7 @@ describe("parseAttributionFlags", () => {
 
 describe("help/version text", () => {
   test("help documents every command and the env overrides", () => {
-    for (const needle of ["logout", "--session", "--continue", "--new", "--version", "--help", "FREEPI_BASE_URL", "FREEPI_NO_AUTO_UPDATE", "FREEPI_HERDR=0"]) {
+    for (const needle of ["logout", "--session", "-c, --continue", "--new", "--version", "--help", "FREEPI_BASE_URL", "FREEPI_NO_AUTO_UPDATE", "FREEPI_HERDR=0"]) {
       expect(HELP_TEXT).toContain(needle);
     }
   });

@@ -103,7 +103,7 @@ Freepi strips secrets on your machine and asks before sending the summary.
 
 Run `npx -y free-pi-cli@latest` again anytime and you stay signed in. Settings and credentials live in `~/.free-pi/agent`.
 
-- **Session flags:** `-c` / `--continue` (or `--resume`) resumes the last session, `--new` starts fresh, `--session <id>` resumes a specific session, `--import [claude|codex|opencode]` imports an external session.
+- **Session flags:** `-c` / `--continue` (or `--resume`) resumes the last session in this folder (or starts a new one with a one-line notice if there is none), `--new` starts fresh, `--session <id>` resumes a specific session, `--import [claude|codex|opencode]` imports an external session.
 - **Auth & billing flags:** `--device-login` uses GitHub device flow instead of a browser (ideal over SSH), `--redeem <code>` redeems a credit code, `--ref <code>` / `--src <channel>` record attribution.
 - **Sign out:** `npx -y free-pi-cli@latest logout` revokes your sign-in on the server when reachable, removes the local token, and reports what it did.
 - **In-session slash commands:** `/usage`, `/model`, `/buy-credits`, `/redeem`, `/dashboard`, `/import`, `/todos`, `/tools`, `/copy-code`, `/rename`, `/remote` (Telegram), `/invite`, `/referrals`, `/feedback`, `/bug`, `/reverse-engineer-anything`, `/update`, `/whats-new`, and `/help`.

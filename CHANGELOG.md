@@ -5,6 +5,11 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## Unreleased
+
+### Fixed
+- `-c` / `--continue` never blocks startup: a missing, other-folder, or unreadable session prints one line and starts a new one.
+
 ## [0.6.54] - 2027-01-01
 
 ### Fixed

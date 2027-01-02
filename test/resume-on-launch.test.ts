@@ -75,12 +75,12 @@ describe("parseCliArgs resume flags", () => {
     expect(parseCliArgs(["--resume"])).toEqual({ kind: "run" });
     expect(parseCliArgs(["--new"])).toEqual({ kind: "run" });
     expect(parseCliArgs(["--new", "--continue"])).toEqual({ kind: "run" });
+    expect(parseCliArgs(["-c", "--new"])).toEqual({ kind: "run" });
     expect(parseCliArgs(["--new", "-c"])).toEqual({ kind: "run" });
   });
 
   test("help lists -c, --continue and --new", () => {
     expect(HELP_TEXT).toContain("-c, --continue");
-    expect(HELP_TEXT).toContain("--continue");
     expect(HELP_TEXT).toContain("--new");
   });
 });
@@ -167,6 +167,10 @@ describe("findLatestSession", () => {
 
   test("empty store returns undefined", async () => {
     expect(await findLatestSession("/cwd", "/sessions", { list: async () => [] })).toBeUndefined();
+  });
+
+  test("a throwing list never blocks: returns undefined", async () => {
+    expect(await findLatestSession("/cwd", "/sessions", { list: async () => { throw new Error("disk"); } })).toBeUndefined();
   });
 });
 

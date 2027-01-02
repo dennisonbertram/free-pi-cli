@@ -19,6 +19,7 @@ import { splitCatalogModels } from "./provider";
 import type { ImportSource } from "./import-sessions";
 import { findLatestSession, getSessionDir, privateModelsFor } from "./pi-launch";
 import {
+  CONTINUE_NO_SESSION_NOTE,
   isRecentSession,
   parseResumeFlags,
   promptResumeInteractive,
@@ -450,7 +451,11 @@ async function handleStartupUpgradeRequired(
 }
 
 async function defaultFindLatestSession(cwd: string, agentDir: string): Promise<RecentSession | undefined> {
-  return findLatestSession(cwd, getSessionDir(cwd, agentDir));
+  try {
+    return await findLatestSession(cwd, getSessionDir(cwd, agentDir));
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -1077,8 +1082,12 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   let session = resumeFlags.session;
   const lookupLatest = deps.findLatestSession ?? defaultFindLatestSession;
   if (!session && resumeFlags.continueLast && !resumeFlags.startNew) {
-    session = (await lookupLatest(process.cwd(), deps.agentDir))?.id;
-    if (!session) note("No earlier session in this folder; starting a new one.");
+    try {
+      session = (await lookupLatest(process.cwd(), deps.agentDir))?.id;
+    } catch {
+      session = undefined;
+    }
+    if (!session) note(CONTINUE_NO_SESSION_NOTE);
   }
 
   const experiment = versionCheck.experiments?.[RESUME_ON_LAUNCH_EXPERIMENT];
@@ -1086,6 +1095,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
   const recentHours = recentHoursFromEnv(process.env, experiment?.recent_hours);
   if (
     !session &&
+    !resumeFlags.continueLast && // -c already looked, and said it starts a new session
     !resumeFlags.startNew &&
     !resumeFlags.hasPrompt &&
     !importFlag.requested &&
@@ -1313,6 +1323,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       agentDir: deps.agentDir,
       credentialsPath: deps.credentialsPath,
       session,
+      sessionFallback: Boolean(resumeFlags.continueLast && !resumeFlags.session),
       model: versionCheck.model,
       models: versionCheck.models,
       listIsSaved: () => checkVersion.fromSavedList() || preservedPreviousList,

@@ -4,6 +4,7 @@
 
 import { userArgv } from "./run-flags";
 import { EXACT_SEMVER } from "./npm-cli";
+import { isContinueFlag } from "./resume-on-launch";
 
 export const UPDATE_RESUME_ON_426 = "update_resume_on_426";
 
@@ -84,7 +85,7 @@ export function argvWithSession(argv: readonly string[], sessionId: string): str
       continue;
     }
     if (a.startsWith("--session=")) continue;
-    if (a === "-c" || a === "--continue" || a === "--resume" || a === "--new") continue;
+    if (isContinueFlag(a) || a === "--new") continue;
     out.push(a);
   }
   out.push("--session", sessionId);

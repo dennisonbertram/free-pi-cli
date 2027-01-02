@@ -10,6 +10,7 @@
 // in run.ts). Only { kind: "run" } proceeds into the consent-gated flow.
 import { parseReferralCode, parseSignupSrc } from "@freepi/shared";
 import { HELP_TEXT, versionLine } from "./cli-text";
+import { isContinueFlag } from "./resume-on-launch";
 
 export { HELP_TEXT, versionLine };
 
@@ -48,7 +49,7 @@ export function parseCliArgs(argv: readonly string[]): CliCommand {
     let i = 0;
     while (i < argv.length) {
       const arg = argv[i] as string;
-      if (arg === "-c" || arg === "--continue" || arg === "--resume" || arg === "--new" || arg === "--device-login" || arg === "--timp") {
+      if (isContinueFlag(arg) || arg === "--new" || arg === "--device-login" || arg === "--timp") {
         i += 1;
         continue;
       }

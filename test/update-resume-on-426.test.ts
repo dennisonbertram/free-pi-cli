@@ -56,6 +56,7 @@ describe("persistableSessionId / argvWithSession", () => {
     expect(argvWithSession(["--session", "old", "--print"], "s1")).toEqual(["--print", "--session", "s1"]);
     expect(argvWithSession(["-c"], "s1")).toEqual(["--session", "s1"]);
     expect(argvWithSession(["--continue"], "s1")).toEqual(["--session", "s1"]);
+    expect(argvWithSession(["-c"], "s1")).toEqual(["--session", "s1"]);
     expect(argvWithSession(["--resume", "hello"], "s1")).toEqual(["hello", "--session", "s1"]);
     expect(argvWithSession(["--session=old"], "s1")).toEqual(["--session", "s1"]);
   });

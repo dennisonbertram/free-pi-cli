@@ -32,7 +32,7 @@ first. Purchased credits cover use beyond it and do not expire.
 ## Model and restarting
 \`/model\` shows the current model and lets you switch it; the model can change
 during a session. Credits are Freepi's usage unit, not model tokens. To
-restart, exit and run \`npx -y free-pi-cli@latest\` again; \`--continue\` resumes the last
+restart, exit and run \`npx -y free-pi-cli@latest\` again; \`-c\` or \`--continue\` resumes the last
 session.
 
 ## Commands

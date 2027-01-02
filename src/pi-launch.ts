@@ -1063,6 +1063,7 @@ export function buildRuntimeOptions(
     createNoRetryLimitExtension(),
     createImageOmitExtension(),
     createReasoningStallExtension({ notify: false }),
+    createOutputLimitExtension(opts.models),
     createLoopGuardExtension({ subagent: true, terminal: false }),
     createToolsOffPromptExtension(toolsSwitch), // last: see its comment
   ];
@@ -1142,7 +1143,7 @@ export function buildRuntimeOptions(
     errorNoticeExtension,
     createReasoningStallExtension(),
     createUpgradeNoticeExtension({ baseUrl: opts.baseUrl }),
-    createOutputLimitExtension(),
+    createOutputLimitExtension(opts.models),
     createToolOutcomesExtension(),
     createCostExperimentExtension(opts.costArm),
     toolGuardExtension,

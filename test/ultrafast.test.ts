@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI, ExtensionFactory, InlineExtension, ModelRoute } from "@earendil-works/pi-coding-agent";
 import { CONTEXT_WINDOW, PROVIDER_NAME, buildProviderConfig, contextWindowFor } from "../src/provider";
-import { MAX_OUTPUT_TOKENS } from "../src/output-limit";
+import { MAX_OUTPUT_TOKENS } from "../src/provider";
 import { ULTRAFAST_CATALOG_ID, ULTRAFAST_PICKER_ID, createUltrafastExtension } from "../src/ultrafast";
 import { freeModelBase, headerLines } from "../src/header";
 import { pickerModelName } from "../src/pi-launch";

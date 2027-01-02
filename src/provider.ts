@@ -6,7 +6,6 @@
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
 import { AD_CONTEXT_HEADER, AD_CONTEXT_OPT_OUT } from "@freepi/shared";
 import { CLI_VERSION } from "./version";
-import { MAX_OUTPUT_TOKENS } from "./output-limit";
 
 export const PROVIDER_NAME = "free-pi";
 /** Second provider for the Defense models; pi badges each picker row with its provider name.
@@ -116,6 +115,8 @@ export interface CatalogModel {
   maker?: string;
   intelligence?: number;
   context_window?: number;
+  /** The most tokens one reply can have (thinking included). Absent when the server does not know it. */
+  max_output_tokens?: number;
   unavailable?: boolean;
   /** Cached route health from /client-version. false = no healthy route right now. Absent = unknown. */
   healthy?: boolean;
@@ -136,6 +137,22 @@ export interface CatalogModel {
   timp_expected_rtmr2?: string[];
   timp_require_all_registers?: boolean;
   timp_stream_supported?: boolean;
+}
+
+/**
+ * The output limit of a model whose own limit is unknown, the same as the server's.
+ *
+ * buildProviderConfig registers it with pi as every Freepi model's maxTokens, also when the model can write more; the request
+ * hook in output-limit.ts sends the model's real limit. They differ on purpose: pi takes a reply cut off below the registered
+ * maxTokens for a full context, so it compacts the chat and asks again. The server lowers the limit when credits run low or a
+ * fallback route can write less, and with the real limit registered each such reply would cost a compaction and a retry.
+ */
+export const MAX_OUTPUT_TOKENS = 32_768;
+
+/** The model's own output limit from the catalog (/client-version), or MAX_OUTPUT_TOKENS when it is missing or not a positive integer. */
+export function outputLimitFor(models: readonly CatalogModel[], modelId: string | undefined): number {
+  const own = models.find((m) => m.id === modelId)?.max_output_tokens;
+  return Number.isSafeInteger(own) && own! > 0 ? own! : MAX_OUTPUT_TOKENS;
 }
 
 export function splitCatalogModels(models: CatalogModel[]): {
@@ -227,7 +244,7 @@ export function buildProviderConfig(
       input: m.vision ? (["text", "image"] as const) : (["text"] as const),
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: contextWindowFor(m.id),
-      maxTokens: MAX_OUTPUT_TOKENS,
+      maxTokens: MAX_OUTPUT_TOKENS, // what pi plans with; output-limit.ts sends the model's own limit
     })),
   };
 }

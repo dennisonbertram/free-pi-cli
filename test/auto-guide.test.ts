@@ -10,7 +10,7 @@ const release = "a".repeat(64);
 const guide = (id: string, title: string, content = `Rules of ${id}.`) => ({ id, title, variant: "default", content, resources: [] });
 const game = { kind: "auto", release, bytes: 1, guides: [guide("quickstart-browser-game", "Browser game"), guide("game-textures", "Game textures")] };
 
-function setup(answer: (body: any) => unknown, over: { enabled?: boolean; allowed?: boolean; provider?: string; entries?: any[]; saved?: string[] } = {}) {
+function setup(answer: (body: any) => unknown, over: { enabled?: boolean; allowed?: boolean; provider?: string; entries?: any[]; saved?: string[]; tools?: string[] } = {}) {
   const handlers: Record<string, ((...a: any[]) => any)[]> = {};
   const entries: any[] = over.entries ?? [];
   const requests: any[] = [];
@@ -27,7 +27,7 @@ function setup(answer: (body: any) => unknown, over: { enabled?: boolean; allowe
   for (const value of over.saved ?? []) vault.tokenize(value, "SECRET");
   const ext = createSkillToolExtension({
     secretShield: new SecretShield({ vault, enabled: true }),
-    baseUrl: "https://api.test", getToken: () => "jwt", version: "1", stacks: () => [], publicTools: [SKILL_TOOL_NAME],
+    baseUrl: "https://api.test", getToken: () => "jwt", version: "1", stacks: () => [], publicTools: [SKILL_TOOL_NAME, ...(over.tools ?? [])],
     fetchImpl: (async (_url: string, init: RequestInit) => {
       const body = JSON.parse(init.body as string);
       requests.push(body);
@@ -40,7 +40,7 @@ function setup(answer: (body: any) => unknown, over: { enabled?: boolean; allowe
   (typeof ext === "function" ? ext : ext.factory)({
     registerTool: (t: any) => (tool = t), registerCommand: (n: string, c: any) => (commands[n] = c), registerEntryRenderer() {},
     on: (e: string, h: any) => void (handlers[e] ??= []).push(h),
-    getCommands: () => [], getActiveTools: () => [SKILL_TOOL_NAME],
+    getCommands: () => [], getActiveTools: () => [SKILL_TOOL_NAME, ...(over.tools ?? [])],
     appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
   } as unknown as ExtensionAPI);
   const emit = async (event: string, data: any = {}) => {
@@ -75,6 +75,20 @@ describe("automatic guides", () => {
     const lines = s.entries.filter((e) => e.customType === GUIDE_LINE_ENTRY);
     expect(lines).toHaveLength(1);
     expect(guideLine(lines[0].data.titles)).toBe("Using guide: Browser game, Game textures");
+  });
+
+  test("the automatic lookup and find_skill name the 3D kit only while check_3d_model is active", async () => {
+    const many = Array.from({ length: 200 }, (_, i) => `tool_${i}`);
+    for (const tools of [["check_3d_model"], [...many, "check_3d_model"], many]) {
+      const s = setup(() => ({ kind: "none" }), { tools });
+      await s.say("make me a 3d dragon");
+      await s.run({ query: "3d dragon" });
+      expect(s.requests.map((r) => r.auto)).toEqual([true, undefined]);
+      for (const r of s.requests) {
+        expect(r.tools.filter((t: string) => t === "kit_3d_v2")).toHaveLength(tools.includes("check_3d_model") ? 1 : 0);
+        expect(r.tools.length).toBeLessThanOrEqual(128);
+      }
+    }
   });
 
   test("a follow-up names the loaded guides and never adds one twice", async () => {

@@ -1,6 +1,5 @@
 import type { InlineExtension, ModelRoute } from "@earendil-works/pi-coding-agent";
-import { PROVIDER_NAME, contextWindowFor, type CatalogModel } from "./provider";
-import { MAX_OUTPUT_TOKENS } from "./output-limit";
+import { MAX_OUTPUT_TOKENS, PROVIDER_NAME, contextWindowFor, type CatalogModel } from "./provider";
 
 /**
  * pi defaults a virtual model to thinking "off" only. Catalog models are registered with reasoning: true and no

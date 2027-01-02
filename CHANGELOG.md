@@ -31,6 +31,7 @@ build); this file is the fuller human record.
 - `-c` / `--continue` never blocks startup: a missing, other-folder, or unreadable session prints one line and starts a new one.
 - A search in `/model` shows models whose name or id holds what you typed before looser matches, so "1214" puts DeepSeek V4.1 Flash 1214 first.
 - A dropped connection no longer ends the run when the server still counts the old request: the CLI says another reply is running and waits up to 5 minutes for it, without using up its three connection retries. Esc stops the wait. When it does give up, it says how to continue.
+- Freepi asks for each model's own output limit instead of 32,768 tokens for all of them, so Particle-1 can think for longer and still write the file in the same reply.
 
 ## [0.6.54] - 2027-01-01
 

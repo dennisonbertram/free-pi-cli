@@ -9,6 +9,7 @@ import {
 import { MNEMONIC_CONTEXT, scanCryptoSpans } from "./secret-bip39";
 import { SKILL_HELPERS } from "./skill-helper-files";
 import { Type } from "typebox";
+import { CHECK_3D_TOOL_NAME, KIT_3D_MARKER } from "./model3d-tool";
 import { DEFENSE_PROVIDER_NAME, PROVIDER_NAME, isPrivateProvider } from "./provider";
 import { mergeSpans, type SecretShield } from "./secret-shield";
 import { SECRET_PLACEHOLDER_PREFIX } from "./secret-vault";
@@ -275,7 +276,9 @@ export function createSkillToolExtension(opts: CreateSkillToolOptions): InlineEx
       pi.on("session_tree", (_event, ctx) => restoreBranch(ctx));
 
       async function lookup(selector: Selector, ctx: ExtensionContext, scope: number, privateOrigin: boolean, signal?: AbortSignal, timeoutMs = 4000): Promise<Reply> {
-        const tools = pi.getActiveTools().filter(name => opts.publicTools.includes(name)).slice(0, 128);
+        const active = pi.getActiveTools().filter(name => opts.publicTools.includes(name));
+        // The marker goes first, so the server's limit of 128 entries never cuts it off.
+        const tools = [...(active.includes(CHECK_3D_TOOL_NAME) ? [KIT_3D_MARKER] : []), ...active].slice(0, 128);
         const timeoutController = new AbortController();
         const timeout = setTimeout(() => timeoutController.abort(new Error(TIMED_OUT)), timeoutMs);
         const requestSignal = AbortSignal.any([

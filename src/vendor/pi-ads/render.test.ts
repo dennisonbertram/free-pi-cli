@@ -70,6 +70,8 @@ describe("inline vs banner duplicate", () => {
     const inline = createInlineRenderer(screen);
     const { ctx, widgetCalls } = fakeCtx();
     await banner.render(deps(fetchImpl), ctx, config);
+    drawAt(widgetCalls.at(-1)?.content, 80); // the ad is shown once pi paints it
+    await Bun.sleep(0);
     for (let turn = 1; turn <= 5; turn++) await inline.onTurnEnd(deps(fetchImpl), ctx, config);
     expect(widgetCalls.filter((w) => w.content !== undefined).map((w) => w.id)).toEqual([BANNER_WIDGET_ID]);
     expect(impressions).toBe(1);
@@ -165,6 +167,8 @@ describe("inline cadence", () => {
     expect(widgetCalls.length).toBe(1);
     expect(widgetCalls[0]?.id).toBe(INLINE_WIDGET_ID);
     expect(widgetCalls[0]?.content).not.toBeUndefined();
+    drawAt(widgetCalls[0]?.content, 80);
+    await Bun.sleep(0);
 
     for (let turn = 6; turn <= 9; turn++) {
       await inline.onTurnEnd(deps(fetchImpl), ctx, config);
@@ -176,6 +180,8 @@ describe("inline cadence", () => {
     await inline.onTurnEnd(deps(fetchImpl), ctx, config); // turn 10
     expect(widgetCalls.length).toBe(3);
     expect(widgetCalls[2]?.content).not.toBeUndefined();
+    drawAt(widgetCalls[2]?.content, 80);
+    await Bun.sleep(0);
 
     expect(impressionCalls).toBe(2); // one per distinct ad shown (turn 5, turn 10)
   });
@@ -198,17 +204,28 @@ describe("banner: empty slot and fetch failure", () => {
     expect(widgetCalls[0]?.content).toBeUndefined();
   });
 
-  test("a fetch failure clears the widget and never throws", async () => {
+  test("a fetch failure keeps the current banner instead of blanking it, and never throws (#27)", async () => {
+    let fail = false;
     const fetchImpl = (async () => {
-      throw new Error("ECONNREFUSED");
+      if (fail) throw new Error("ECONNREFUSED");
+      return jsonResponse(AD_BODY);
     }) as unknown as typeof fetch;
     const banner = createBannerRenderer();
     const { ctx, widgetCalls } = fakeCtx();
 
-    await banner.render(deps(fetchImpl), ctx, config);
+    // nothing shown yet: a failure sets nothing and reports not shown
+    fail = true;
+    expect(await banner.render(deps(fetchImpl), ctx, config)).toBe(false);
+    expect(widgetCalls.length).toBe(0);
 
-    expect(widgetCalls.length).toBe(1);
-    expect(widgetCalls[0]?.content).toBeUndefined();
+    // an ad is shown, then a transient failure: the banner stays on screen (no clear call)
+    fail = false;
+    expect(await banner.render(deps(fetchImpl), ctx, config)).toBe(true);
+    const shownCalls = widgetCalls.length;
+    fail = true;
+    expect(await banner.render(deps(fetchImpl), ctx, config)).toBe(false);
+    expect(widgetCalls.length).toBe(shownCalls);
+    expect(widgetCalls.at(-1)?.content).not.toBeUndefined();
   });
 });
 
@@ -230,12 +247,34 @@ describe("impression tracking", () => {
     }) as unknown as typeof fetch;
 
     const banner = createBannerRenderer();
-    const { ctx } = fakeCtx();
+    const { ctx, widgetCalls } = fakeCtx();
 
     await banner.render(deps(fetchImpl), ctx, config);
+    drawAt(widgetCalls.at(-1)?.content, 80);
+    await Bun.sleep(0);
     await banner.render(deps(fetchImpl), ctx, config); // repaint: same ad, same click_token
+    drawAt(widgetCalls.at(-1)?.content, 80);
+    await Bun.sleep(0);
 
     expect(impressionCalls).toBe(1);
+  });
+
+  test("no impression and no token are recorded until the widget actually paints", async () => {
+    let impressionCalls = 0;
+    const fetchImpl = (async (input: string) => {
+      const url = new URL(input.toString());
+      if (url.pathname === "/ads/next") return jsonResponse(AD_BODY);
+      if (url.pathname === "/ads/impression") {
+        impressionCalls += 1;
+        return jsonResponse({ ok: true });
+      }
+      return new Response(null, { status: 404 });
+    }) as unknown as typeof fetch;
+    const banner = createBannerRenderer();
+    const { ctx } = fakeCtx();
+    await banner.render(deps(fetchImpl), ctx, config);
+    await Bun.sleep(0);
+    expect(impressionCalls).toBe(0);
   });
 });
 

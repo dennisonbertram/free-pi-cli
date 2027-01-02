@@ -5,12 +5,11 @@ import type { ExtensionAPI, ExtensionContext, InlineExtension } from "@earendil-
 import { loadConfig } from "./config";
 import type { AdsDeps, AdTrigger } from "./api";
 import { createBannerRenderer } from "./banner";
-import { createInlineRenderer } from "./inline";
 import type { AdScreen } from "./screen";
 import { renderMeter } from "./meter";
 import { isByoModel, isFreePiRequest } from "./byo";
 import { BYO_INPUT_ENTRY, byoInputData, latestPairIsPrivate } from "./api";
-import { TURN_HEADER, createTurnHeaderExtension, currentTurnId, setByoRun, startTurn, takeRenderedAdToken } from "./turn";
+import { TURN_HEADER, clearRenderedAdToken, createTurnHeaderExtension, currentTurnId, peekRenderedAdToken, setByoRun, startTurn } from "./turn";
 import { AD_CONTEXT_HEADER, AD_CONTEXT_OPT_OUT, AD_TOKEN_HEADER, type MeResponse } from "@freepi/shared";
 
 export { createTurnHeaderExtension };
@@ -115,7 +114,6 @@ export function createAdsExtension(opts: CreateAdsExtensionOptions): InlineExten
       let stopped = false;
       const screen: AdScreen = {};
       const banner = createBannerRenderer({ onBannerAd: opts.onBannerAd, isActive: () => !stopped, screen });
-      const inline = createInlineRenderer(screen);
       // Cadence: one /ads/next request per new user message (Gravity: "call this for each user query"), never awaited by the model
       // call. No idle timer, no inline-card request, and (REFRESH_ON_TURN_END off) no refresh during a run. With the flag on, turn_end
       // refreshes at most once a minute and a user-message request restarts that minute. The launch ad is the first message's ad.
@@ -127,21 +125,18 @@ export function createAdsExtension(opts: CreateAdsExtensionOptions): InlineExten
       // The current run (from a user message until pi settles: queued follow-ups and retries included) started on the user's own key.
       // `escalated`: it has since used something free-pi serves, so it shows an ad. Counted once, when the run settles.
       let byoRun: { provider: string; escalated: boolean } | undefined;
-      const renderBanner = async (ctx: ExtensionContext, trigger: AdTrigger, force = false, prompt?: string, noContext = false) => {
-        if (stopped) return;
-        if (!force && (bannerInFlight || Date.now() - lastBannerAt < BANNER_MIN_REFRESH_MS)) return;
+      const renderBanner = async (ctx: ExtensionContext, trigger: AdTrigger, force = false, prompt?: string, noContext = false): Promise<boolean> => {
+        if (stopped) return false;
+        if (!force && (bannerInFlight || Date.now() - lastBannerAt < BANNER_MIN_REFRESH_MS)) return false;
         bannerInFlight = true;
         // The response paints only while it still belongs to the turn that asked for it and that turn still shows ads.
         const turn = currentTurnId();
         const isCurrent = () => currentTurnId() === turn && !(byoRun && !byoRun.escalated);
-        // The server never accepted the launch request, so its turn id is worth nothing: the first message asks for its own.
-        const onFailed = () => {
-          if (trigger === "launch") launchTurnUnused = false;
-        };
         try {
-          await banner.render(deps, ctx, config, trigger, prompt, { noContext, isCurrent, onFailed });
+          return await banner.render(deps, ctx, config, trigger, prompt, { noContext, isCurrent });
         } catch {
           // Most callers do not await this, so a UI that cannot draw the result must not become an unhandled rejection (Node exits on one).
+          return false;
         } finally {
           bannerInFlight = false;
           lastBannerAt = Date.now();
@@ -156,7 +151,7 @@ export function createAdsExtension(opts: CreateAdsExtensionOptions): InlineExten
         escalate(ctx, "a Freepi model");
         const id = currentTurnId();
         if (id) event.headers[TURN_HEADER] = id;
-        const adToken = takeRenderedAdToken();
+        const adToken = peekRenderedAdToken();
         if (adToken) event.headers[AD_TOKEN_HEADER] = adToken;
         // The server keeps each completion's latest user/assistant pair for later ads (and inline ads use it): not when that pair, or
         // the run, is on the user's own key.
@@ -182,14 +177,16 @@ export function createAdsExtension(opts: CreateAdsExtensionOptions): InlineExten
       pi.on("session_start", async (_event, ctx) => {
         stopped = false;
         explained = false;
-        inline.reset(ctx);
         startTurn();
-        launchTurnUnused = true;
         launchAt = Date.now();
         launchToken = await Promise.resolve(deps.getToken()).catch(() => undefined);
 
         opts.registerMeterRefresh?.(() => renderMeter(deps, ctx));
-        await Promise.all([renderBanner(ctx, "launch", true), renderMeter(deps, ctx, { me: opts.initialMe?.() })]);
+        const [launchShown] = await Promise.all([renderBanner(ctx, "launch", true), renderMeter(deps, ctx, { me: opts.initialMe?.() })]);
+        // The launch ad covers the first message only if an ad actually showed: a 204
+        // no-fill or a failed fetch must not spend it, or the whole first turn runs
+        // with no ad on screen and no token to send (#64).
+        launchTurnUnused = launchShown;
       });
 
       // A run started by a user message (not a tool-result continuation, which is the same run).
@@ -266,6 +263,7 @@ export function createAdsExtension(opts: CreateAdsExtensionOptions): InlineExten
 
       pi.on("session_shutdown", () => {
         stopped = true;
+        clearRenderedAdToken();
       });
     },
   };

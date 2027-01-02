@@ -24,15 +24,23 @@ function ad(extra: Ad = {}) {
   };
 }
 
+const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
 function ctx() {
   const widgets = new Map<string, unknown>();
   const c = {
     ui: {
       setWidget: (id: string, v: unknown) => (v === undefined ? widgets.delete(id) : widgets.set(id, v)),
-      theme: { fg: (_c: string, t: string) => t, bold: (t: string) => t },
+      theme,
     },
   } as unknown as ExtensionContext;
-  return { c, widgets };
+  // Renders the widget pi would draw (the ad token + impression are recorded at first paint) and
+  // yields a tick so the fire-and-forget impression POST is recorded by the fake network.
+  const paint = async (id = "freepi-ad", width = 80) => {
+    const w = widgets.get(id);
+    if (typeof w === "function") (w as (tui: unknown, theme: unknown) => { render(w: number): string[] })(undefined, theme).render(width);
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  return { c, widgets, paint };
 }
 
 /** Fake network: /ads/next serves `ads[slot]`; records every call. */
@@ -59,7 +67,9 @@ function net(ads: Partial<Record<"banner" | "inline", ReturnType<typeof ad>>>, i
 describe("device headers on /ads/next", () => {
   test("sends x-client-version, x-client-os and x-client-arch on /ads/next only", async () => {
     const t = net({ banner: ad() });
-    await createBannerRenderer().render(t.deps({ clientVersion: "0.6.18" }), ctx().c, config);
+    const { c, paint } = ctx();
+    await createBannerRenderer().render(t.deps({ clientVersion: "0.6.18" }), c, config);
+    await paint();
     const h = t.calls.find((c) => c.url.includes("/ads/next"))!.headers;
     expect(h["x-client-version"]).toBe("0.6.18");
     expect(h["x-client-os"]).toBe(process.platform);
@@ -80,11 +90,15 @@ describe("x-gravity-context header", () => {
   test("not sent when the getter returns undefined, throws, or is absent; never on /ads/impression", async () => {
     for (const getGravityContext of [() => undefined, () => { throw new Error("x"); }, undefined]) {
       const t = net({ banner: ad() });
-      await createBannerRenderer().render(t.deps({ getGravityContext }), ctx().c, config);
+      const { c, paint } = ctx();
+      await createBannerRenderer().render(t.deps({ getGravityContext }), c, config);
+      await paint();
       expect(t.calls.some((c) => "x-gravity-context" in c.headers)).toBe(false);
     }
     const t = net({ banner: ad() });
-    await createBannerRenderer().render(t.deps({ getGravityContext: () => "abc" }), ctx().c, config);
+    const { c, paint } = ctx();
+    await createBannerRenderer().render(t.deps({ getGravityContext: () => "abc" }), c, config);
+    await paint();
     expect("x-gravity-context" in t.calls.find((c) => c.url.endsWith("/ads/impression"))!.headers).toBe(false);
   });
 });
@@ -92,7 +106,9 @@ describe("x-gravity-context header", () => {
 describe("client-fired Gravity impression", () => {
   test("gravity banner: imp_url fired once with no auth header, imp_fired true posted", async () => {
     const t = net({ banner: ad({ source: "gravity", imp_url: IMP }) });
-    await createBannerRenderer().render(t.deps(), ctx().c, config);
+    const { c, paint } = ctx();
+    await createBannerRenderer().render(t.deps(), c, config);
+    await paint();
     expect(t.impFetches().map((c) => c.url)).toEqual([IMP]);
     expect(t.impFetches()[0]!.headers.Authorization).toBeUndefined();
     expect(t.impressionBodies()[0].imp_fired).toBe(true);
@@ -100,15 +116,19 @@ describe("client-fired Gravity impression", () => {
 
   test("not a TTY: imp_url is not fetched and imp_fired is not posted", async () => {
     const t = net({ banner: ad({ source: "gravity", imp_url: IMP }) });
-    await createBannerRenderer().render(t.deps({ isTTY: () => false }), ctx().c, config);
+    const { c, paint } = ctx();
+    await createBannerRenderer().render(t.deps({ isTTY: () => false }), c, config);
+    await paint();
     expect(t.impFetches().length).toBe(0);
     expect(t.impressionBodies()[0].imp_fired).toBeUndefined();
   });
 
   test("gravity inline ad fires too", async () => {
     const t = net({ inline: ad({ source: "gravity", imp_url: IMP }) });
+    const { c, paint } = ctx();
     const inline = createInlineRenderer();
-    for (let i = 0; i < config.adInlineTurnFrequency; i++) await inline.onTurnEnd(t.deps(), ctx().c, config);
+    for (let i = 0; i < config.adInlineTurnFrequency; i++) await inline.onTurnEnd(t.deps(), c, config);
+    await paint("freepi-ad-inline");
     expect(t.impFetches().length).toBe(1);
     expect(t.impressionBodies()[0].imp_fired).toBe(true);
   });
@@ -116,7 +136,9 @@ describe("client-fired Gravity impression", () => {
   test("own ad, or a non-Gravity host, is never fired", async () => {
     for (const a of [ad({ source: "own", imp_url: IMP }), ad({ source: "gravity", imp_url: "https://evil.example/imp" }), ad({ source: "gravity", imp_url: "http://api.trygravity.ai/imp" }), ad({ source: "gravity", imp_url: "https://nottrygravity.ai/imp" })]) {
       const t = net({ banner: a });
-      await createBannerRenderer().render(t.deps(), ctx().c, config);
+      const { c, paint } = ctx();
+      await createBannerRenderer().render(t.deps(), c, config);
+      await paint();
       expect(t.impFetches().length).toBe(0);
       expect(t.calls.filter((c) => c.url.includes("evil") || c.url.includes("nottry")).length).toBe(0);
       expect(t.impressionBodies()[0].imp_fired).toBeUndefined();
@@ -126,7 +148,9 @@ describe("client-fired Gravity impression", () => {
   test("an attempted fire that fails still sends imp_fired true (no double count)", async () => {
     for (const status of ["throw", 500] as const) {
       const t = net({ banner: ad({ source: "gravity", imp_url: IMP }) }, status);
-      await createBannerRenderer().render(t.deps(), ctx().c, config);
+      const { c, paint } = ctx();
+      await createBannerRenderer().render(t.deps(), c, config);
+      await paint();
       expect(t.impFetches().length).toBe(1);
       expect(t.impressionBodies()[0].imp_fired).toBe(true);
     }
@@ -139,7 +163,9 @@ describe("client-fired Gravity impression", () => {
       if (url.startsWith("https://api.trygravity")) throw new Error("sync");
       return inner(url, init);
     }) as unknown as typeof fetch;
-    await createBannerRenderer().render(t.deps({ fetchImpl }), ctx().c, config);
+    const { c, paint } = ctx();
+    await createBannerRenderer().render(t.deps({ fetchImpl }), c, config);
+    await paint();
     expect(t.impressionBodies()[0].imp_fired).toBe(true);
   });
 
@@ -148,15 +174,19 @@ describe("client-fired Gravity impression", () => {
     const inner = t.deps().fetchImpl!;
     const fetchImpl = ((url: string, init?: RequestInit) =>
       url.startsWith("https://api.trygravity") ? new Promise(() => {}) : inner(url, init)) as unknown as typeof fetch;
+    const { c, paint } = ctx();
     const done = await Promise.race([
-      createBannerRenderer().render(t.deps({ fetchImpl }), ctx().c, config).then(() => "done"),
+      createBannerRenderer().render(t.deps({ fetchImpl }), c, config).then(async () => {
+        await paint();
+        return "done";
+      }),
       new Promise((r) => setTimeout(() => r("hung"), 500)),
     ]);
     expect(done).toBe("done");
     expect(t.impressionBodies()[0].imp_fired).toBe(true);
     const inl = createInlineRenderer();
     const done2 = await Promise.race([
-      (async () => { for (let i = 0; i < config.adInlineTurnFrequency; i++) await inl.onTurnEnd(t.deps({ fetchImpl }), ctx().c, config); return "done"; })(),
+      (async () => { for (let i = 0; i < config.adInlineTurnFrequency; i++) await inl.onTurnEnd(t.deps({ fetchImpl }), c, config); await paint("freepi-ad-inline"); return "done"; })(),
       new Promise((r) => setTimeout(() => r("hung"), 500)),
     ]);
     expect(done2).toBe("done");
@@ -327,7 +357,10 @@ describe("x-ad-context header", () => {
 
   test("never sent on /ads/impression", async () => {
     const t = net({ banner: ad() });
-    await createBannerRenderer().render(t.deps({ adContext: { redact } }), withBranch([entry("user", "hi")]), config);
+    const { c, paint } = ctx();
+    (c as unknown as { sessionManager: unknown }).sessionManager = { getBranch: () => [entry("user", "hi")] };
+    await createBannerRenderer().render(t.deps({ adContext: { redact } }), c, config);
+    await paint();
     expect("x-ad-context" in t.calls.find((x) => x.url.endsWith("/ads/impression"))!.headers).toBe(false);
   });
 });

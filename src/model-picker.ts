@@ -456,10 +456,13 @@ function arrange(s: Sel): void {
   const query = s.searchInput.getValue().trim();
   const last = arranged.get(s);
   const keep = query ? (last?.query === query ? last.key : undefined) : (last?.key ?? itemKey(s.filteredModels[s.selectedIndex]));
+  // Without a search: cheapest first. With one: models that hold every typed word, then pi's loose matches; in both, pi's order with the group of the best match first.
+  const words = query.toLowerCase().split(/[\s/]+/);
+  const holds = (i: PickerItem) => words.every((w) => `${i.provider} ${i.id} ${i.model.name ?? ""} ${nameOf(entryOfItem(i) ?? { id: "" })}`.toLowerCase().includes(w));
   const found = s.filteredModels.filter((i) => !isBuy(i));
-  // Without a search: cheapest first. With one: pi's match order, and the group with the best match first, because pi also returns loose matches.
   const groupOf = (i: PickerItem) => pickerGroupOf(entryOfItem(i));
-  const sorted = query ? [...new Set(found.map(groupOf))].flatMap((g) => found.filter((i) => groupOf(i) === g)) : orderPicker(found, entryOfItem, defaultModelId);
+  const grouped = (list: PickerItem[]) => [...new Set(list.map(groupOf))].flatMap((g) => list.filter((i) => groupOf(i) === g));
+  const sorted = query ? [...grouped(found.filter(holds)), ...grouped(found.filter((i) => !holds(i)))] : orderPicker(found, entryOfItem, defaultModelId);
   const b = balancesFrom(getAllowanceCache());
   const at = sorted.findIndex((i) => pickerGroupOf(entryOfItem(i)) === "credit_only");
   const list = at >= 0 && b && !b.unlimited && b.premium <= 0 ? [...sorted.slice(0, at), BUY_ITEM, ...sorted.slice(at)] : sorted;

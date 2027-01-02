@@ -2,13 +2,15 @@ import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { activeGuides, guideLine, GUIDE_LINE_ENTRY, GUIDE_MESSAGE, guideQuery, MAX_GUIDE_BYTES } from "../src/auto-guide";
 import { buildGoalContinuationPrompt, buildGoalInitialPrompt } from "../src/goal-mode";
+import { SecretShield } from "../src/secret-shield";
+import { SecretVault } from "../src/secret-vault";
 import { createSkillToolExtension, SKILL_TOOL_NAME } from "../src/skill-tool";
 
 const release = "a".repeat(64);
 const guide = (id: string, title: string, content = `Rules of ${id}.`) => ({ id, title, variant: "default", content, resources: [] });
 const game = { kind: "auto", release, bytes: 1, guides: [guide("quickstart-browser-game", "Browser game"), guide("game-textures", "Game textures")] };
 
-function setup(answer: (body: any) => unknown, over: { enabled?: boolean; allowed?: boolean; provider?: string; entries?: any[] } = {}) {
+function setup(answer: (body: any) => unknown, over: { enabled?: boolean; allowed?: boolean; provider?: string; entries?: any[]; saved?: string[] } = {}) {
   const handlers: Record<string, ((...a: any[]) => any)[]> = {};
   const entries: any[] = over.entries ?? [];
   const requests: any[] = [];
@@ -21,7 +23,10 @@ function setup(answer: (body: any) => unknown, over: { enabled?: boolean; allowe
     sessionManager: { getBranch: () => entries, getSessionId: () => "s" },
     ui: { notify: (m: string) => notes.push(m) },
   };
+  const vault = new SecretVault("unused-auto-guide-vault", { persist: false });
+  for (const value of over.saved ?? []) vault.tokenize(value, "SECRET");
   const ext = createSkillToolExtension({
+    secretShield: new SecretShield({ vault, enabled: true }),
     baseUrl: "https://api.test", getToken: () => "jwt", version: "1", stacks: () => [], publicTools: [SKILL_TOOL_NAME],
     fetchImpl: (async (_url: string, init: RequestInit) => {
       const body = JSON.parse(init.body as string);
@@ -205,6 +210,58 @@ describe("automatic guides", () => {
     await s.say(`make me a 3d game with key sk-ant-api03-${"Ab1".repeat(31)}AA`);
     await s.say(`publish my game with npm_${"Ab12".repeat(9)}`);
     expect(s.requests).toHaveLength(0);
+  });
+
+  test("a word that holds a saved secret is left out, without a mark, and the rest of the request still finds the guide", async () => {
+    const s = setup(() => game, { saved: ["keys", "dev"] });
+    expect(await s.say("make a 3d racing game with arrow keys")).toHaveLength(1);
+    await s.say("make a developer dashboard with a dev server");
+    expect(s.requests.map((r) => r.query)).toEqual(["make a 3d racing game with arrow", "make a dashboard with a server"]);
+  });
+
+  const key = `sk-ant-api03-${"Ab1".repeat(31)}AA`;
+  const npm = `npm_${"Ab12".repeat(9)}`;
+  const send = async (saved: string[], text: string): Promise<string | undefined> => {
+    const s = setup(() => game, { saved });
+    await s.say(text);
+    return s.requests[0]?.query;
+  };
+
+  test("no part of a saved value reaches the lookup", async () => {
+    const saved = ["hunter22", "hunter2", "2wolf", key];
+    expect(await send(saved, "make a game with hunter22 and hunter2")).toBe("make a game with and");
+    expect(await send(saved, "make a game about hunter2wolf today")).toBe("make a game about today"); // two values that overlap
+    expect(await send(saved, `make a game with ${key}`)).toBe("make a game with");
+    expect(await send(saved, 'make a game with password="hunter22"')).toBe("make a game with");
+    // Whole only once the words are joined.
+    expect(await send(["correct horse battery"], "make a game, correct\nhorse `x` battery")).toBe("make a game,");
+    // Across the 300-character cut, and moved in front of it by another dropped word.
+    expect(await send(["correct horse battery"], `${"game ".repeat(58)}correct\nhorse battery`)).toBe("game ".repeat(58).trim());
+    expect(await send(["hunter2", "correct horse battery"], `${"hunter2 ".repeat(20)}${"game ".repeat(27)}correct\nhorse battery`)).toBe("game ".repeat(27).trim());
+    // Joined with the next line, both values overlap; on their own lines only the second is whole.
+    const two = ["correct horse battery", "battery staple"];
+    expect(await send(two, "make a game, correct horse\nbattery staple")).toBe("make a game,");
+    expect(await send(two, "make a game, correct horse\nbattery staple with cars")).toBeUndefined();
+    // Dropping one value completes another.
+    expect(await send(["keys", "correct horse"], "make a game, correct keys horse")).toBe("make a game,");
+    expect(await send(["blue moon", "correct horse"], "make a game, correct blue\nmoon horse")).toBeUndefined();
+  });
+
+  test("a secret that is not saved stops the lookup, also when saved values or the cleaning hide its shape", async () => {
+    expect(await send(["hunter2"], `make a game with hunter2 and ${npm}`)).toBeUndefined();
+    expect(await send(["hunter22"], `make a game with npm_${"Ab12".repeat(4)}hunter22${"Ab12".repeat(3)}`)).toBeUndefined(); // a saved value inside it
+    expect(await send(["hunter2"], `make a game with hunter2${npm} please`)).toBe("make a game with please"); // glued to a saved value
+    expect(await send(["hunter2"], "make a game with hunter2 and api_key=$LOCAL_KEY")).toBeUndefined();
+    expect(await send(["password"], 'make a game with password="abc"')).toBeUndefined(); // a saved word that is also a key name
+    expect(await send([], "make a game, token `x` = abcdefgh1234")).toBeUndefined();
+    expect(await send([], `${"game ".repeat(57)}token \`x\` = abcdefgh1234`)).toBeUndefined(); // only its start is before the cut
+    expect(await send([], `make a game with \`${npm}\``)).toBeUndefined(); // in code, which is never sent
+    const [a, b] = ["abandon ability able about above absent", "absorb abstract absurd abuse access accident"];
+    expect(await send([], `make a wallet. My seed phrase: ${a}\n${b}`)).toBeUndefined();
+    expect(await send([], `my seed phrase is:\n${a}\n${b}\nmake a wallet game with it`)).toBeUndefined();
+    expect(await send(["about"], `make a wallet. My seed phrase: ${a}\n${b}`)).toBeUndefined(); // one of its words is saved
+    expect(await send([], `${"game ".repeat(46)}seed phrase: ${a}\n${b}`)).toBeUndefined(); // only its start is before the cut
+    expect(await send([`${a} ${b}`], `make a wallet game. My seed phrase: ${a} ${b}`)).toBe("make a wallet game. My seed phrase:");
   });
 
   test("an older server, a bad reply or a slow one just continues", async () => {

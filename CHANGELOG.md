@@ -5,9 +5,11 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
-## Unreleased
+## [0.6.55] - 2027-01-02
 
 ### Added
+- Guides load by themselves: when your request clearly fits one of Freepi's guides, Freepi loads it before work starts and shows one line, such as "Using guide: Browser game". It skips this in private chats, in shared rooms, with tools off and on your own model key. `/guides off` turns it off.
+- `capture_screenshot` can open an HTML file of your project directly, shows WebGL pages such as 3D games, and lists what the page wrote to its console.
 - `capture_screenshot` can show lower parts of a page (`scroll`), and says which part of the page the picture shows.
 - 3D models: smooth animals, characters and rocks. Limbs and bodies blend into each other, with scales, ridges, plates and wrinkles as real geometry.
 - 3D models: webbed wings, hands that hold things or wave, and smooth bodies such as rockets with fins that fit them.
@@ -23,8 +25,11 @@ build); this file is the fuller human record.
 - 3D models: the check lists every overlap at once, measures joined parts as one object, and keeps the model when the shape library runs out of memory.
 
 ### Fixed
+- An image that the model or your account can't use no longer makes every later message fail. Freepi leaves it out, says so once and continues the chat.
+- When your Freepi version is too old for the server, Freepi stops and shows the update command instead of retrying.
 - Phone pictures from `capture_screenshot` are laid out at 390 px, as on a phone. They were laid out at 500 px and cut off.
 - `-c` / `--continue` never blocks startup: a missing, other-folder, or unreadable session prints one line and starts a new one.
+- A search in `/model` shows models whose name or id holds what you typed before looser matches, so "1214" puts DeepSeek V4.1 Flash 1214 first.
 - A dropped connection no longer ends the run when the server still counts the old request: the CLI says another reply is running and waits up to 5 minutes for it, without using up its three connection retries. Esc stops the wait. When it does give up, it says how to continue.
 
 ## [0.6.54] - 2027-01-01

@@ -60,7 +60,7 @@ const BECH32_SECRET = /\b(?:nsec1[02-9ac-hj-np-z]{58}|AGE-SECRET-KEY-1[QPZRY9X8G
 const SOLANA_KEYPAIR = /\[\s*\d{1,3}(?:\s*,\s*\d{1,3}){63}\s*\]/g;
 const EVM_HEX_KEY = /\b(?:0x)?[0-9a-fA-F]{64}\b/g;
 const KEY_CONTEXT = /(?:private[_ -]?key|priv[_ -]?key|secret[_ -]?key|wallet[_ -]?key|signer|deployer|keystore|eth[_ -]?key|evm[_ -]?key|foundry|hardhat)/i;
-const MNEMONIC_CONTEXT = /(?:mnemonic|seed[_ -]?phrase|recovery[_ -]?phrase|secret[_ -]?phrase|wallet[_ -]?phrase|bip[- ]?39|passphrase)/i;
+export const MNEMONIC_CONTEXT = /(?:mnemonic|seed[_ -]?phrase|recovery[_ -]?phrase|secret[_ -]?phrase|wallet[_ -]?phrase|bip[- ]?39|passphrase)/i;
 const MNEMONIC_RUN = /\b[a-z]{3,8}(?:[ \t]+[a-z]{3,8}){11,23}\b/g;
 
 export function scanCryptoSpans(text: string): SecretSpan[] {

@@ -207,6 +207,14 @@ describe("inside pi's own selector", () => {
     expect(loose.filteredModels.map((i) => i.id)).toContain("loose");
     expect(loose.filteredModels[loose.selectedIndex]!.id).toBe("opus");
     loose.dispose();
+    // pi ranks a loose match of a short name first; a name that holds the typed text still comes before it.
+    const exact = open(10, "1214", [
+      { id: "loose-paid", display_name: "1 2 1 4", access: "premium_only" }, { id: "loose-free", display_name: "1.2 1.4", access: "free" }, { id: "flash", display_name: "DeepSeek V4.1 Flash 1214", access: "free" },
+      { id: "pro", display_name: "DeepSeek V4.1 Flash Extended 1214", access: "premium_only" },
+    ]).s;
+    expect(exact.filteredModels.map((i) => i.id)).toEqual(["flash", "pro", "loose-paid", "loose-free"]);
+    expect(exact.filteredModels[exact.selectedIndex]!.id).toBe("flash");
+    exact.dispose();
     const made = open(0, "anthropic").s;
     expect(made.filteredModels.map((i) => i.id)).toContain("opus");
     made.dispose();

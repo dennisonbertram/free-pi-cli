@@ -4,13 +4,13 @@ import type { ExtensionAPI, ExtensionContext, InlineExtension } from "@earendil-
 import { hasCredential, scanSecretSpans } from "@freepi/shared/secret-patterns";
 import {
   AUTO_LOOKUP_MS, GUIDE_LINE_ENTRY, MAX_GUIDE_BYTES, activeGuides, guideMessage, guideQuery, guidesIn, registerGuideLine, withGuides,
-  type AutoReply,
+  type AutoReply, type Span,
 } from "./auto-guide";
-import { scanCryptoSpans } from "./secret-bip39";
+import { MNEMONIC_CONTEXT, scanCryptoSpans } from "./secret-bip39";
 import { SKILL_HELPERS } from "./skill-helper-files";
 import { Type } from "typebox";
 import { DEFENSE_PROVIDER_NAME, PROVIDER_NAME, isPrivateProvider } from "./provider";
-import type { SecretShield } from "./secret-shield";
+import { mergeSpans, type SecretShield } from "./secret-shield";
 import { SECRET_PLACEHOLDER_PREFIX } from "./secret-vault";
 
 export const SKILL_TOOL_NAME = "find_skill";
@@ -372,6 +372,30 @@ export function createSkillToolExtension(opts: CreateSkillToolOptions): InlineEx
       const containsSecret = (value: unknown): boolean => typeof value === "string" &&
         (value.includes(SECRET_PLACEHOLDER_PREFIX) || Boolean(opts.secretShield?.vault.containsSecret(value)) ||
           hasCredential(value) || scanSecretSpans(value).length > 0 || scanCryptoSpans(value).length > 0);
+      /** Whether the text holds a secret that is not one of the `saved` places as a whole. Both lists are in order, so one walk is enough. */
+      const unsaved = (text: string, saved: Span[]): boolean => {
+        let rest = "";
+        let cursor = 0;
+        let at = 0;
+        for (const { start, end } of mergeSpans(scanSecretSpans(text), scanCryptoSpans(text))) {
+          while (at < saved.length && saved[at]!.end < end) at++;
+          if (at === saved.length || saved[at]!.start > start) return true;
+          rest += `${text.slice(cursor, start)}«»`;
+          cursor = end;
+        }
+        rest += text.slice(cursor);
+        // Shield reads a seed phrase on one line and by its exact length. Here one over several lines, with other words around it, stops the lookup too.
+        if (MNEMONIC_CONTEXT.test(rest) && /\b[a-z]{3,8}(?:\s+[a-z]{3,8}){11}\b/.test(rest)) return true;
+        // Catches what the spans leave out, such as `token=$NAME`. Only the values just checked are taken out, never a key name.
+        return hasCredential(rest.replace(/(["'])«»\1/g, "«»"));
+      };
+      /** The text to look a guide up with, without the words that hold a saved secret. A secret that is not saved stops the lookup. */
+      const guideText = (text: string): string | undefined => {
+        if (text.includes(SECRET_PLACEHOLDER_PREFIX)) return undefined;
+        const vault = opts.secretShield?.vault;
+        const query = guideQuery(text, { saved: t => vault?.storedSpans(t) ?? [], longest: vault?.longest() ?? 0, unsaved });
+        return query === undefined || containsSecret(query) ? undefined : query;
+      };
       async function revalidateLatest(ctx: ExtensionContext, scope: number): Promise<Guide | undefined> {
         if (!pi.getActiveTools().includes(SKILL_TOOL_NAME)) return undefined;
         const id = [...pins.keys()].filter(x => !autoPins.has(x)).at(-1);
@@ -568,7 +592,7 @@ export function createSkillToolExtension(opts: CreateSkillToolOptions): InlineEx
             if (checkFailed) checked = checkFailed = false;
           }
           // An own-key model never sends the person's text to Freepi; there the model can still call find_skill.
-          const query = !typedSkill && on(ctx) && !containsSecret(event.text) ? guideQuery(event.text) : undefined;
+          const query = !typedSkill && on(ctx) ? guideText(event.text) : undefined;
           if (!query) return;
           if (event.streamingBehavior) {
             waited = 0;

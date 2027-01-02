@@ -11,6 +11,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.55",
+    highlights: [
+      "3D models have smoother shapes, and you can choose the color and material of each part in /3d.",
+      "When your request clearly fits one of Freepi's guides, such as browser games, Freepi loads it before work starts.",
+      "Every new chat starts on Particle-1. A model you pick with /model stays with that chat.",
+      "Phone screenshots show the page at its true width, and Freepi can capture lower parts of a page.",
+    ],
+  },
+  {
     version: "0.6.54",
     highlights: ["If you have credits for one model, Freepi now says they are used before your Premium credits."],
   },

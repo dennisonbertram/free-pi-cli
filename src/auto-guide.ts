@@ -36,21 +36,67 @@ export interface GuideMessage {
   details: { release: string; guides: { id: string; title: string }[] };
 }
 
-/** The short text sent to look up a guide, or undefined when there is nothing to ask about. */
-export function guideQuery(prompt: string): string | undefined {
+export type Span = { start: number; end: number };
+/** What guideQuery needs to keep secrets out of the text it returns. */
+export interface SecretCheck {
+  /** Places of saved values, in order and without overlap. */
+  saved(text: string): Span[];
+  /** Length of the longest saved value. */
+  longest: number;
+  /** Whether the text holds something shaped like a secret that is not, as a whole, one of the `saved` places. */
+  unsaved(text: string, saved: Span[]): boolean;
+}
+const NO_SECRETS: SecretCheck = { saved: () => [], longest: 0, unsaved: () => false };
+
+const MAX_QUERY = 300;
+/** Characters after the cut that are still checked, so a secret that starts before the cut is seen whole. */
+const LOOK_AHEAD = 4_000;
+
+/** `text` up to `limit` without the words that hold one of `spans`. Nothing marks the gap: a mark would tell which word is a secret. */
+function dropWords(text: string, spans: Span[], limit = text.length): string {
+  let out = "";
+  let cursor = 0;
+  for (let { start, end } of spans) {
+    start = Math.max(start, cursor);
+    end = Math.max(end, cursor);
+    while (start > cursor && /\S/.test(text[start - 1]!)) start--;
+    while (end < text.length && /\S/.test(text[end]!)) end++;
+    out += `${text.slice(cursor, Math.min(start, limit))} `;
+    cursor = end;
+  }
+  return out + text.slice(cursor, limit);
+}
+
+/** The words of a message without code, paths, links and mail addresses. */
+const plainWords = (text: string): string => text
+  .replace(/```[\s\S]*?(?:```|$)/g, " ")
+  .replace(/`[^`\n]*`/g, " ")
+  .replace(/(["'])(?:~|\.{0,2}|[a-z]:)[\\/][^"'\n]*\1/gi, " ")
+  .split(/\s+/)
+  .filter((word) => !/:\/\/|^www\.|^\W*@|\S@\S|\\|^\W*[a-z]:\/|^["'([]*(?:~|\.{1,2})?\/|\/.*\/|\/[^/]*\.\w/i.test(word))
+  .join(" ")
+  .trim();
+
+/** The short text sent to look up a guide, or undefined when there is nothing to ask about or a secret cannot be kept out. */
+export function guideQuery(prompt: string, check = NO_SECRETS): string | undefined {
   const text = goalObjective(prompt);
   if (text === undefined || /^\s*(?:\/|<skill )/.test(text)) return undefined;
-  const cleaned = text
-    .replace(/```[\s\S]*?(?:```|$)/g, " ")
-    .replace(/`[^`\n]*`/g, " ")
-    .replace(/(["'])(?:~|\.{0,2}|[a-z]:)[\\/][^"'\n]*\1/gi, " ")
-    .split(/\s+/)
-    .filter((word) => !/:\/\/|^www\.|^\W*@|\S@\S|\\|^\W*[a-z]:\/|^["'([]*(?:~|\.{1,2})?\/|\/.*\/|\/[^/]*\.\w/i.test(word))
-    .join(" ")
-    .trim()
-    .slice(0, 300)
-    .trim();
-  return /[\p{L}\p{N}]{2}/u.test(cleaned) ? cleaned : undefined;
+  // Undefined when the words together read as a secret, such as a seed phrase that was typed over two lines.
+  const shorten = (words: string): string | undefined => {
+    const head = words.slice(0, MAX_QUERY + Math.max(check.longest, LOOK_AHEAD));
+    const saved = check.saved(head);
+    if (check.unsaved(head, saved) || check.unsaved(dropWords(head, saved), [])) return undefined;
+    return dropWords(head, saved, MAX_QUERY).replace(/\s+/g, " ").trim();
+  };
+  // Saved values are dropped before and after the cleaning. Cleaning can break a value apart, and it can also complete one.
+  const saved = check.saved(text);
+  if (check.unsaved(text, saved)) return undefined;
+  const after = shorten(plainWords(text));
+  const before = saved.length ? shorten(plainWords(dropWords(text, saved))) : after;
+  if (after === undefined || before === undefined) return undefined;
+  // Where the two differ, a piece of a value may be left in one of them, so only what both start with is used.
+  const query = before.startsWith(after) ? after : after.startsWith(before) ? before : "";
+  return /[\p{L}\p{N}]{2}/u.test(query) ? query : undefined;
 }
 
 export const guideMessage = (release: string, guides: AutoGuide[]): GuideMessage => ({

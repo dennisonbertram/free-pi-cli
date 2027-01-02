@@ -114,6 +114,29 @@ export class SecretVault {
     return false;
   }
 
+  /** Every place in `text` where a stored value stands, in order; places that overlap are one. */
+  storedSpans(text: string): { start: number; end: number }[] {
+    const all: { start: number; end: number }[] = [];
+    for (const secret of this.secretToPlaceholder.keys()) {
+      for (let at = text.indexOf(secret); at >= 0; at = text.indexOf(secret, at + 1)) all.push({ start: at, end: at + secret.length });
+    }
+    all.sort((a, b) => a.start - b.start || b.end - a.end);
+    const out: typeof all = [];
+    for (const span of all) {
+      const last = out.at(-1);
+      if (last && span.start < last.end) last.end = Math.max(last.end, span.end);
+      else out.push(span);
+    }
+    return out;
+  }
+
+  /** Length of the longest stored value. */
+  longest(): number {
+    let max = 0;
+    for (const secret of this.secretToPlaceholder.keys()) max = Math.max(max, secret.length);
+    return max;
+  }
+
   hasEntries(): boolean {
     return this.placeholderToSecret.size > 0;
   }

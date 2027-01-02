@@ -35,9 +35,12 @@ export const CONCURRENT_WAIT_MS = 5 * 60_000;
 export const CONCURRENT_GAVE_UP =
   'Another Freepi reply on your account is still running after 5 minutes, so this one stopped. This chat is saved: when the other reply is done, send "continue" to go on.';
 
-/** The header is untrusted text: strip control characters, cap length, add the retry sentence if the server omitted it. */
+/** A header is untrusted text: strip control characters, cap length. */
+const headerText = (raw: string): string => raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").trim().slice(0, 200).trim();
+
+/** The text of a switch header, with the retry sentence if the server omitted it. */
 export function switchNoticeText(raw: string): string {
-  const text = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").trim().slice(0, 200).trim();
+  const text = headerText(raw);
   if (!text || /again in a little while/i.test(text)) return text;
   const from = /capacity for (.+?)\. Switched you to /.exec(text)?.[1];
   return `${text} Try ${from ?? "your model"} again in a little while.`;
@@ -53,6 +56,8 @@ interface WrapOptions {
   onRecovered?: () => void;
   /** Every completions response: the x-freepi-notice header text, or null when absent. */
   onSwitched?: (header: string | null) => void;
+  /** The server left the oldest pictures of a long chat out (x-freepi-image-note). Every such response. */
+  onImageNote?: (text: string) => void;
   /** The server refused the request because another reply is running, and it is about to be sent again. Once per request. */
   onConcurrentWait?: () => void;
   slowMs?: number;
@@ -119,6 +124,9 @@ export function wrapFetchForUpgrade(base: typeof fetch, opts: WrapOptions): type
     opts.onSwitched?.(res.ok ? res.headers.get("x-freepi-notice") : null);
     if (!res.body || !(res.headers.get("content-type") ?? "").includes("text/event-stream")) return res;
     if (res.ok) opts.onRecovered?.();
+    // Last, and not beside a switch notice: pi shows one status at a time, so the later one replaces the earlier. The next reply carries the note again.
+    const imageNote = res.headers.has("x-freepi-notice") ? "" : headerText(res.headers.get("x-freepi-image-note") ?? "");
+    if (imageNote) opts.onImageNote?.(imageNote);
     const decoder = new TextDecoder();
     let tail = "\n"; // stream start counts as a line start
     let seen = false;
@@ -177,6 +185,7 @@ export function createNoticeState(notify: (m: string) => void) {
 }
 
 let notify: ((m: string) => void) | undefined;
+let imageNoteShown = false; // once per chat: the server sends the note with every reply
 const lastAt = new Map<string, number>();
 const WRAPPED = Symbol.for("free-pi.upgrade-notice");
 
@@ -194,6 +203,7 @@ export function createUpgradeNoticeExtension(opts: { baseUrl: string; slowMs?: n
     factory(pi: ExtensionAPI) {
       pi.on("session_start", (_event, ctx) => {
         notify = (m) => ctx.ui.notify(m, "info");
+        imageNoteShown = false;
       });
       if ((globalThis.fetch as unknown as Record<symbol, boolean>)[WRAPPED]) return;
       const wrapped = wrapFetchForUpgrade(globalThis.fetch, {
@@ -207,6 +217,11 @@ export function createUpgradeNoticeExtension(opts: { baseUrl: string; slowMs?: n
         },
         onConcurrentWait: () => notify?.(CONCURRENT_WAIT_NOTICE), // every wait: a silent one would look like a hang
         onSwitched: (header) => state.switched(header),
+        onImageNote: (text) => {
+          if (imageNoteShown) return;
+          imageNoteShown = true;
+          notify?.(text);
+        },
         onRecovered: () => state.recovered(),
       });
       (wrapped as unknown as Record<symbol, boolean>)[WRAPPED] = true;

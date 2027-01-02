@@ -250,3 +250,40 @@ describe("a concurrent refusal waits for the other reply", () => {
     expect(h.pauses).toEqual([]);
   });
 });
+
+describe("pictures left out of a long chat", () => {
+  test("pi shows one status at a time: the note comes after the reconnect line, and waits while a switch is announced", async () => {
+    const shown: string[] = [];
+    let switched = true;
+    const f = wrapFetchForUpgrade(fx(async () => { const r = sse(FRAMES); r.headers.set("x-freepi-image-note", "note"); if (switched) r.headers.set("x-freepi-notice", "switch"); return r; }), {
+      completionsUrl: URL_, onNotice: () => {}, onSlow: () => {}, onUnreachable: () => {}, slowMs: 100000,
+      onSwitched: (h) => { if (h) shown.push(h); }, onRecovered: () => shown.push("reconnected"), onImageNote: (t) => shown.push(t),
+    });
+    await (await f(URL_)).text();
+    switched = false;
+    await (await f(URL_)).text();
+    expect(shown).toEqual(["switch", "reconnected", "reconnected", "note"]);
+  });
+
+  test("the server's note shows as sent, once per chat although every reply carries it", async () => {
+    const handlers: Record<string, (e: unknown, c: unknown) => unknown> = {};
+    const notes: string[] = [];
+    const saved = globalThis.fetch;
+    const note = "This chat holds more than 64 pictures, so the oldest ones are left out.";
+    globalThis.fetch = fx(async () => { const r = sse(FRAMES); r.headers.set("x-freepi-image-note", note); return r; });
+    try {
+      const ext = createUpgradeNoticeExtension({ baseUrl: "https://api.test", slowMs: 100000 });
+      (ext as { factory: (pi: ExtensionAPI) => void }).factory({ on: (n: string, h: (e: unknown, c: unknown) => unknown) => { handlers[n] = h; } } as unknown as ExtensionAPI);
+      const chat = async () => {
+        handlers["session_start"]!({}, { ui: { notify: (m: string) => void notes.push(m) } });
+        for (let i = 0; i < 2; i++) await (await globalThis.fetch(URL_)).text();
+      };
+      await chat();
+      expect(notes).toEqual([note]);
+      await chat(); // a new chat says it again
+      expect(notes).toEqual([note, note]);
+    } finally {
+      globalThis.fetch = saved;
+    }
+  });
+});

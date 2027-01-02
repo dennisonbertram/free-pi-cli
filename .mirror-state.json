@@ -423,7 +423,7 @@
     "CHANGELOG.md": "ee5acb3b04c94d9fb6778e93be6c163347295620a7074d3ba63ff07cc3b96a15",
     "package.json": "9c0d225c596026bdf972671572330d7a989d5d5d5bf81235cfe37685fe170ba0",
     "scripts/build.ts": "c46b4565333ad6d827700f47c5767cc93760b6eb40c9ab37d779e95ad4273eca",
-    "npm-shrinkwrap.json": "970af33c45d4e10f55040672821c0a4bb23efe0cd083256f014c895fcc9b4480",
+    "npm-shrinkwrap.json": "e938c87cb1f95cd2fc529e1342c775a3cea82c95ad8ee91a062606dae9c7197a",
     "src/vendor/shared/index.ts": "ac804d65ae6f2490d022423ce0ca112134c0e21cdf7a6d65b082b27d67498b99"
   }
 }

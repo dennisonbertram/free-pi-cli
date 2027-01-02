@@ -30,6 +30,7 @@ import { contentText } from "@earendil-works/pi-ai";
 import { withoutModelPersistence } from "./default-model";
 import { COMPACT_AND_RETRY_CODES, friendlyError, friendlyRawText, parseErrorEnvelope, type ActiveLimitTracker } from "./error-notice";
 import { friendlyStatus } from "./friendly-error";
+import { isImageRefusalCode } from "./image-omit";
 import { isPrivateProvider } from "./provider";
 
 /** The longest unanswered request (characters) a summary carries over in full; a longer one stops the recovery. */
@@ -73,14 +74,6 @@ function parseCompactionEnvelope(msg: string) {
 
 /** Placeholder text substituted for omitted inline images and media payloads during compaction (#2852). */
 export const COMPACTION_IMAGE_PLACEHOLDER = "[image omitted during compaction]";
-
-const IMAGE_REFUSAL_CODES = new Set([
-  "image_input_not_allowed",
-  "image_input_disabled",
-  "image_input_unreadable",
-  "image_rejected",
-  "image_unscreenable",
-]);
 
 const MEDIA_BLOCK_TYPES = new Set([
   "image",
@@ -258,15 +251,10 @@ export function stripImagesFromContext<T>(context: T, aggressive = false): T {
   };
 }
 
-/** True when a compaction error represents a server image-input refusal (e.g. 403 image_input_not_allowed). */
+/** True when a compaction error represents a server image-input refusal (structured code only). */
 export function isImageInputRefusalError(message: string): boolean {
-  const env = parseCompactionEnvelope(message);
-  if (env) {
-    if (IMAGE_REFUSAL_CODES.has(env.code)) return true;
-    if (env.status === 403 && /image/i.test(env.message)) return true;
-  }
-  if (/image_input_not_allowed|image_input_disabled|image_unscreenable|image_rejected/i.test(message)) return true;
-  return /\b403\b[\s\S]*\bimage\b/i.test(message);
+  const env = parseCompactionEnvelope(message) ?? parseErrorEnvelope(message);
+  return !!env && isImageRefusalCode(env.code);
 }
 
 const COMPACTION_OUTER_PREFIX = /^(Auto-compaction failed|Context overflow recovery failed|Compaction failed):\s*/;
@@ -296,6 +284,9 @@ function extractJsonFailureMessage(statusNum: number | undefined, jsonStr: strin
     }
     if (code === "image_input_disabled") {
       return "Image input is temporarily disabled across Freepi.";
+    }
+    if (code === "image_input_unsupported_model") {
+      return "This model does not accept image inputs, so compaction could not include images.";
     }
     return statusNum !== undefined ? friendlyStatus(statusNum, "user") : "Compaction failed due to an unexpected server error.";
   } catch {

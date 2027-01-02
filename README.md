@@ -159,6 +159,7 @@ Environment variables & config: `FREEPI_BASE_URL` overrides the backend base URL
 | `src/auth-flow.ts`, `src/credentials.ts` | sign-in clients; token storage (mode 0600) |
 | `src/consent.ts` | consent screen text and parsing |
 | `src/pi-launch.ts`, `src/provider.ts` | pi SDK integration: registers the Freepi provider and launches the TUI |
+| `src/image-omit.ts` | omit refused or unsupported images on every outgoing turn so a refused screenshot cannot loop the session |
 | `src/*-tool.ts`, `src/web-tools.ts`, `src/fusion.ts` | agent tools (images, docs, usage, todo, web) and Fusion model selection |
 | `src/vendor/` | copies of the internal `shared` and `pi-ads` packages |
 | `test/` | tests, one file per source module |

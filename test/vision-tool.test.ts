@@ -146,7 +146,7 @@ describe("look_at_image", () => {
     "daily_cap", "rolling_cap", "rate_limited", "not_configured", "upstream_error", "account_review", "invalid_request",
     "guest_login_required", "guest_unavailable", "unauthorized", "misconfigured", "upgrade_required", "payload_too_large",
     "region_unavailable",
-    "image_input_disabled", "image_input_not_allowed", "image_input_unreadable", "image_rejected", "image_unscreenable",
+    "image_input_disabled", "image_input_not_allowed", "image_input_unsupported_model", "image_input_unreadable", "image_rejected", "image_unscreenable",
     "image_screen_unavailable", "attribution_unavailable",
   ]) {
     test(`maps server error ${code} to guidance`, async () => {
@@ -167,16 +167,12 @@ describe("look_at_image", () => {
     expect(t).not.toContain("403");
   });
 
-  test("image_input_not_allowed says what unlocks it, with 'usually', and never mentions abuse", async () => {
+  test("image_input_not_allowed tells the user to continue without retrying and never mentions abuse or GitHub age", async () => {
     const { tool, cwd } = setup((async () => json(403, { error: { code: "image_input_not_allowed", message: "m" } })) as unknown as typeof fetch);
     writeFileSync(join(cwd, "a.png"), PNG);
     const t = (await run(tool, { path: "a.png", question: "q" })).content[0]!.text.toLowerCase();
-    expect(t).toContain("usually");
-    expect(t).toContain("github");
-    expect(t).toContain("7 days");
-    expect(t).toContain("credit");
     expect(t).toContain("do not retry");
-    expect(t).not.toMatch(/abuse|restrict|detect|suspend/);
+    expect(t).not.toMatch(/usually|7 days|github|abuse|restrict|detect|suspend/);
   });
 
   test("image_rejected says only that the image cannot be used", async () => {

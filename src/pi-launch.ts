@@ -66,6 +66,7 @@ import { createUpgradeNoticeExtension } from "./upgrade-notice";
 import { createOutputLimitExtension } from "./output-limit";
 import { createToolOutcomesExtension } from "./tool-outcomes";
 import { createCompactFallbackExtension } from "./compact-fallback";
+import { createImageOmitExtension } from "./image-omit";
 import { createReasoningStallExtension } from "./reasoning-stall";
 import { agentRulesFor } from "./agent-rules";
 import { compactionSettingsFor, createCostExperimentExtension, type CostArm } from "./cost-experiment";
@@ -1084,6 +1085,7 @@ export function buildRuntimeOptions(
     // No error-notice in a child (no UI, no offers); only the non-retryable limit rewrite, so walls pi cannot
     // out-wait (hourly_ceiling, daily_cap, rolling_cap, cap_hit, concurrent_session) are not sent 4 times (#2100).
     createNoRetryLimitExtension(),
+    createImageOmitExtension(),
     createReasoningStallExtension({ notify: false }),
     createLoopGuardExtension({ subagent: true, terminal: false }),
     createToolsOffPromptExtension(toolsSwitch), // last: see its comment
@@ -1201,6 +1203,7 @@ export function buildRuntimeOptions(
     // Reacts to a compaction that failed at the token cap (retries once with a brevity instruction)
     // or on a model limit/credit refusal (temporarily compacts on a free model, then restores).
     createCompactFallbackExtension({ freeModels: () => compactFreeModels(opts), limitTracker }),
+    createImageOmitExtension(),
     createLoopGuardExtension({
       terminal: tty.stdin && tty.stdout,
       shouldResetOnInput: (event) => !goalBridge.consumeAutonomousInput(event),

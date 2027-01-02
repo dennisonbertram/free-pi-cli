@@ -1,14 +1,16 @@
 // check_3d_model: builds a parametric model file (name.f3d.js), checks that it can be 3D printed,
 // and saves its picture, name.3mf and name.stl beside it. The model file is code an AI wrote, so the
-// bundled checker runs in a child Node with the permission model: it reads only itself and that file,
+// bundled checker runs in a child Node with the permission model: it reads only itself, that file and
+// private copies of the STL files, pictures and chosen looks beside it,
 // writes only its own picture and print files, starts no programs and gets no environment secrets.
 // /3d opens the interactive viewer (dist/model3d/viewer.html) from a loopback server with a secret URL.
 // The agent never opens the browser: only the person typing /3d does.
 import { spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
-import { constants, existsSync } from "node:fs";
-import { access, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { existsSync, statSync } from "node:fs";
+import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
@@ -17,13 +19,15 @@ import { Type } from "typebox";
 import { openBrowser } from "./browser";
 import { createImageCard } from "./image-card";
 import { isLocalOpenSupported } from "./local-open";
+import { besideModel, changeLook, copyForChecker, fileTime, inOrder, isCurrent, lookText, namedFiles, readOrigin, replaceFile } from "./model3d-files";
+import { MAX_LOOK_BYTES } from "./model3d-look";
 
 export const CHECK_3D_TOOL_NAME = "check_3d_model";
 
 const MODEL = /\.f3d\.js$/i;
 const PICTURE = ".f3d.png";
 const VIEWABLE = /\.(?:f3d\.js|stl)$/i;
-const EXPORTS: Readonly<Record<string, string>> = { "3mf": ".3mf", stl: ".stl", glb: ".glb", blueprint: "-blueprint.png", patent: "-patent.png" };
+const EXPORTS: Readonly<Record<string, string>> = { "3mf": ".3mf", print: "-print.3mf", stl: ".stl", glb: ".glb", blueprint: "-blueprint.png", patent: "-patent.png" };
 export const CHECK_TIMEOUT_MS = 60_000;
 export const MAX_REPORT_BYTES = 256 * 1024;
 const MAX_SOURCE_BYTES = 1024 * 1024;
@@ -52,9 +56,16 @@ export async function resolveModelPath(cwd: string, path: string): Promise<Resol
 
 const exists = async (path: string): Promise<boolean> => stat(path).then(() => true, () => false);
 
+/** Our 3MF files carry a comment that a slicer does not keep, so a project saved under the same name is never taken for ours. */
+async function isOurs(file: string): Promise<boolean> {
+  return (await readFile(file).catch(() => Buffer.alloc(0))).subarray(-4096).includes("Made by Freepi");
+}
+
 /** The checker always writes its picture with the print files, so print files alone belong to the user. */
 export async function wouldReplaceUserFiles(file: string): Promise<boolean> {
   const base = file.replace(MODEL, "");
+  const layout = `${base}-print.3mf`;
+  if ((await exists(layout)) && !(await isOurs(layout))) return true;
   if (await exists(`${base}${PICTURE}`)) return false;
   for (const ending of [".stl", ".3mf", ".glb"]) if (await exists(`${base}${ending}`)) return true;
   return false;
@@ -63,17 +74,29 @@ export async function wouldReplaceUserFiles(file: string): Promise<boolean> {
 export interface CheckRun { readonly text: string; readonly finished: boolean }
 
 /** Node flags that confine the checker. `--permission` is stable from Node 22.13 (the CLI needs 22.15). */
-export function checkerArgs(checker: string, file: string): string[] {
+export function checkerArgs(checker: string, file: string, copies: readonly string[] = []): string[] {
   const base = file.replace(MODEL, "");
   return [
     "--max-old-space-size=2048",
     "--permission",
     `--allow-fs-read=${checker}`,
-    `--allow-fs-read=${file}`,
-    ...[PICTURE, ".stl", ".3mf"].map((ending) => `--allow-fs-write=${base}${ending}`),
+    ...[file, ...copies].map((path) => `--allow-fs-read=${path}`),
+    ...[PICTURE, ".stl", ".3mf", "-print.3mf"].map((ending) => `--allow-fs-write=${base}${ending}`),
     checker,
     file,
   ];
+}
+
+/**
+ * The opening of the third and later replies for one model in one request: models keep polishing long after the person could have had it.
+ * A model that does not open, is empty or falls apart still gets mended.
+ */
+export function enough(checks: number, report: string): string {
+  if (checks < 3) return "";
+  const broken = /^PROBLEM|^  PROBLEM .*(?:has no solid shape|separate pieces|ran out of memory)/m.test(report);
+  return `${broken
+    ? `STOP AFTER THIS: this is check ${checks} of this model. Fix only what keeps it from opening or holding together (the PROBLEM below about that), check once more, then answer the person and offer to refine it.`
+    : `STOP: this is check ${checks} of this model. Do not change it any more now. Answer the person with what you made, name what is left, and offer to refine it.`}\n\n`;
 }
 
 /** The confinement needs Node's permission model; under Bun (tests, `bun src`) use the Node on PATH. */
@@ -82,11 +105,28 @@ const nodeBinary = (): string => (process.versions.bun === undefined ? process.e
 /** Run the bundled checker on one model file in a confined child Node. */
 export async function runChecker(checkerPath: string, file: string, signal?: AbortSignal, timeoutMs = CHECK_TIMEOUT_MS): Promise<CheckRun> {
   const checker = await realpath(checkerPath).catch(() => checkerPath);
-  // No tokens: only PATH, and F3D_CHILD so the checker does not spawn itself again.
-  const env = { PATH: process.env.PATH ?? "", F3D_CHILD: "1" };
+  const folder = await mkdtemp(join(await realpath(tmpdir()), "f3d-files-"));
+  try {
+    // The permission flag reads `*` as a wildcard.
+    if (folder.includes("*")) throw new Error("3D checks cannot use a temporary folder whose path contains *.");
+    const held = async () => JSON.stringify([await readFile(file, "utf8").catch(() => undefined), await lookText(file)]);
+    const before = await held();
+    const { copies, frames } = await copyForChecker(file, folder, signal).catch((error: unknown) => { throw signal?.aborted ? new Error("Cancelled.") : error; });
+    const run = await runConfined(checker, file, copies, folder, signal, timeoutMs);
+    // Someone saved a size or a look in the 3D view meanwhile, and the checker wrote over the print files of that save.
+    if (run.finished && (await held()) !== before) {
+      return { ...run, text: `${run.text}\nPROBLEM: the model or the looks of its parts were changed during this check, so the print files are out of date. Check it again.` };
+    }
+    return frames.length === 0 ? run : { ...run, text: `${run.text}\nNote: the saved picture shows a gray frame in place of ${frames.join(", ")}. The 3D view (/3d) shows the real drawing.` };
+  } finally { await rm(folder, { recursive: true, force: true }); }
+}
+
+async function runConfined(checker: string, file: string, copies: readonly string[], folder: string, signal: AbortSignal | undefined, timeoutMs: number): Promise<CheckRun> {
+  // No tokens: only PATH, F3D_CHILD so the checker does not spawn itself again, and the folder with the copies.
+  const env = { PATH: process.env.PATH ?? "", F3D_CHILD: "1", F3D_MESH_DIR: folder };
   return await new Promise((done, reject) => {
     if (signal?.aborted) { reject(new Error("Cancelled.")); return; }
-    const child = spawn(nodeBinary(), checkerArgs(checker, file), { cwd: dirname(file), env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(nodeBinary(), checkerArgs(checker, file, copies), { cwd: dirname(file), env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let ended: "overflow" | "timeout" | "cancel" | undefined;
@@ -111,8 +151,15 @@ export async function runChecker(checkerPath: string, file: string, signal?: Abo
         done({ finished: false, text: `${stdout.slice(0, 2000)}\nPROBLEM: the model file printed too much text. Remove its console.log calls.` });
         return;
       }
+      // The checker saves everything and reports on the starting sizes before it tries the smallest and largest ones.
+      const problems = ended === "timeout" ? /^  starting sizes checked: (\d+) problem/m.exec(stdout)?.[1] : undefined;
+      if (problems !== undefined) {
+        const left = Number(problems) + (stdout.match(/^  PROBLEM when /gm)?.length ?? 0);
+        done({ finished: true, text: `${stdout.trimEnd()}\n  WARNING time ran out while the smallest and largest sizes were tried, so not all of them were checked. The starting sizes were checked in full\nRESULT: ${left === 0 ? "passed at the starting sizes" : `${left} problem(s) to fix`}` });
+        return;
+      }
       if (ended === "timeout") {
-        done({ finished: false, text: `${stdout.slice(0, 4000)}\nPROBLEM: building took longer than ${Math.round(timeoutMs / 1000)} seconds. Use fewer pieces or lower detail.` });
+        done({ finished: false, text: `${stdout.slice(0, 4000)}\nPROBLEM: building took longer than ${Math.round(timeoutMs / 1000)} seconds. Use fewer pieces or lower detail, and make soft shapes in one kit.sculpt([...]) instead of many blob() calls.` });
         return;
       }
       const finished = /^RESULT: /m.test(stdout);
@@ -148,25 +195,49 @@ let data, queue=Promise.resolve(), lost, newest=0;
 const status=t=>{bar.textContent=t;bar.style.display=t?'block':'none'};
 async function save(kind, body, base, follow, quiet){
   const r=await fetch(api('save','?kind='+kind+(follow?'&follow=1':'')),{method:'POST',headers:{'content-type':'application/octet-stream'},body}).catch(()=>undefined);
-  const j=r&&r.ok?await r.json():undefined;
+  const j=r&&r.ok?await r.json().catch(()=>undefined):undefined;
   if(!j){const changed=r&&r.status===409; if(!changed&&quiet&&quiet())return; send({type:'note',text:changed?'The file changed on disk since this view read it. Run /3d again to load the new version.':'Could not save.',...(changed||base===undefined?{}:{disk:base})})}
   return j&&j.name;
 }
+// The server saves these only while the files still say what they were built from, so that text goes in front.
+const follow=async m=>{const print=m.print||{}, from=new TextEncoder().encode(JSON.stringify({source:m.source,looks:m.looks,meshes:times}));
+  for(const k of ['3mf','stl','print'])if(print[k] instanceof ArrayBuffer)await save(k,new Blob([new Uint32Array([from.length]),from,print[k]]),undefined,true);
+  if(print['3mf']&&!print.print)await save('print',new Blob([new Uint32Array([from.length]),from]),undefined,true)};
 fetch(api('viewer')).then(r=>r.text()).then(html=>{frame.src=URL.createObjectURL(new Blob([html],{type:'text/html'}))});
-fetch(api('file')).then(r=>{if(!r.ok)throw 0;return r.arrayBuffer()}).then(b=>{data=b;show()}).catch(()=>status('Could not read the model file.'));
-let ready=false;
-function show(){if(!ready||!data)return; const model=/\\.stl$/i.test(NAME)?{bytes:data}:{source:new TextDecoder().decode(data)}; send({type:'model',file:NAME,...model})}
+const STL=/\\.stl$/i.test(NAME), meshes={}, times={};
+// What the person chose for the parts; also read every three seconds, because another tab or the agent may change it.
+const looksOf=body=>fetch(api('look'),body===undefined?{}:{method:'POST',headers:{'content-type':'application/json'},body}).then(r=>r.ok?r.json():undefined).catch(()=>undefined);
+let looks, over=false;
+async function read(){
+  const r=await fetch(api('file')); if(!r.ok)throw 0; const b=await r.arrayBuffer();
+  if(!STL){const named=await fetch(api('names')).then(r=>r.ok?r.json():{names:[]}); over=named.over;
+    for(const n of named.names){const f=await fetch(api('beside','?name='+encodeURIComponent(n))).catch(()=>undefined); if(f&&f.ok){meshes[n]=await f.arrayBuffer(); if(/\\.stl$/i.test(n))times[n]=f.headers.get('x-file-time')||''}}
+    looks=(await looksOf()||{}).text}
+  data=b; show();
+}
+read().catch(()=>status('Could not read the model file.'));
+const wake=()=>send({type:'awake',awake:document.hasFocus()});
+addEventListener('focus',wake); addEventListener('blur',wake);
+setInterval(()=>{if(!document.hidden&&!STL&&shown)queue=queue.then(async()=>{const held=await looksOf(); if(held)send({type:'looks',text:held.text})})},3000);
+let ready=false, shown=false;
+function show(){if(!ready||!data)return; const model=STL?{bytes:data}:{source:new TextDecoder('utf-8',{ignoreBOM:true}).decode(data),meshes,looks}; send({type:'model',file:NAME,...model}); shown=true; if(over)send({type:'note',text:'This model names more files than the 3D view loads, so some are left out.'})}
 addEventListener('message',e=>{
   if(e.source!==frame.contentWindow)return; const m=e.data;
-  if(m&&m.type==='ready'){let p={};try{p=JSON.parse(localStorage.getItem('freepi.model3d')||'{}')}catch{} send({type:'prefs',prefs:p}); send({type:'theme',dark:matchMedia('(prefers-color-scheme: dark)').matches}); ready=true; show()}
+  if(m&&m.type==='ready'){let p={};try{p=JSON.parse(localStorage.getItem('freepi.model3d')||'{}')}catch{} send({type:'prefs',prefs:p}); send({type:'theme',dark:matchMedia('(prefers-color-scheme: dark)').matches}); wake(); ready=true; show()}
   if(m&&m.type==='prefs'){const s=JSON.stringify(m.prefs); if(s&&s.length<=2000)try{localStorage.setItem('freepi.model3d',s)}catch{}}
   if(m&&m.type==='ask'&&typeof m.text==='string'){send({type:'note',text:'Type this in Freepi: '+m.text.slice(0,300)})}
   if(m&&m.type==='source'&&typeof m.source==='string'&&typeof m.base==='string'){
-    const source=m.source, started=m.base, turn=++newest, print=m.print||{};
+    const source=m.source, started=m.base, turn=++newest;
     queue=queue.then(async()=>{const base=lost&&lost.source===started?lost.base:started; lost=undefined;
       if(await save('source',JSON.stringify({source,base}),base,false,()=>turn<newest)===undefined){if(turn<newest)lost={source,base};return}
       status('Saved sizes to '+NAME);
-      for(const k of ['3mf','stl'])if(print[k] instanceof ArrayBuffer)await save(k,print[k],undefined,true)});
+      await follow(m)});
+  }
+  if(m&&m.type==='print')queue=queue.then(()=>follow(m));
+  if(m&&m.type==='looks'&&typeof m.id==='number'){
+    const id=m.id, changes=m.changes===undefined?null:m.changes;
+    queue=queue.then(async()=>{const held=await looksOf(JSON.stringify(changes)); send(held?{type:'looks',id,text:held.text}:{type:'looks',id,failed:true});
+      if(!held)send({type:'note',text:'Could not save.'})});
   }
   if(m&&m.type==='export'&&m.bytes instanceof ArrayBuffer&&typeof m.kind==='string'){const k=m.kind,b=m.bytes; queue=queue.then(async()=>{const n=await save(k,b); if(n)status('Saved '+n)})}
 });
@@ -175,7 +246,8 @@ addEventListener('message',e=>{
 
 export interface ViewerServer { url: string; close(): Promise<void> }
 
-const MAX_BODY = MAX_EXPORT_BYTES + 1;
+/** Print files that follow a change have the model's text and looks in front of them. */
+const MAX_BODY = MAX_EXPORT_BYTES + 8 * 1024 * 1024;
 
 async function readBody(req: IncomingMessage, limit: number): Promise<Buffer | undefined> {
   const chunks: Buffer[] = [];
@@ -199,25 +271,30 @@ export async function saveForViewer(file: string, kind: string, follow: boolean,
     try { edit = JSON.parse(body.toString("utf8")) as typeof edit; } catch { edit = undefined; }
     if (typeof edit?.source !== "string" || typeof edit.base !== "string") return { status: 400, json: { ok: false, error: "invalid_request" } };
   }
-  const bytes = source ? Buffer.from(String(edit?.source)) : body;
-  if (bytes.byteLength === 0 || bytes.byteLength > (source ? MAX_SOURCE_BYTES : MAX_EXPORT_BYTES)) return { status: 413, json: { ok: false, error: "invalid_size" } };
-  // The agent or the user's editor may have changed the file since the viewer read it.
-  if (source && (await readFile(file, "utf8")) !== edit?.base) return { status: 409, json: { ok: false, error: "changed" } };
+  // Print files that follow a change are saved only while the model and its looks are what they were built from.
+  const built = follow && !source ? readOrigin(body) : undefined;
+  if (follow && built === undefined) return { status: 400, json: { ok: false, error: "invalid_request" } };
+  const bytes = source ? Buffer.from(String(edit?.source)) : built?.bytes ?? body;
+  // A model that now prints as one object has no separate layout for the bed: nothing is sent for it, and the old one goes.
+  const gone = built !== undefined && kind === "print" && bytes.byteLength === 0;
+  if ((bytes.byteLength === 0 && !gone) || bytes.byteLength > (source ? MAX_SOURCE_BYTES : MAX_EXPORT_BYTES)) return { status: 413, json: { ok: false, error: "invalid_size" } };
   const base = file.replace(VIEWABLE, "");
   // An STL or a never-checked model is the user's own, so exports get a -freepi name instead of replacing theirs.
-  const theirs = !MODEL.test(file) || !(await exists(`${base}${PICTURE}`));
+  const own = `${base}${ending ?? ""}`;
+  const theirs = !MODEL.test(file) || !(await exists(`${base}${PICTURE}`)) || (kind === "print" && (await exists(own)) && !(await isOurs(own)));
   if (theirs && follow) return { status: 200, json: { ok: true } };
+  if (gone) {
+    const layout = `${base}${ending ?? ""}`;
+    await inOrder(layout, async () => { if (await isCurrent(file, built)) await rm(layout, { force: true }); });
+    return { status: 200, json: { ok: true } };
+  }
   const target = source ? file : `${base}${theirs ? "-freepi" : ""}${ending ?? ""}`;
-  // Renaming replaces whatever has the target's name, so a planted link never redirects the write.
-  const draft = join(dirname(target), `.${randomUUID()}.tmp`);
   try {
-    await access(target, constants.W_OK).catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    });
-    await writeFile(draft, bytes, { flag: "wx" });
-    await rename(draft, target);
+    // The agent or the user's editor may have changed the file since the viewer read it, also while the draft was written.
+    const still = source ? async () => (await readFile(file, "utf8")) === edit?.base : built && (() => isCurrent(file, built));
+    // A tab that is behind leaves the print files as they are instead of saving the wrong shape.
+    if (!(await replaceFile(target, bytes, still))) return built ? { status: 200, json: { ok: true } } : { status: 409, json: { ok: false, error: "changed" } };
   } catch {
-    await rm(draft, { force: true }).catch(() => undefined);
     return { status: 500, json: { ok: false, error: "write_failed" } };
   }
   return { status: 200, json: { ok: true, name: relative(dirname(file), target) } };
@@ -250,6 +327,25 @@ export async function startViewerServer(file: string, assets: string): Promise<V
       if (req.method === "GET" && route === "/file") {
         if ((await stat(file)).size > MAX_EXPORT_BYTES) return reply(res, 413, '{"ok":false,"error":"too_large"}');
         return reply(res, 200, await readFile(file), "application/octet-stream");
+      }
+      // The STL files and pictures the model names, and the looks a person chose for its parts.
+      if (req.method === "GET" && route === "/names") return reply(res, 200, JSON.stringify(MODEL.test(file) ? await namedFiles(file) : { names: [], over: false }));
+      if (req.method === "GET" && route === "/beside") {
+        const name = url.searchParams.get("name") ?? "";
+        // Read before the content, so a file that changes in between counts as changed.
+        const time = await fileTime(file, name);
+        const bytes = await besideModel(file, name);
+        if (bytes === undefined) return reply(res, 404, '{"ok":false}');
+        res.setHeader("x-file-time", time ?? "");
+        return reply(res, 200, bytes, "application/octet-stream");
+      }
+      if (req.method === "GET" && route === "/look") return reply(res, 200, JSON.stringify({ ok: true, text: MODEL.test(file) ? await lookText(file) : undefined }));
+      if (req.method === "POST" && route === "/look") {
+        if (from !== origin) return reply(res, 403, '{"ok":false}');
+        const body = await readBody(req, MAX_LOOK_BYTES);
+        if (body === undefined) return reply(res, 413, '{"ok":false,"error":"invalid_size"}');
+        const result = await changeLook(file, body);
+        return reply(res, result.status, JSON.stringify(result.json));
       }
       if (req.method === "POST" && route === "/save") {
         if (from !== origin) return reply(res, 403, '{"ok":false}');
@@ -286,11 +382,14 @@ const done = (text: string, details: unknown) => ({ content: [{ type: "text" as 
 export function createModel3dExtension(opts: CreateModel3dOptions = {}): InlineExtension {
   const assets = opts.assetsDir ?? defaultAssetsDir();
   let lastModel: string | undefined;
+  const checks = new Map<string, number>();
   let viewer: ViewerServer | undefined;
   const closeViewer = () => { const v = viewer; viewer = undefined; return v?.close(); };
   return {
     name: "free-pi-model3d-tool",
     factory(pi: ExtensionAPI) {
+      // Counted for each message of the person that reaches the model, so a message that is still waiting in line does not start the count again.
+      pi.on("message_start", (event) => { if (event.message.role === "user") checks.clear(); });
       pi.registerTool({
         name: CHECK_3D_TOOL_NAME,
         label: "Check 3D model",
@@ -299,8 +398,9 @@ export function createModel3dExtension(opts: CreateModel3dOptions = {}): InlineE
           'already in your instructions, first load it: call find_skill with id "quickstart-text-to-3d". Do not search the project for it.',
           "This tool builds a 3D model file (name.f3d.js) and checks that it can be 3D printed: sizes, gaps and collisions between parts,",
           "thin walls, overhangs, balance, slicing, and every size at its smallest and largest value.",
-          "Saves a picture with six views (name.f3d.png), name.3mf and name.stl next to the file, and shows the model to the user.",
-          "Fix every PROBLEM and run it again. Use look_at_image on the picture to confirm it looks like the request.",
+          "Saves a picture with six views (name.f3d.png) next to the file, and the finished object as name.3mf (in color) and name.stl (one solid).",
+          "When the parts print separately it also saves name-print.3mf with them laid out on the print bed: that is the file to print. Shows the model to the user.",
+          "Fix every PROBLEM together and run it again, at most three checks for one request. Use look_at_image on the picture to confirm it looks like the request.",
         ].join(" "),
         promptSnippet: "Build and check a 3D printable model file (name.f3d.js); load the quickstart-text-to-3d guide first",
         parameters: Type.Object({
@@ -323,9 +423,13 @@ export function createModel3dExtension(opts: CreateModel3dOptions = {}): InlineE
           const fresh = run.finished && picture !== undefined && picture.mtimeMs >= started - 2000;
           const title = /^(.{1,80}): \d+ part\(s\)$/m.exec(run.text)?.[1];
           const rel = (p: string) => relative(root, p);
-          const files = fresh ? [`${base}.3mf`, `${base}.stl`].filter((p) => existsSync(p)).map(rel) : [];
+          const layout = `${base}-print.3mf`;
+          // A layout from before the parts became one object would print the old shape.
+          if (fresh && ((await stat(layout).catch(() => undefined))?.mtimeMs ?? started) < started - 2000 && (await isOurs(layout))) await rm(layout, { force: true });
+          const files = fresh ? [`${base}.3mf`, `${base}.stl`, layout].filter((p) => (statSync(p, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= started - 2000).map(rel) : [];
           if (run.finished) lastModel = file;
-          return done(run.text.replaceAll(root, "."), {
+          checks.set(file, (checks.get(file) ?? 0) + 1);
+          return done(enough(checks.get(file) ?? 1, run.text) + run.text.replaceAll(root, "."), {
             ok: run.finished,
             ...(fresh ? { picture: rel(`${base}${PICTURE}`), files, title: title ?? basename(file) } : {}),
           });

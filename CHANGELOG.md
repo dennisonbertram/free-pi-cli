@@ -7,8 +7,18 @@ build); this file is the fuller human record.
 
 ## Unreleased
 
+### Added
+- 3D models: smooth animals, characters and rocks. Limbs and bodies blend into each other, with scales, ridges, plates and wrinkles as real geometry.
+- 3D models: webbed wings, hands that hold things or wave, and smooth bodies such as rockets with fins that fit them.
+- 3D models: `name-print.3mf` holds the parts laid out on the print bed when they print separately.
+- 3D models: materials such as wood, brushed metal and leather, your own pictures as textures, and decals, in the check picture and in `/3d`. The 3D view has studio light, shadows and a slow turn.
+- 3D models: click a part in `/3d` to change its color or material. Your choices are saved in `name.look.json` beside the model, so its code stays as it is. Freepi Desktop uses the same file.
+
 ### Changed
 - Every new chat starts on Particle-1, when you open Freepi and when you run `/new`. A model you pick with `/model` is for that chat, and the chat keeps it when you resume it. `--model <id>` and `--timp` still choose the model for the chat you open and for new chats until you quit. A model saved as your default by an older version is no longer used. Your reasoning level is still remembered.
+- 3D models: `name.3mf` and `name.stl` show the finished object put together. The STL is one sealed solid.
+- 3D models: curves are rounder, checks are faster, and the files and picture are saved before the smallest and largest sizes are tried. The check warns about touching parts that are not grouped.
+- 3D models: the check lists every overlap at once, measures joined parts as one object, and keeps the model when the shape library runs out of memory.
 
 ### Fixed
 - `-c` / `--continue` never blocks startup: a missing, other-folder, or unreadable session prints one line and starts a new one.

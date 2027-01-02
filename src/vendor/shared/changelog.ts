@@ -11,6 +11,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_HIGHLIGHTS: ChangelogEntry[] = [
   {
+    version: "0.6.56",
+    highlights: [
+      "3D models: gear pairs that mesh, wheels, shapes pulled along a path and smooth skins through outlines.",
+      "The 3D check turns gears through whole teeth, and finds gears that do not reach each other.",
+    ],
+  },
+  {
     version: "0.6.55",
     highlights: [
       "3D models have smoother shapes, and you can choose the color and material of each part in /3d.",

@@ -5,6 +5,24 @@ All notable changes to `free-pi-cli`. Format based on [Keep a Changelog](https:/
 The short highlights shown in the CLI at startup live in `src/changelog.ts` (bundled into the
 build); this file is the fuller human record.
 
+## [0.6.56] - 2027-01-02
+
+### Added
+- 3D models: `gearPair(teethA, teethB, { module, width, backlash, helix })` makes two gears that run together, from 6 teeth up, and gives the distance between their middles.
+- 3D models: `sweep(profile, path, { twist, scale })` pulls an outline along a smooth path, and `loft(sections, { smooth })` makes a skin through outlines.
+- 3D models: `wheel(r, width, { spokes, bore, tread, rim, hub })`, and `radial(body, profile, { count, thick })` for plates repeated around a body.
+- 3D models: the check warns when a gear does not reach another gear, and when `round` takes away a part that is too thin.
+
+### Changed
+- 3D models: the turning check meets the teeth of gears at a different point each time, so it finds gears that rub or jam between two teeth, or turn at the wrong speed.
+- 3D models: a thread no longer switches off the thin-wall and support checks for the rest of the model, and every pair of threaded parts that sits together is tested, also when their threads differ.
+
+### Fixed
+- 3D models: a thin `sheet` in `sculpt` keeps the notches of its outline.
+
+### Removed
+- 3D models: `rock`, `fins`, and the `wing` and `hand` shapes of `sculpt`, which came with 0.6.55. Use `sculpt` with balls, paths and sheets, or `radial` for plates around a body.
+
 ## [0.6.55] - 2027-01-02
 
 ### Added

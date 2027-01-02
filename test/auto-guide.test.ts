@@ -85,7 +85,7 @@ describe("automatic guides", () => {
       await s.run({ query: "3d dragon" });
       expect(s.requests.map((r) => r.auto)).toEqual([true, undefined]);
       for (const r of s.requests) {
-        expect(r.tools.filter((t: string) => t === "kit_3d_v2")).toHaveLength(tools.includes("check_3d_model") ? 1 : 0);
+        expect(r.tools.filter((t: string) => t === "kit_3d_v3")).toHaveLength(tools.includes("check_3d_model") ? 1 : 0);
         expect(r.tools.length).toBeLessThanOrEqual(128);
       }
     }

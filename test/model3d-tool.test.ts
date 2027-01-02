@@ -82,6 +82,45 @@ describe.skipIf(!hasEngine)("check_3d_model checker process", () => {
     for (const ending of [".f3d.png", ".3mf", ".stl"]) expect(existsSync(join(work, `plate${ending}`))).toBe(true);
   }, 180_000);
 
+  // The server ships these guides: one for kits with the newer functions, one for all others. The snippets use solids and sizes the
+  // reader has made, so each model below makes them first. The older guide must only use functions that were in the kit from the start.
+  const guides = join(pkg, "..", "..", "skills", "quickstart-text-to-3d");
+  const LATER = ["sculpt", "smoothBody", "round", "sweep", "loft", "wheel", "radial", "gearPair"];
+  for (const [name, take, before, after] of [["variants/kit-3d-v3.md", `const { box, sculpt, union, cylinderY, cylinder, smoothBody, hull, sphere, extrudeSide, poly2, revolve, sweep, loft, wheel, radial, gearPair } = kit`, `  const body = sculpt([{ at: [0, 0, 30], r: [20, 20, 30] }]).trimByPlane([0, 0, 1], 3), limbs = sculpt([{ from: [-12, -12, 30], to: [0, -22, 30], r: 4 }])
+  const plate = box(-30, -4, 0, 30, 4, 60), piece = box(0, 0, 0, 12, 6, 5), disc = cylinderY(15, 8), rod = 3, thick = 8
+  const outer = smoothBody([[15, 0], [20, 15], [12, 30]]), inner = smoothBody([[12, 3], [17, 15], [9, 31]]), spout = sculpt([{ path: [[14, 0, 12], [26, 0, 18], [32, 0, 28]], r: [5, 4, 3] }]), bore = sculpt([{ path: [[14, 0, 12], [26, 0, 18], [32, 0, 30]], r: [3, 2.4, 2] }])`, `  const R = 15, h = 30, coil = sweep(1.5, curve(72, t => [R * Math.cos(6 * Math.PI * t), R * Math.sin(6 * Math.PI * t), h * t]))
+  const square = (s, z) => [[-s, -s, z], [s, -s, z], [s, s, z], [-s, s, z]], core = cylinder(8, 20)
+  const spiral = sweep([[-1, 0], [1, 0], [1, 4], [-1, 4]], curve(72, t => [(4 + 12 * t) * Math.cos(6 * Math.PI * t), (4 + 12 * t) * Math.sin(6 * Math.PI * t), 0]))
+  const at = (s, x, y = 0) => s.translate(x, y, -s.boundingBox().min[2])
+  const all = [at(patch, 0), at(union([wall, rim]), -60), at(shell, 50), at(rows, 0, 50), at(roller, -60, 50), at(coil, 60, 50), at(both(soft(20, 10, 8, 2).translate(20, 0, 0)), 0, -50), at(ring(6, () => torus(5, 2).translate(15, 0, 0)), 60, -50), at(pipe(smooth([[0, 0, 0], [10, 0, 10], [0, 0, 20]]), 3, 2), -60, -50), at(wheel(16, 8, { bore: 3, tread: 'groove' }), -60, 100), at(core.add(radial(core, [[7, 0], [16, 0], [7, 18]], { count: 8 })), -20, 100), at(loft([square(10, 0), square(5, 25), [[0, 0, 32]]]), 20, 100), at(spiral, 60, 100)]
+  const floor = box(-100, -80, -2, 100, 122, 1)
+  return colours([['Band', '#884422', inlay(body, box(-30, -30, 40, 30, 30, 46)).translate(0, 0, -3), 'leather'], ['Parts', '#c9a063', union(all), 'wood'], ['Body', '#dddddd', body.translate(0, 0, -3), 'ceramic'], ['Floor', '#777777', floor, 'stone']])
+}`],
+    ["SKILL.md", `const { box, blob, union, cylinderY, hull, sphere, extrudeSide, poly2, revolve } = kit`, `  const turned = pts => revolve([[0, pts[0][1]], ...smooth(pts), [0, pts.at(-1)[1]]])
+  const body = blob([{ at: [0, 0, 30], r: [20, 20, 30] }]).trimByPlane([0, 0, 1], 3), limbs = blob([{ from: [-12, -12, 30], to: [0, -22, 30], r: 4 }])
+  const plate = box(-30, -4, 0, 30, 4, 60), piece = box(0, 0, 0, 12, 6, 5), disc = cylinderY(15, 8), rod = 3, thick = 8
+  const outer = turned([[15, 0], [20, 15], [12, 30]]), inner = turned([[12, 3], [17, 15], [9, 31]]), spout = pipe(smooth([[14, 0, 12], [26, 0, 18], [32, 0, 28]]), 3.4), bore = pipe(smooth([[14, 0, 12], [26, 0, 18], [32, 0, 30]]), 1.8)`, `  const R = 15, h = 30, coil = pipe(curve(60, t => [R * Math.cos(6 * Math.PI * t), R * Math.sin(6 * Math.PI * t), h * t]), 2)
+  const at = (s, x, y = 0) => s.translate(x, y, -s.boundingBox().min[2])
+  const all = [at(patch, 0), at(union([wall, rim]), -60), at(shell, 50), at(rows, 0, 50), at(wheel, -60, 50), at(coil, 60, 50), at(both(soft(20, 10, 8, 2).translate(20, 0, 0)), 0, -50), at(ring(6, () => torus(5, 2).translate(15, 0, 0)), 60, -50), at(pipe(smooth([[0, 0, 0], [10, 0, 10], [0, 0, 20]]), 3, 2), -60, -50)]
+  const floor = box(-100, -80, -2, 100, 80, 1)
+  return colours([['Band', '#884422', inlay(body, box(-30, -30, 40, 30, 30, 46)).translate(0, 0, -3)], ['Parts', '#c9a063', union(all)], ['Body', '#dddddd', body.translate(0, 0, -3)], ['Floor', '#777777', floor]])
+}`]] as const) {
+    test.skipIf(!existsSync(join(guides, name)))(`the example, helpers and snippets in ${name} build and pass the check`, async () => {
+      const text = readFileSync(join(guides, name), "utf8");
+      const [example, helpers, snippets, ...rest] = [...text.matchAll(/```js\n([^]*?)```/g)].map((m) => m[1]!);
+      expect(rest).toEqual([]);
+      if (name === "SKILL.md") expect(LATER.filter((f) => new RegExp(`\\b${f}\\(`).test(text))).toEqual([]);
+      const motion = /`(export const motion = .*?)`/.exec(text)![1];
+      const head = "export const title = 'Guide test'\nexport const params = { s: { label: 'Size', value: 10, min: 8, max: 12, step: 1 } }\n";
+      const codes = [example!, `${head}export function build(kit, p) {\n${take}\n${helpers}${before}\n${snippets}${after}\n`];
+      if (name !== "SKILL.md") codes.push(`${head}${motion}\nexport const build = kit => { const { a, b } = kit.gearPair(12, 24); return [{ name: 'Small', solid: a }, { name: 'Large', solid: b }] }`);
+      for (const [i, code] of codes.entries()) {
+        const run = await runChecker(join(assets, "check.mjs"), model(`guide-${i}.f3d.js`, code));
+        expect([i, run.text.match(/^.*PROBLEM.*$/gm), /RESULT: passed/.test(run.text)]).toEqual([i, null, true]);
+      }
+    }, 240_000);
+  }
+
   test("stops a model that loops forever", async () => {
     const file = model("loop.f3d.js", "export const params = {}\nexport function build() { for (;;) {} }\n");
     const run = await runChecker(join(assets, "check.mjs"), file, undefined, 2_000);

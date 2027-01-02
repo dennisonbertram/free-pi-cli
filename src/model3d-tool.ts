@@ -25,10 +25,10 @@ import { MAX_LOOK_BYTES } from "./model3d-look";
 export const CHECK_3D_TOOL_NAME = "check_3d_model";
 /**
  * Tells the guide lookup what this kit can do. Not a tool: it is only ever sent in the lookup's `tools` list, where a guide can name it
- * under "requires". v2: materials and organic shapes. Raise it when guides may use functions that older kits do not have, not for every
+ * under "requires". v2: materials and organic shapes. v3: gearPair, sweep, loft, wheel and radial. Raise it when guides may use functions that older kits do not have, not for every
  * change of the kit (model3d/shared.sha256 tracks those), and keep sending the older markers so that older guides still match.
  */
-export const KIT_3D_MARKER = "kit_3d_v2";
+export const KIT_3D_MARKER = "kit_3d_v3";
 
 const MODEL = /\.f3d\.js$/i;
 const PICTURE = ".f3d.png";

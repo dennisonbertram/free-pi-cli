@@ -15,6 +15,7 @@ import { getCapabilities, Text, type Component, type TuiMouseEvent, type TuiMous
 import { Type } from "typebox";
 import { capturePage, type CaptureRequest, type CaptureResult } from "./chrome-capture";
 import { createImageCard, validateLocalImage } from "./image-card";
+import { credentialAccessReason } from "./tool-guard";
 
 const execFile = promisify(execFileCb);
 
@@ -43,18 +44,47 @@ function slugify(raw?: string): string {
   return s || "shot";
 }
 
-/** A page opened from disk, the way the user opens it: only an HTML file inside the project. */
-export function validateProjectPage(cwd: string, raw: string): { ok: true; url: string } | { ok: false; reason: string } {
-  const reason = "file:// URLs must name an existing .html file inside the project.";
+/**
+ * The path a file:// URL names on this computer. Never a network path: on Windows, looking at one (//host/share, also written as
+ * file:////host/share) already connects to that host and can send it the user's login.
+ */
+export function localFilePath(raw: string, windows = process.platform === "win32"): string | undefined {
   try {
     const url = new URL(raw);
-    const real = realpathSync(fileURLToPath(new URL(url.pathname, "file://")));
-    const rel = relative(realpathSync(cwd), real);
-    if (url.host || !rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || !/\.html?$/i.test(real) || !lstatSync(real).isFile()) return { ok: false, reason };
-    return { ok: true, url: pathToFileURL(real).href + url.search + url.hash };
+    return url.protocol !== "file:" || url.host || url.pathname.startsWith("//") ? undefined : fileURLToPath(url, { windows });
   } catch {
-    return { ok: false, reason };
+    return undefined;
   }
+}
+
+/** The real path behind a file:// URL, when it is a file inside the project (symlinks resolved). */
+function projectFile(cwd: string, raw: string): string | undefined {
+  try {
+    const path = localFilePath(raw);
+    if (!path) return undefined;
+    const real = realpathSync(path);
+    const rel = relative(realpathSync(cwd), real);
+    return !rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || !lstatSync(real).isFile() ? undefined : real;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A page opened from disk, the way the user opens it: only an HTML file inside the project. */
+export function validateProjectPage(cwd: string, raw: string): { ok: true; url: string } | { ok: false; reason: string } {
+  const real = projectFile(cwd, raw);
+  if (!real || !/\.html?$/i.test(real)) return { ok: false, reason: "file:// URLs must name an existing .html file inside the project." };
+  const url = new URL(raw);
+  return { ok: true, url: pathToFileURL(real).href + url.search + url.hash };
+}
+
+/** Whether a page opened from disk may load this file:// URL: a file inside the project that the read tool may open too. */
+export function mayLoadFile(cwd: string, agentDir: string | undefined, raw: string): boolean {
+  const real = projectFile(cwd, raw);
+  // Chrome on Windows follows a .lnk shortcut to its target.
+  if (!real || /\.lnk$/i.test(real)) return false;
+  // As a URL: the guard changes some characters of a plain path, as the read tool does with what the model typed.
+  return !agentDir || !credentialAccessReason(agentDir, "read", { path: pathToFileURL(real).href }, { cwd });
 }
 
 /**
@@ -146,6 +176,8 @@ async function ensureSafeScreenshotsDir(cwd: string): Promise<{ ok: true; dir: s
 
 export interface CreateScreenshotToolOptions {
   cwd?: string;
+  /** Freepi's agent folder: a page opened from disk may not load the credential files the read tool refuses. */
+  agentDir?: string;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   captureImpl?: (req: CaptureRequest) => Promise<CaptureResult>;
@@ -230,7 +262,7 @@ export function createScreenshotToolExtension(opts: CreateScreenshotToolOptions 
             const absOut = join(safeDir.dir, fileName);
             const vp = VIEWPORTS[params.viewport ?? "desktop"];
             try {
-              const { stderr, top, shownHeight, pageHeight } = await (opts.captureImpl ?? capturePage)({
+              const { stderr, top, shownHeight, pageHeight, blocked = [] } = await (opts.captureImpl ?? capturePage)({
                 chrome,
                 args: [
                   "--headless=new",
@@ -246,11 +278,15 @@ export function createScreenshotToolExtension(opts: CreateScreenshotToolOptions 
                 mobile: params.viewport === "mobile",
                 scroll: params.scroll,
                 out: absOut,
+                allowFile: (url) => mayLoadFile(cwd, opts.agentDir, url),
                 timeout: CAPTURE_TIMEOUT_MS,
                 signal,
               });
               const shown = `${vp.w}x${vp.h}, showing ${top} to ${Math.min(top + shownHeight, pageHeight)} px of a ${pageHeight} px long page`;
-              const logged = consoleMessages(stderr);
+              const logged = [
+                ...blocked.slice(0, 5).map((u) => `Not loaded (missing, or not a file of this project that may be shown): ${u.slice(0, 300)}`),
+                ...consoleMessages(stderr),
+              ];
               const consoleText = logged.length ? `\nBrowser console:\n${logged.map((l) => `- ${l}`).join("\n")}` : "\nThe browser console is empty.";
               const check = validateLocalImage(cwd, rel);
               if (!check.ok) return fail(`Headless browser did not produce a valid PNG (${check.reason}).`);

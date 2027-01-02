@@ -19,6 +19,8 @@ export interface CaptureRequest {
   /** Pixels from the top of the page. Left out: wherever the page opens, so a #section link works. */
   scroll?: number;
   out: string;
+  /** For a file:// page: whether it may load this file:// URL. Left out: none, so the page itself does not open either. */
+  allowFile?: (url: string) => boolean;
   timeout: number;
   signal?: AbortSignal;
 }
@@ -29,6 +31,8 @@ export interface CaptureResult {
   /** How much of the page the picture shows: more than the viewport when a phone zooms out on a page made for desktop. */
   shownHeight: number;
   pageHeight: number;
+  /** file:// URLs the page asked for and did not get. */
+  blocked?: string[];
 }
 
 /** Time for a page to load its data and draw after the load event, and to show what appears on scroll. */
@@ -91,6 +95,7 @@ async function drive(req: CaptureRequest, profile: string): Promise<CaptureResul
       }
       chunks = [];
       if (msg.method === "Page.loadEventFired") loaded();
+      if (msg.method === "Fetch.requestPaused") decide(msg.params);
       const w = waiting.get(msg.id);
       waiting.delete(msg.id);
       if (msg.error) w?.reject(new Error(msg.error.message));
@@ -106,14 +111,26 @@ async function drive(req: CaptureRequest, profile: string): Promise<CaptureResul
 
   let id = 0;
   let sessionId: string | undefined;
-  const send = (method: string, params: object = {}) =>
+  const send = (method: string, params: object = {}, session: string | null = sessionId ?? null) =>
     new Promise<any>((resolve, reject) => {
       waiting.set(++id, { resolve, reject });
-      toChrome.write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
+      toChrome.write(`${JSON.stringify({ id, method, params, sessionId: session ?? undefined })}\0`);
     });
+  const blocked = new Set<string>();
+  // Chrome holds the request until this answers, so nothing loads before the check.
+  const decide = ({ requestId, request }: { requestId: string; request: { url: string } }) => {
+    let ok = false;
+    try { ok = req.allowFile?.(request.url) === true; } catch { /* not allowed */ }
+    if (!ok) blocked.add(request.url);
+    // An answer to a request the page has given up on fails. That is harmless.
+    send(ok ? "Fetch.continueRequest" : "Fetch.failRequest", { requestId, ...(ok ? {} : { errorReason: "AccessDenied" }) }, null).catch(() => {});
+  };
   const evaluate = async (expression: string) => (await send("Runtime.evaluate", { expression, returnByValue: true })).result.value;
 
   const run = async () => {
+    // A page from disk could show any file of this computer in a frame or image. On the browser, not on the page: this covers frames,
+    // workers and windows in other processes too. If Chrome refuses, there is no picture.
+    if (/^file:/i.test(req.url)) await send("Fetch.enable", { patterns: [{ urlPattern: "file:*" }] }, null);
     const { targetInfos } = await send("Target.getTargets");
     const targetId = targetInfos.find((t: { type: string }) => t.type === "page")?.targetId ?? (await send("Target.createTarget", { url: "about:blank" })).targetId;
     sessionId = (await send("Target.attachToTarget", { targetId, flatten: true })).sessionId;
@@ -129,7 +146,7 @@ async function drive(req: CaptureRequest, profile: string): Promise<CaptureResul
     }
     const [top, shownHeight, pageHeight] = await evaluate("[Math.round(visualViewport.pageTop), Math.round(visualViewport.height), (document.scrollingElement ?? document.documentElement).scrollHeight]");
     const { data } = await send("Page.captureScreenshot", { format: "png" });
-    return { png: Buffer.from(data, "base64"), stderr, top, shownHeight, pageHeight };
+    return { png: Buffer.from(data, "base64"), stderr, top, shownHeight, pageHeight, blocked: [...blocked] };
   };
   try {
     return await Promise.race([run(), failure]);

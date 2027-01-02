@@ -1131,7 +1131,7 @@ export function buildRuntimeOptions(
     createShareExtension({ apiBase: opts.baseUrl, getToken: () => auth.getJwt(), agentDir: opts.agentDir }),
     agentDriveToolExtension,
     visionToolExtension,
-    createScreenshotToolExtension(),
+    createScreenshotToolExtension({ agentDir: opts.agentDir }),
     createPreview3dToolExtension(),
     createModel3dExtension(),
     createMobileDeviceToolExtension(),

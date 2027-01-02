@@ -487,10 +487,20 @@ export function classifyGoalError(message: unknown): GoalErrorInfo | undefined {
   return { kind: "error", message: "The model request failed." };
 }
 
+const GOAL_START = "Autonomous goal mode (bounded:";
+const GOAL_CONTINUE = "Continue working on the goal: ";
+
+/** What the person asked for in a run's first message: the objective of a goal, undefined for a goal's own next step, else the text. */
+export function goalObjective(prompt: string): string | undefined {
+  if (prompt.startsWith(GOAL_CONTINUE)) return undefined;
+  if (!prompt.startsWith(GOAL_START)) return prompt;
+  return /\nObjective: ([\s\S]*?)\n\nWork step by step/.exec(prompt)?.[1];
+}
+
 /** Builds the initial autonomous prompt sent on step 1. */
 export function buildGoalInitialPrompt(objective: string, maxSteps: number, maxMinutes: number): string {
   return [
-    `Autonomous goal mode (bounded: up to ${maxSteps} steps, ${maxMinutes} minutes).`,
+    `${GOAL_START} up to ${maxSteps} steps, ${maxMinutes} minutes).`,
     `Objective: ${objective}`,
     "",
     "Work step by step using your tools, verify your changes, and keep progress concise.",
@@ -504,7 +514,7 @@ export function buildGoalContinuationPrompt(state: GoalState, nowMs: number = Da
   const nextStep = Math.min(state.stepsUsed + 1, state.maxSteps);
   const remaining = formatDuration(Math.max(0, state.deadlineAt - nowMs));
   return (
-    `Continue working on the goal: "${state.objective}" ` +
+    `${GOAL_CONTINUE}"${state.objective}" ` +
     `(step ${nextStep}/${state.maxSteps}, ${remaining} remaining). ` +
     `Verify your work and end with ${GOAL_COMPLETE_TAG} when complete, or ${GOAL_BLOCKED_TAG} if blocked.`
   );

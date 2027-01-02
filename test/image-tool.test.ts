@@ -38,6 +38,7 @@ describe("generate_image", () => {
     const { tools, tool } = setup((async () => ok()) as unknown as typeof fetch);
     expect(Object.keys(tools)).toEqual(["generate_image"]);
     expect(tool.promptGuidelines!.join(" ")).toContain("only when the user asks");
+    for (const text of [tool.description, tool.promptGuidelines!.join(" ")]) expect(text).toContain("or when a loaded guide tells you to make one");
   });
 
   test("posts prompt and aspect ratio with bearer token, writes file, hides base64 and cost", async () => {

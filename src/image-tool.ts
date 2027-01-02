@@ -34,10 +34,10 @@ const TIMEOUT_MS = 120_000;
 const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };
 
 export const IMAGE_GUIDELINES = [
-  "Use generate_image only when the user asks for an image, mockup, icon, illustration or other visual asset. Do not call it for diagrams you can write as code, SVG or ASCII.",
+  "Use generate_image only when the user asks for an image, mockup, icon, illustration or other visual asset, or when a loaded guide tells you to make one for the work the user asked for, such as textures for a game. Do not call it for diagrams you can write as code, SVG or ASCII.",
   "Make one call per asset. Put the style, any exact text to render, and the composition in the prompt, and pick aspect_ratio to suit the use (16:9 for banners, 1:1 for icons).",
   "The tool saves the image to a file and displays it inline for the user. Refer to the saved path in code, docs, or your answer, and call look_at_image if you need to inspect or verify how it looks. Never tell the user you cannot see images.",
-  "Each image uses part of the user's daily allowance, so do not regenerate unless the user asks.",
+  "Each image uses part of the user's daily allowance, so do not make the same image again unless it failed or the user asks.",
   SVG_QUALITY_GUIDELINE,
 ];
 
@@ -157,8 +157,8 @@ export function createImageToolExtension(opts: CreateImageToolOptions): InlineEx
         name: IMAGE_TOOL_NAME,
         label: "Generate Image",
         description:
-          "Generate one image from a text prompt and save it as a file under images/ in the project. Displays inline for the user and returns the file path (use look_at_image if you want to inspect it). Use it only when the user asks for an image, mockup, icon or illustration. Each call uses part of the user's daily allowance.",
-        promptSnippet: "Generate an image file from a prompt when the user asks for one (counts against the user's daily allowance)",
+          "Generate one image from a text prompt and save it as a file under images/ in the project. Displays inline for the user and returns the file path (use look_at_image if you want to inspect it). Use it only when the user asks for an image, mockup, icon or illustration, or when a loaded guide tells you to make one for the user's work, such as textures for a game. Each call uses part of the user's daily allowance.",
+        promptSnippet: "Generate an image file from a prompt when the user asks for one or a loaded guide needs it (counts against the user's daily allowance)",
         promptGuidelines: IMAGE_GUIDELINES,
         parameters: Type.Object({
           prompt: Type.String({ minLength: 1, maxLength: 1000, description: "What to draw: subject, style, any exact text to render, and composition" }),

@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setCapabilities } from "@earendil-works/pi-tui";
 import {
+  consoleMessages,
   createScreenshotToolExtension,
   SCREENSHOT_TOOL_NAME,
   validateLoopbackUrl,
+  validateProjectPage,
 } from "../src/screenshot-tool";
 
 const TINY_PNG = Buffer.from(
@@ -72,6 +74,37 @@ describe("capture_screenshot tool", () => {
     expect(res.details.ok).toBe(true);
     expect(res.details.path).toMatch(/^\.freepi\/screenshots\/mobile-home-[0-9a-f]{6}\.png$/);
     expect(calls[0]?.args).toContain("--window-size=390,844");
+  });
+
+  test("a page opened from disk must be an HTML file inside the project, and its console errors are reported", async () => {
+    writeFileSync(join(cwd, "index.html"), "<p>hi</p>");
+    symlinkSync("/etc/hosts", join(cwd, "ui/link.html"));
+    writeFileSync(join(cwd, "..draft.html"), "<p>hi</p>");
+    expect(validateProjectPage(cwd, `file://${join(cwd, "index.html")}`).ok).toBe(true);
+    expect(validateProjectPage(cwd, `file://${cwd}/..draft.html`).ok).toBe(true);
+    for (const bad of ["file:///etc/passwd", `file://${cwd}/ui/preview.png`, `file://${cwd}/ui/link.html`, `file://${cwd}/../x.html`, `file://${cwd}`]) {
+      expect(validateProjectPage(cwd, bad).ok).toBe(false);
+    }
+    const stderr = '[1:2:0102/011718.917809:INFO:CONSOLE:2] "Uncaught ReferenceError: foo is not defined", source: file:///x (2)\n[1:2:0102/1:INFO:CONSOLE:0] "GL Driver Message (error)", source: file:///x\n[1:2:0102/1:INFO:CONSOLE:3] "hel\u001b[2Jlo", source: file:///x';
+    expect(consoleMessages(stderr)).toEqual(["Uncaught ReferenceError: foo is not defined", "hel[2Jlo"]);
+    let tool: any;
+    let crash = false;
+    const ext = createScreenshotToolExtension({
+      cwd, chromeBinary: "/usr/bin/chromium",
+      execFileImpl: async (_file, args) => {
+        expect(args).toContain("--enable-unsafe-swiftshader");
+        expect(args).not.toContain("--disable-gpu");
+        writeFileSync(args.find((a) => a.startsWith("--screenshot="))!.slice("--screenshot=".length), TINY_PNG);
+        if (crash) throw Object.assign(new Error("exit 2"), { stderr });
+        return { stdout: "", stderr };
+      },
+    });
+    (typeof ext === "function" ? ext : ext.factory)({ registerTool: (t: any) => (tool = t) } as never);
+    const res = await tool.execute("1", { mode: "url", url: `file://${join(cwd, "index.html")}` });
+    expect(res.details.ok).toBe(true);
+    expect(res.content[0].text).toContain("- Uncaught ReferenceError: foo is not defined");
+    crash = true; // Chrome can fail while it closes, after it wrote the picture.
+    expect((await tool.execute("2", { mode: "url", url: `file://${join(cwd, "index.html")}` })).details.ok).toBe(true);
   });
 
   test("mode 'screen' is blocked over SSH and spawns screencapture on darwin", async () => {

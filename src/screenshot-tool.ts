@@ -7,7 +7,8 @@ import { execFile as execFileCb } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { getCapabilities, Text, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
@@ -22,7 +23,7 @@ const CAPTURE_TIMEOUT_MS = 20_000;
 const SCREENSHOTS_REL_DIR = ".freepi/screenshots";
 
 export const SCREENSHOT_GUIDELINES = [
-  "Use capture_screenshot to take a local screenshot of a running localhost dev server (mode: 'url'), desktop window/screen (mode: 'screen'), or to display an existing project image (mode: 'file').",
+  "Use capture_screenshot to take a local screenshot of a running localhost dev server or an HTML file opened from disk (mode: 'url'), desktop window/screen (mode: 'screen'), or to display an existing project image (mode: 'file').",
   "If your model natively supports image input, capture_screenshot attaches the image directly for you to inspect — do not call look_at_image. On a text-only model, call look_at_image on the returned path directly without asking permission whenever knowing what is in the screenshot helps answer or verify the user's task. Never narrate that you cannot see images.",
 ];
 
@@ -39,6 +40,31 @@ function slugify(raw?: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 32);
   return s || "shot";
+}
+
+/** A page opened from disk, the way the user opens it: only an HTML file inside the project. */
+export function validateProjectPage(cwd: string, raw: string): { ok: true; url: string } | { ok: false; reason: string } {
+  const reason = "file:// URLs must name an existing .html file inside the project.";
+  try {
+    const url = new URL(raw);
+    const real = realpathSync(fileURLToPath(new URL(url.pathname, "file://")));
+    const rel = relative(realpathSync(cwd), real);
+    if (url.host || !rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || !/\.html?$/i.test(real) || !lstatSync(real).isFile()) return { ok: false, reason };
+    return { ok: true, url: pathToFileURL(real).href + url.search + url.hash };
+  } catch {
+    return { ok: false, reason };
+  }
+}
+
+/**
+ * What the page wrote to its console, from Chrome's --enable-logging=stderr output, errors first. Chrome logs every level as INFO, so
+ * the level is not known. The text comes from the page: no control characters reach the terminal.
+ */
+export function consoleMessages(stderr: string): string[] {
+  const lines = [...stderr.matchAll(/:CONSOLE(?::\d+|\(\d+\))\] "([^\n]*)", source: /g)].map((m) => m[1]!.replace(/\p{C}/gu, "").slice(0, 300));
+  const isError = (l: string) => /error|uncaught|failed|blocked/i.test(l);
+  const unique = [...new Set(lines)].filter((l) => !/GL Driver Message/.test(l));
+  return [...unique.filter(isError), ...unique.filter((l) => !isError(l))].slice(0, 8);
 }
 
 /** Strictly allows only loopback HTTP/HTTPS URLs so capture_screenshot can never act as an SSRF proxy. */
@@ -143,9 +169,9 @@ export function createScreenshotToolExtension(opts: CreateScreenshotToolOptions 
         promptGuidelines: SCREENSHOT_GUIDELINES,
         parameters: Type.Object({
           mode: Type.Union([Type.Literal("url"), Type.Literal("screen"), Type.Literal("file")], {
-            description: "Capture source: 'url' (localhost only), 'screen' (local OS desktop), or 'file' (existing project image)",
+            description: "Capture source: 'url' (localhost, or an HTML file in the project), 'screen' (local OS desktop), or 'file' (existing project image)",
           }),
-          url: Type.Optional(Type.String({ description: "Required for mode 'url': http://localhost:... or http://127.0.0.1:..." })),
+          url: Type.Optional(Type.String({ description: "Required for mode 'url': http://localhost:..., http://127.0.0.1:..., or file:///full/path/to/page.html inside the project" })),
           path: Type.Optional(Type.String({ description: "Required for mode 'file': image path inside the project" })),
           viewport: Type.Optional(Type.Union([Type.Literal("desktop"), Type.Literal("mobile")], { description: "Viewport for mode 'url' (default desktop 1440x900)" })),
           name: Type.Optional(Type.String({ maxLength: 48, description: "Optional filename label (e.g. login-page)" })),
@@ -188,8 +214,9 @@ export function createScreenshotToolExtension(opts: CreateScreenshotToolOptions 
           const rel = `${SCREENSHOTS_REL_DIR}/${fileName}`;
 
           if (params.mode === "url") {
-            if (!params.url) return fail("mode 'url' requires a localhost URL.");
-            const urlCheck = validateLoopbackUrl(params.url);
+            if (!params.url) return fail("mode 'url' requires a localhost or file:// URL.");
+            const fromDisk = /^file:/i.test(params.url);
+            const urlCheck = fromDisk ? validateProjectPage(cwd, params.url) : validateLoopbackUrl(params.url);
             if (!urlCheck.ok) return fail(urlCheck.reason);
             const chrome = opts.chromeBinary === undefined ? findChromeBinary(platform) : opts.chromeBinary;
             if (!chrome) {
@@ -200,11 +227,16 @@ export function createScreenshotToolExtension(opts: CreateScreenshotToolOptions 
             const absOut = join(safeDir.dir, fileName);
             const vp = VIEWPORTS[params.viewport ?? "desktop"];
             try {
-              await exec(
+              const { stderr } = await exec(
                 chrome,
                 [
                   "--headless=new",
-                  "--disable-gpu",
+                  // Without a GPU, WebGL pages are blank unless software rendering is allowed. No --disable-gpu: with the time budget
+                  // below it makes Chrome hang on an animated WebGL page.
+                  "--enable-unsafe-swiftshader",
+                  "--enable-logging=stderr",
+                  // Gives a page time to load its scripts and draw.
+                  "--virtual-time-budget=4000",
                   "--hide-scrollbars",
                   "--no-first-run",
                   `--window-size=${vp.w},${vp.h}`,
@@ -212,18 +244,24 @@ export function createScreenshotToolExtension(opts: CreateScreenshotToolOptions 
                   urlCheck.url,
                 ],
                 { timeout: CAPTURE_TIMEOUT_MS },
-              );
+              ).catch((err: { stderr?: string }) => {
+                // Chrome can fail while it closes, after it wrote the picture.
+                if (!existsSync(absOut)) throw err;
+                return { stderr: err.stderr ?? "" };
+              });
+              const logged = consoleMessages(stderr);
+              const consoleText = logged.length ? `\nBrowser console:\n${logged.map((l) => `- ${l}`).join("\n")}` : "\nThe browser console is empty.";
               const check = validateLocalImage(cwd, rel);
               if (!check.ok) return fail(`Headless browser did not produce a valid PNG (${check.reason}).`);
               return doneWithImage(
                 nativeVision
-                  ? `Captured ${urlCheck.url} (${vp.w}x${vp.h}) to ${rel} and attached it directly for native vision.`
-                  : `Captured ${urlCheck.url} (${vp.w}x${vp.h}) to ${rel}. Use look_at_image on ${rel} if you need to inspect its contents.`,
+                  ? `Captured ${urlCheck.url} (${vp.w}x${vp.h}) to ${rel} and attached it directly for native vision.${consoleText}`
+                  : `Captured ${urlCheck.url} (${vp.w}x${vp.h}) to ${rel}. Use look_at_image on ${rel} if you need to inspect its contents.${consoleText}`,
                 { ok: true, path: rel },
                 check,
               );
             } catch {
-              return fail(`Failed to capture ${urlCheck.url}. Confirm the local server is running and reachable.`);
+              return fail(`Failed to capture ${urlCheck.url}.${fromDisk ? "" : " Confirm the local server is running and reachable."}`);
             }
           }
 

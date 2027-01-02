@@ -39,6 +39,16 @@ export function readHerdrEnabled(configPath: string): boolean {
   }
 }
 
+/** Automatic guides: on unless `{"autoGuides":false}` (written by /guides off). A file that cannot be read may hold that `false`, so it counts as off. */
+export function readAutoGuides(configPath: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(configPath, "utf8"));
+    return (parsed as { autoGuides?: unknown } | null)?.autoGuides !== false;
+  } catch (err) {
+    return (err as { code?: unknown })?.code === "ENOENT";
+  }
+}
+
 /** Saved-credits gate: strict `true` = auto (never ask); absent, false, or an unreadable file = ask. */
 export function readSpendBonusCredits(configPath: string): boolean {
   try {
@@ -136,4 +146,9 @@ export function writeSpendBonusCredits(configPath: string, value: boolean): bool
 /** Persists `secretShield` in ~/.free-pi/config.json while preserving every other key. */
 export function writeSecretShield(configPath: string, value: boolean): boolean {
   return writeConfigKey(configPath, "secretShield", value);
+}
+
+/** Persists `autoGuides` in ~/.free-pi/config.json while preserving every other key. */
+export function writeAutoGuides(configPath: string, value: boolean): boolean {
+  return writeConfigKey(configPath, "autoGuides", value);
 }

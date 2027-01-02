@@ -143,6 +143,7 @@ describe("slash-command registration & /help contract", () => {
       "agents",
       "tools",
       "private-tools",
+      "guides",
       "todos",
       "remote",
       "secret-shield",

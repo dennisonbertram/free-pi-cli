@@ -68,6 +68,9 @@ test("rules, skill, user APPEND_SYSTEM.md and the cmd alias all work in a real s
     expect(system).toContain("find_skill");
     expect(system).not.toContain("long-jobs");
     expect(bodies[0]!.tools.map(tool => tool.function.name)).toContain("find_skill");
+    // The automatic lookup for the message, before the first model request. This reply is not an automatic guide, so it adds nothing.
+    expect(lookups.shift()).toMatchObject({ query: "go", auto: true });
+    expect(JSON.stringify(bodies[0])).not.toContain("REMOTE-WAIT-RECIPE");
     expect(lookups).toEqual([expect.objectContaining({ id: "long-jobs", profile: "c".repeat(24) })]);
     expect(text(bodies[2]!.messages)).toContain("REMOTE-WAIT-RECIPE");
 

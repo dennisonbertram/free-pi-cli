@@ -94,7 +94,7 @@ import { createYearRecapExtension } from "./year-recap";
 import { resolveFreePiScope } from "./provider-lock";
 import { createBigTurnGuard, fetchPremiumBalance, type BigTurnGuard } from "./big-turn";
 import { createSavedCreditsGuard, fetchSavedCreditBalances, type SavedCreditsGuard } from "./saved-credits";
-import { readSpendBonusCredits, writeSpendBonusCredits } from "./cli-config";
+import { readAutoGuides, readSpendBonusCredits, writeAutoGuides, writeSpendBonusCredits } from "./cli-config";
 import { byoProviderLabel, byoScopedModels, byoSetup, createGuardedModelRuntime, noKeyBackend, postByoTurn, type ByoController, type KeyBackend } from "./byo";
 import { createFusionExtension, fetchHasPremium, premiumFromMe, FUSION_PICKER_ID, FUSION_PLAN_TOOL, resolveFusionIds } from "./fusion";
 import {
@@ -1165,6 +1165,12 @@ export function buildRuntimeOptions(
       version: CLI_VERSION,
       stacks: detectStackSkills,
       secretShield: opts.secretShield,
+      autoGuides: {
+        enabled: () => readAutoGuides(getConfigPath()),
+        setEnabled: (on) => writeAutoGuides(getConfigPath(), on),
+        // In a shared room find_skill asks the host first, so nothing is looked up unasked there.
+        allowed: (provider) => !toolsSwitch.off && !hiveRoom.open && !isPrivateChat(opts.privateGate, provider),
+      },
       checkBigTurnInput: (pi, ctx, measuredText, restoreText) => {
         if (!opts.bigTurn) return Promise.resolve(false);
         return checkBigTurnInput(opts.bigTurn, () => freeCatalogModels(opts).filter(m => !m.unavailable), pi, ctx, measuredText, restoreText);

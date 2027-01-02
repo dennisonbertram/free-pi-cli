@@ -342,6 +342,7 @@ function nonRetryableFallbackFor(code: string): string {
   if (code === "daily_cap" || code === "rolling_cap" || code === "cap_hit") return CAP_LIMIT_FALLBACK;
   if (PAID_MODEL_REFUSAL_CODES.has(code)) return PREMIUM_MODEL_NOTICE;
   if (NON_RETRYABLE_UNAVAILABLE_CODES.has(code)) return IMAGE_SCREEN_UNAVAILABLE_FALLBACK;
+  if (IMAGE_REFUSAL_CODES.has(code)) return IMAGE_REFUSED_FALLBACK;
   return HOURLY_LIMIT_FALLBACK;
 }
 
@@ -550,11 +551,28 @@ export function nonRetryableErrorText(msg: { errorMessage?: unknown }, friendly:
   return !isRetryableAssistantError(next) && isContextOverflow(next, 0) === isContextOverflow(msg as never, 0) ? text : undefined;
 }
 
+/**
+ * Server image refusals: the image itself is refused (corrupt/unsupported/not allowed), so the
+ * turn ends once with an actionable line instead of looping, and the context sanitizer below
+ * strips the image so later turns are not poisoned by resending it (#30).
+ */
+export const IMAGE_REFUSAL_CODES = new Set([
+  "image_unscreenable",
+  "image_input_not_allowed",
+  "image_rejected",
+  "image_input_disabled",
+]);
+
+/** Fixed line when a server image refusal's own wording still looks transient to pi's matcher. */
+export const IMAGE_REFUSED_FALLBACK =
+  "Freepi refused that image (corrupt, unsupported, or not allowed.), so it was not sent. Convert it to a standard PNG or JPEG and send it again; the image was removed from this conversation.";
+
 function isNonRetryableTerminalEnvelope(env: ParsedEnvelope): boolean {
   return (
     NON_RETRYABLE_LIMIT_CODES.has(env.code) ||
     (env.status === 503 && NON_RETRYABLE_UNAVAILABLE_CODES.has(env.code)) ||
-    (env.status === 429 && isPaidModelRefusal(env))
+    (env.status === 429 && isPaidModelRefusal(env)) ||
+    IMAGE_REFUSAL_CODES.has(env.code)
   );
 }
 
@@ -598,6 +616,89 @@ export function rewriteNonRetryableLimitMessage<T extends { role?: string; provi
 
 /** A switch made to recover from a refusal is for this session only; the saved default stays the user's own pick. */
 const switchForRecovery = (pi: ExtensionAPI, model: Parameters<ExtensionAPI["setModel"]>[0]) => withoutModelPersistence(() => pi.setModel(model));
+
+// --- image context sanitizing (#30) -----------------------------------------------------------------------------------
+// pi-ai downgrades image blocks for text-only models to "(image omitted: model does not support images)",
+// which makes the model report it cannot see the image and stop. And when the server refuses an image
+// outright (corrupt/unsupported), the image stays in history and every resend fails the same way. The
+// context handler below runs before that downgrade: for a text-only model it replaces image blocks with a
+// path-aware look_at_image instruction, and after an image refusal it replaces them with a removal note.
+
+type ContextMessage = { role?: string; content?: unknown; errorMessage?: unknown; [key: string]: unknown };
+type ContentBlock = { type?: string; text?: string; [key: string]: unknown };
+
+const IMAGE_REMOVED_NOTE =
+  "[image omitted: Freepi refused that image earlier (corrupt, unsupported, or not allowed), so it was removed to let this conversation continue. Convert it to a standard PNG or JPEG and send it again.]";
+
+const imageOmittedText = (path: string | undefined): string =>
+  path
+    ? `(image omitted: this model cannot read images directly. Call look_at_image with path "${path}" to inspect it.)`
+    : "(image omitted: this model cannot read images directly. Call look_at_image on the image the user referenced to inspect it.)";
+
+/** The file path an upstream @file attachment names in the same message, if any. */
+function fileNameIn(content: readonly ContentBlock[]): string | undefined {
+  for (const part of content) {
+    if (part.type !== "text" || typeof part.text !== "string") continue;
+    const m = /<file name="([^"]+)"/.exec(part.text);
+    if (m?.[1]) return m[1];
+  }
+  return undefined;
+}
+
+/** True when the transcript already contains a server image refusal. */
+function historyHasImageRefusal(messages: readonly ContextMessage[]): boolean {
+  for (const msg of messages) {
+    if (msg.role !== "assistant" || msg.stopReason !== "error") continue;
+    const raw = rawErrorMessage(msg) ?? (typeof msg.errorMessage === "string" ? msg.errorMessage : "");
+    for (const code of IMAGE_REFUSAL_CODES) if (raw.includes(`"${code}"`)) return true;
+  }
+  return false;
+}
+
+/**
+ * Rewrites image blocks for the outgoing request. Returns the original array untouched when nothing
+ * changed. Exported for tests.
+ */
+export function sanitizeImageContext(messages: readonly ContextMessage[], modelInput: readonly string[] | undefined): ContextMessage[] | undefined {
+  const refused = historyHasImageRefusal(messages);
+  const textOnly = Array.isArray(modelInput) && !modelInput.includes("image");
+  if (!refused && !textOnly) return undefined;
+  // toolCall id -> path, so a read/look_at_image result can name the file it returned.
+  const pathByCallId = new Map<string, string>();
+  for (const msg of messages) {
+    if (msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
+    for (const part of msg.content as ContentBlock[]) {
+      if (part.type !== "toolCall" || typeof part.id !== "string") continue;
+      const args = (part.arguments ?? part.args ?? {}) as Record<string, unknown>;
+      const path = args.path ?? args.file_path ?? args.filePath;
+      if (typeof path === "string" && path) pathByCallId.set(part.id, path);
+    }
+  }
+  let changed = false;
+  const out = messages.map((msg) => {
+    if ((msg.role !== "user" && msg.role !== "toolResult") || !Array.isArray(msg.content)) return msg;
+    const content = msg.content as ContentBlock[];
+    if (!content.some((b) => b?.type === "image")) return msg;
+    changed = true;
+    const path =
+      fileNameIn(content) ??
+      (typeof msg.toolCallId === "string" ? pathByCallId.get(msg.toolCallId) : undefined);
+    const note = refused ? IMAGE_REMOVED_NOTE : imageOmittedText(path);
+    const replaced: ContentBlock[] = [];
+    let previousWasNote = false;
+    for (const block of content) {
+      if (block?.type === "image") {
+        if (!previousWasNote) replaced.push({ type: "text", text: note });
+        previousWasNote = true;
+        continue;
+      }
+      replaced.push(block);
+      previousWasNote = block?.type === "text" && block.text === note;
+    }
+    return { ...msg, content: replaced };
+  });
+  return changed ? out : undefined;
+}
 
 export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}): InlineExtension {
   const lastAt = new Map<string, number>();
@@ -758,6 +859,13 @@ export function createErrorNoticeExtension(opts: CreateErrorNoticeOptions = {}):
   return {
     name: "free-pi-error-notice",
     factory(pi: ExtensionAPI) {
+      // Before pi-ai downgrades images for text-only models (which then sees only
+      // "(image omitted: model does not support images)" and stops), and after a server image
+      // refusal (which would otherwise poison every resend), rewrite the image blocks.
+      pi.on("context", (event, ctx) => {
+        const messages = sanitizeImageContext(event.messages as ContextMessage[], ctx.model?.input);
+        return messages ? { messages: messages as typeof event.messages } : undefined;
+      });
       // pi prints `Error: ${errorMessage}` inline; swap the raw JSON for the friendly text. The original rides on the
       // replacement message as RAW_ERROR_FIELD for turn_end readers (rawErrorMessage).
       pi.on("message_end", (event, ctx) => {

@@ -37,7 +37,7 @@ import { createScreenshotToolExtension, SCREENSHOT_TOOL_NAME } from "./screensho
 import { createPreview3dToolExtension, PREVIEW_3D_TOOL_NAME } from "./render-3d";
 import { CHECK_3D_TOOL_NAME, createModel3dExtension } from "./model3d-tool";
 import { createMobileDeviceToolExtension, MOBILE_DEVICE_TOOL_NAME } from "./mobile-tool";
-import { defaultPasteCacheDir } from "./image-paste";
+import { createImageInputExtension, defaultPasteCacheDir, ImagePasteStore } from "./image-paste";
 import { createSvgToolExtension, SVG_TOOL_NAME } from "./svg-tool";
 import { createTweetToolExtension, TWEET_TOOL_NAME } from "./tweet-tool";
 import { createVideoToolExtension, fetchVideoCatalog, RESUME_VIDEO_TOOL_NAME, VIDEO_TOOL_NAME } from "./video-tool";
@@ -1214,6 +1214,7 @@ export function buildRuntimeOptions(
       guest: Boolean(opts.guest),
     }),
     todoToolExtension,
+    createImageInputExtension(new ImagePasteStore(defaultPasteCacheDir(opts.agentDir))),
     toolAliasesExtension,
     mcpExtension,
     codemodeExtension,

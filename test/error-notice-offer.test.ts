@@ -159,7 +159,7 @@ describe("free-model offer on a refused prompt", () => {
     const handlers: Record<string, unknown> = {};
     const ext = createErrorNoticeExtension({ now: () => 0 });
     (ext as { factory: (pi: ExtensionAPI) => void }).factory({ on: (name: string, h: unknown) => { handlers[name] = h; } } as unknown as ExtensionAPI);
-    expect(Object.keys(handlers).sort()).toEqual(["agent_settled", "message_end", "session_compact_failed", "turn_end"]);
+    expect(Object.keys(handlers).sort()).toEqual(["agent_settled", "context", "message_end", "session_compact_failed", "turn_end"]);
   });
 
   test("accept: switches to the catalog's free model, then the extension makes one continuation from the same user message (the failed reply is dropped, no new user message)", async () => {

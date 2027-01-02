@@ -57,7 +57,7 @@ describe("free-pi-error-notice extension", () => {
   }
   test("registers its handlers; an error turn notifies the server's message once per dedupe window (pi retries 3x); normal turns and non-envelope errors are ignored", () => {
     const { handlers, notes, ctx } = harness([0, 1000, 2000, NOTICE_DEDUPE_MS + 1]);
-    expect(Object.keys(handlers).sort()).toEqual(["agent_settled", "message_end", "session_compact_failed", "turn_end"]);
+    expect(Object.keys(handlers).sort()).toEqual(["agent_settled", "context", "message_end", "session_compact_failed", "turn_end"]);
     const h = handlers["turn_end"]!;
     h({ type: "turn_end", message: { role: "assistant", stopReason: "stop" } }, ctx);
     h({ type: "turn_end", message: { role: "assistant", provider: "free-pi", stopReason: "error", errorMessage: "socket hang up" } }, ctx);
@@ -507,6 +507,70 @@ describe("inline error rewrite (message_end)", () => {
     Object.assign(msg, rewrite(h, msg));
     h.handlers["turn_end"]!({ type: "turn_end", message: msg }, h.ctx);
     expect(h.notes).toEqual([]);
+  });
+
+  test("400 image_unscreenable is terminal with the server's actionable message (#30)", () => {
+    const h = setup();
+    const msg = err("image_unscreenable", "Image file appears corrupted or malformed (jpeg-corrupt); re-export or convert it to a standard PNG, JPEG, GIF, or WebP.", 400);
+    expect(isRetryableAssistantError(msg as never)).toBe(false);
+    const out = rewrite(h, msg)!;
+    expect(out.errorMessage).toContain("corrupted");
+    expect(isRetryableAssistantError(out as never)).toBe(false);
+    expect((out as { freePiRawError?: string }).freePiRawError).toBe(msg.errorMessage);
+  });
+
+  test("context: a text-only model gets a path-aware look_at_image instruction instead of pi's blind placeholder (#30)", () => {
+    const h = setup();
+    const ctx = { ...h.ctx, model: { provider: "free-pi", id: "deepseek-v4.1-flash", input: ["text"] } };
+    const messages = [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: '<file name="/tmp/shot.png"></file>' },
+          { type: "image", data: "AAAA", mimeType: "image/png" },
+        ],
+      },
+    ];
+    const res = h.handlers["context"]!({ type: "context", messages }, ctx) as { messages: Array<{ content: Array<{ type: string; text?: string }> }> };
+    const texts = res.messages[0]!.content.map((b) => b.text ?? "");
+    expect(texts.join(" ")).toContain("/tmp/shot.png");
+    expect(texts.join(" ")).toContain("look_at_image");
+    expect(res.messages[0]!.content.some((b) => b.type === "image")).toBe(false);
+    // a vision-capable model keeps its images untouched
+    const visionCtx = { ...h.ctx, model: { provider: "free-pi", id: "particle", input: ["text", "image"] } };
+    expect(h.handlers["context"]!({ type: "context", messages }, visionCtx)).toBeUndefined();
+  });
+
+  test("context: a tool image result names the read path for text-only models", () => {
+    const h = setup();
+    const ctx = { ...h.ctx, model: { provider: "free-pi", id: "deepseek-v4.1-flash", input: ["text"] } };
+    const messages = [
+      { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "shots/a.png" } }] },
+      { role: "toolResult", toolCallId: "c1", toolName: "read", content: [{ type: "text", text: "Read image file [image/png]" }, { type: "image", data: "AAAA", mimeType: "image/png" }] },
+    ];
+    const res = h.handlers["context"]!({ type: "context", messages }, ctx) as { messages: Array<{ content: Array<{ type: string; text?: string }> }> };
+    const texts = res.messages[1]!.content.map((b) => b.text ?? "").join(" ");
+    expect(texts).toContain("shots/a.png");
+    expect(texts).toContain("look_at_image");
+  });
+
+  test("context: after a server image refusal, images are stripped so later turns stop failing (#30)", () => {
+    const h = setup();
+    const ctx = { ...h.ctx, model: { provider: "free-pi", id: "particle", input: ["text", "image"] } };
+    const messages = [
+      { role: "user", content: [{ type: "text", text: "see this" }, { type: "image", data: "AAAA", mimeType: "image/jpeg" }] },
+      {
+        role: "assistant",
+        stopReason: "error",
+        errorMessage: "Image file appears corrupted or malformed (jpeg-corrupt); re-export or convert it.",
+        freePiRawError: '400: {"message":"Image file appears corrupted or malformed (jpeg-corrupt); re-export or convert it to a standard PNG, JPEG, GIF, or WebP.","code":"image_unscreenable","type":"free_pi_error"}',
+      },
+      { role: "user", content: [{ type: "text", text: "what is in it?" }] },
+    ];
+    const res = h.handlers["context"]!({ type: "context", messages }, ctx) as { messages: Array<{ content: Array<{ type: string; text?: string }> }> };
+    const firstTexts = res.messages[0]!.content.map((b) => b.text ?? "").join(" ");
+    expect(firstTexts).toContain("removed");
+    expect(res.messages[0]!.content.some((b) => b.type === "image")).toBe(false);
   });
 });
 

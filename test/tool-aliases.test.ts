@@ -61,6 +61,24 @@ describe("session settings reach the re-registered tools", () => {
     expect(text).toContain("PFX_MARK");
     expect(text).toContain("body");
   });
+
+  test("read of an image on a text-only model names the look_at_image fallback (#30)", async () => {
+    const { tools } = register({});
+    const dir = mkdtempSync(join(tmpdir(), "tool-aliases-read-"));
+    // 1x1 transparent PNG.
+    writeFileSync(join(dir, "a.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=", "base64"));
+    const ctxFor = (input: string[]) => ({
+      cwd: dir,
+      model: { input },
+      sessionManager: { getSessionId: () => "s", getSessionFile: () => undefined },
+    });
+    const textOnly = await tools.read.execute("id", { path: "a.png" }, undefined, undefined, ctxFor(["text"]));
+    const textOnlyJson = JSON.stringify(textOnly.content);
+    expect(textOnlyJson).toContain("look_at_image");
+    expect(textOnlyJson).toContain("a.png");
+    const vision = await tools.read.execute("id", { path: "a.png" }, undefined, undefined, ctxFor(["text", "image"]));
+    expect(JSON.stringify(vision.content)).not.toContain("look_at_image with path");
+  });
 });
 
 describe("normalizeShellPath (mirrors pi's normalizePath for shellPath)", () => {

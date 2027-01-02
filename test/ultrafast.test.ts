@@ -29,6 +29,15 @@ describe("Ultrafast virtual model", () => {
     expect(registered[0]).toMatchObject({ provider: PROVIDER_NAME, id: ULTRAFAST_PICKER_ID, name: label });
   });
 
+  test("mirrors the catalog vision flag instead of hardcoding text-only", () => {
+    const registered: Array<Record<string, unknown>> = [];
+    const pi = { registerVirtualModel: (definition: Record<string, unknown>) => registered.push(definition) };
+    inlineFactory(createUltrafastExtension(catalogModel()))(pi as unknown as ExtensionAPI);
+    expect(registered[0]!.input).toEqual(["text"]);
+    inlineFactory(createUltrafastExtension({ ...catalogModel(), vision: true }))(pi as unknown as ExtensionAPI);
+    expect(registered[1]!.input).toEqual(["text", "image"]);
+  });
+
   test("offers the same thinking levels and limits as a catalog model (pi would default a virtual model to off only)", () => {
     const registered: Array<Record<string, unknown>> = [];
     const pi = { registerVirtualModel: (definition: Record<string, unknown>) => registered.push(definition) };

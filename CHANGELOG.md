@@ -14,6 +14,7 @@ build); this file is the fuller human record.
 - 3D models: `name-print.3mf` holds the parts laid out on the print bed when they print separately.
 - 3D models: materials such as wood, brushed metal and leather, your own pictures as textures, and decals, in the check picture and in `/3d`. The 3D view has studio light, shadows and a slow turn.
 - 3D models: click a part in `/3d` to change its color or material. Your choices are saved in `name.look.json` beside the model, so its code stays as it is. Freepi Desktop uses the same file.
+- 3D models: the GLB export carries the materials, textures and decals you see in `/3d` to Blender, Unity and browsers.
 
 ### Changed
 - Every new chat starts on Particle-1, when you open Freepi and when you run `/new`. A model you pick with `/model` is for that chat, and the chat keeps it when you resume it. `--model <id>` and `--timp` still choose the model for the chat you open and for new chats until you quit. A model saved as your default by an older version is no longer used. Your reasoning level is still remembered.

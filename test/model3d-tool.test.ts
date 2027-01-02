@@ -407,6 +407,11 @@ describe.skipIf(!hasEngine)("looks and pictures", () => {
     expect((await run).text).toContain("were changed during this check");
   }, 180_000);
 
+  test("a model cannot switch its own check into the app's review", async () => {
+    const run = await runChecker(join(assets, "check.mjs"), model("review.f3d.js", `process.env.F3D_REVIEW = '/nowhere'\n${MODEL}`));
+    expect(run.text).toContain("starting sizes checked");
+  }, 180_000);
+
   test("the checker draws pictures on a part, and says where an SVG goes", async () => {
     const source = (image: string) => MODEL.replace("color: '#3b82f6',", `color: '#3b82f6', texture: { image: '${image}', size: 20 },`);
     await runChecker(join(assets, "check.mjs"), model("art.f3d.js", MODEL));
@@ -463,6 +468,8 @@ describe.skipIf(!hasEngine)("packaging", () => {
     if (!existsSync(join(pkg, "dist")) || !readdirSync(join(pkg, "dist")).some((f) => /^main-.*\.js$/.test(f))) return;
     expect(existsSync(join(dist, "check.mjs"))).toBe(true);
     expect(existsSync(join(dist, "viewer.html"))).toBe(true);
+    // Only Freepi Desktop starts Blender, so its scripts stay out of the package.
+    expect(readdirSync(dist).filter((f) => f.endsWith(".py"))).toEqual([]);
     // Licence notices survive minification.
     expect(readFileSync(join(dist, "check.mjs"), "utf8")).toMatch(/@license|license/i);
   });

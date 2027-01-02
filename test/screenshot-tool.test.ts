@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setCapabilities } from "@earendil-works/pi-tui";
+import { capturePage, type CaptureRequest } from "../src/chrome-capture";
 import {
   consoleMessages,
   createScreenshotToolExtension,
@@ -15,6 +16,8 @@ const TINY_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64",
 );
+
+const CHROME = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find(existsSync);
 
 describe("capture_screenshot tool", () => {
   let cwd: string;
@@ -58,23 +61,49 @@ describe("capture_screenshot tool", () => {
     expect(rendered.render(60).join("\n")).toContain("\x1b_G");
   });
 
-  test("mode 'url' runs headless chrome with viewport args and saves under .freepi/screenshots/", async () => {
-    const calls: Array<{ file: string; args: string[] }> = [];
-    const fakeExec = async (file: string, args: string[]) => {
-      calls.push({ file, args });
-      const shotArg = args.find((a) => a.startsWith("--screenshot="))!;
-      writeFileSync(shotArg.slice("--screenshot=".length), TINY_PNG);
-      return { stdout: "", stderr: "" };
+  test("mode 'url' asks for the viewport and scroll position, saves under .freepi/screenshots/ and says what part of the page it shows", async () => {
+    const calls: CaptureRequest[] = [];
+    const captureImpl = async (req: CaptureRequest) => {
+      calls.push(req);
+      writeFileSync(req.out, TINY_PNG);
+      return { stderr: "", top: req.scroll ?? 0, shownHeight: 844, pageHeight: 3000 };
     };
     let tool: any;
-    const ext = createScreenshotToolExtension({ cwd, chromeBinary: "/usr/bin/chromium", execFileImpl: fakeExec });
+    const ext = createScreenshotToolExtension({ cwd, chromeBinary: "/usr/bin/chromium", captureImpl });
     (typeof ext === "function" ? ext : ext.factory)({ registerTool: (t: any) => (tool = t) } as never);
 
-    const res = await tool.execute("1", { mode: "url", url: "http://localhost:3000/app", viewport: "mobile", name: "mobile-home" });
+    const res = await tool.execute("1", { mode: "url", url: "http://localhost:3000/app", viewport: "mobile", scroll: 844, name: "mobile-home" });
     expect(res.details.ok).toBe(true);
     expect(res.details.path).toMatch(/^\.freepi\/screenshots\/mobile-home-[0-9a-f]{6}\.png$/);
-    expect(calls[0]?.args).toContain("--window-size=390,844");
+    expect(calls[0]).toMatchObject({ width: 390, height: 844, mobile: true, scroll: 844 });
+    expect(res.content[0].text).toContain("390x844, showing 844 to 1688 px of a 3000 px long page");
   });
+
+  // Uses the real browser: the faults this guards against (a phone page laid out at 500 px, only the top of a page) are Chrome's own.
+  test.skipIf(!CHROME)("a real phone capture is laid out at 390 px and can show a lower part of the page", async () => {
+    writeFileSync(
+      join(cwd, "index.html"),
+      `<meta name="viewport" content="width=device-width"><body style="margin:0;height:3000px"><script>addEventListener("scroll", () => console.log("at", scrollY, "width", innerWidth))</script>`,
+    );
+    let tool: any;
+    const ext = createScreenshotToolExtension({ cwd, chromeBinary: CHROME });
+    (typeof ext === "function" ? ext : ext.factory)({ registerTool: (t: any) => (tool = t) } as never);
+    const res = await tool.execute("1", { mode: "url", url: `file://${join(cwd, "index.html")}`, viewport: "mobile", scroll: 1000 });
+    expect(res.content[0].text).toContain("showing 1000 to 1844 px of a 3000 px long page");
+    expect(res.content[0].text).toContain("- at 1000 width 390");
+    const png = readFileSync(join(cwd, res.details.path));
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([390, 844]);
+  }, 30_000);
+
+  test.skipIf(process.platform === "win32")("a browser that never answers is stopped at the time limit, and its temporary profile is removed", async () => {
+    const chrome = join(cwd, "chrome.sh");
+    writeFileSync(chrome, `#!/bin/sh\nfor a in "$@"; do case "$a" in --user-data-dir=*) printf %s "\${a#*=}" > "${join(cwd, "profile")}";; esac; done\nexec sleep 30\n`, { mode: 0o755 });
+    await expect(capturePage({ chrome, args: [], url: "http://localhost:1", width: 1, height: 1, mobile: false, out: join(cwd, "x.png"), timeout: 500 })).rejects.toThrow("timeout");
+    expect(existsSync(readFileSync(join(cwd, "profile"), "utf8"))).toBe(false);
+    // Output that is not the protocol is an error of this capture, not a crash of the CLI.
+    writeFileSync(chrome, "#!/bin/sh\nprintf 'not json\\0' >&4\nexec sleep 30\n", { mode: 0o755 });
+    await expect(capturePage({ chrome, args: [], url: "http://localhost:1", width: 1, height: 1, mobile: false, out: join(cwd, "x.png"), timeout: 5_000 })).rejects.toThrow(/JSON/);
+  }, 20_000);
 
   test("a page opened from disk must be an HTML file inside the project, and its console errors are reported", async () => {
     writeFileSync(join(cwd, "index.html"), "<p>hi</p>");
@@ -88,23 +117,18 @@ describe("capture_screenshot tool", () => {
     const stderr = '[1:2:0102/011718.917809:INFO:CONSOLE:2] "Uncaught ReferenceError: foo is not defined", source: file:///x (2)\n[1:2:0102/1:INFO:CONSOLE:0] "GL Driver Message (error)", source: file:///x\n[1:2:0102/1:INFO:CONSOLE:3] "hel\u001b[2Jlo", source: file:///x';
     expect(consoleMessages(stderr)).toEqual(["Uncaught ReferenceError: foo is not defined", "hel[2Jlo"]);
     let tool: any;
-    let crash = false;
     const ext = createScreenshotToolExtension({
       cwd, chromeBinary: "/usr/bin/chromium",
-      execFileImpl: async (_file, args) => {
-        expect(args).toContain("--enable-unsafe-swiftshader");
-        expect(args).not.toContain("--disable-gpu");
-        writeFileSync(args.find((a) => a.startsWith("--screenshot="))!.slice("--screenshot=".length), TINY_PNG);
-        if (crash) throw Object.assign(new Error("exit 2"), { stderr });
-        return { stdout: "", stderr };
+      captureImpl: async (req) => {
+        expect(req.args).toContain("--enable-unsafe-swiftshader");
+        writeFileSync(req.out, TINY_PNG);
+        return { stderr, top: 0, shownHeight: 900, pageHeight: 900 };
       },
     });
     (typeof ext === "function" ? ext : ext.factory)({ registerTool: (t: any) => (tool = t) } as never);
     const res = await tool.execute("1", { mode: "url", url: `file://${join(cwd, "index.html")}` });
     expect(res.details.ok).toBe(true);
     expect(res.content[0].text).toContain("- Uncaught ReferenceError: foo is not defined");
-    crash = true; // Chrome can fail while it closes, after it wrote the picture.
-    expect((await tool.execute("2", { mode: "url", url: `file://${join(cwd, "index.html")}` })).details.ok).toBe(true);
   });
 
   test("mode 'screen' is blocked over SSH and spawns screencapture on darwin", async () => {

@@ -8,6 +8,7 @@ build); this file is the fuller human record.
 ## Unreleased
 
 ### Added
+- `capture_screenshot` can show lower parts of a page (`scroll`), and says which part of the page the picture shows.
 - 3D models: smooth animals, characters and rocks. Limbs and bodies blend into each other, with scales, ridges, plates and wrinkles as real geometry.
 - 3D models: webbed wings, hands that hold things or wave, and smooth bodies such as rockets with fins that fit them.
 - 3D models: `name-print.3mf` holds the parts laid out on the print bed when they print separately.
@@ -21,6 +22,7 @@ build); this file is the fuller human record.
 - 3D models: the check lists every overlap at once, measures joined parts as one object, and keeps the model when the shape library runs out of memory.
 
 ### Fixed
+- Phone pictures from `capture_screenshot` are laid out at 390 px, as on a phone. They were laid out at 500 px and cut off.
 - `-c` / `--continue` never blocks startup: a missing, other-folder, or unreadable session prints one line and starts a new one.
 - A dropped connection no longer ends the run when the server still counts the old request: the CLI says another reply is running and waits up to 5 minutes for it, without using up its three connection retries. Esc stops the wait. When it does give up, it says how to continue.
 

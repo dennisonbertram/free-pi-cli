@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { getCapabilities, Text, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { capturePage, type CaptureRequest, type CaptureResult } from "./chrome-capture";
 import { createImageCard, validateLocalImage } from "./image-card";
 
 const execFile = promisify(execFileCb);
@@ -147,6 +148,7 @@ export interface CreateScreenshotToolOptions {
   cwd?: string;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
+  captureImpl?: (req: CaptureRequest) => Promise<CaptureResult>;
   execFileImpl?: (file: string, args: string[], opts: { timeout: number }) => Promise<{ stdout: string; stderr: string }>;
   chromeBinary?: string | null;
 }
@@ -173,10 +175,11 @@ export function createScreenshotToolExtension(opts: CreateScreenshotToolOptions 
           }),
           url: Type.Optional(Type.String({ description: "Required for mode 'url': http://localhost:..., http://127.0.0.1:..., or file:///full/path/to/page.html inside the project" })),
           path: Type.Optional(Type.String({ description: "Required for mode 'file': image path inside the project" })),
-          viewport: Type.Optional(Type.Union([Type.Literal("desktop"), Type.Literal("mobile")], { description: "Viewport for mode 'url' (default desktop 1440x900)" })),
+          viewport: Type.Optional(Type.Union([Type.Literal("desktop"), Type.Literal("mobile")], { description: "Viewport for mode 'url': desktop 1440x900 (default) or mobile 390x844" })),
+          scroll: Type.Optional(Type.Integer({ minimum: 0, maximum: 200_000, description: "For mode 'url': pixels to scroll down before the picture, to see lower parts of a page. The result says how long the page is." })),
           name: Type.Optional(Type.String({ maxLength: 48, description: "Optional filename label (e.g. login-page)" })),
         }),
-        async execute(_id, params, _signal, _onUpdate, ctx) {
+        async execute(_id, params, signal, _onUpdate, ctx) {
           const cwd = resolve(opts.cwd ?? (ctx as { cwd?: string } | undefined)?.cwd ?? process.cwd());
           const platform = opts.platform ?? process.platform;
           const env = opts.env ?? process.env;
@@ -227,36 +230,34 @@ export function createScreenshotToolExtension(opts: CreateScreenshotToolOptions 
             const absOut = join(safeDir.dir, fileName);
             const vp = VIEWPORTS[params.viewport ?? "desktop"];
             try {
-              const { stderr } = await exec(
+              const { stderr, top, shownHeight, pageHeight } = await (opts.captureImpl ?? capturePage)({
                 chrome,
-                [
+                args: [
                   "--headless=new",
-                  // Without a GPU, WebGL pages are blank unless software rendering is allowed. No --disable-gpu: with the time budget
-                  // below it makes Chrome hang on an animated WebGL page.
+                  // Without a GPU, WebGL pages are blank unless software rendering is allowed.
                   "--enable-unsafe-swiftshader",
                   "--enable-logging=stderr",
-                  // Gives a page time to load its scripts and draw.
-                  "--virtual-time-budget=4000",
                   "--hide-scrollbars",
                   "--no-first-run",
-                  `--window-size=${vp.w},${vp.h}`,
-                  `--screenshot=${absOut}`,
-                  urlCheck.url,
                 ],
-                { timeout: CAPTURE_TIMEOUT_MS },
-              ).catch((err: { stderr?: string }) => {
-                // Chrome can fail while it closes, after it wrote the picture.
-                if (!existsSync(absOut)) throw err;
-                return { stderr: err.stderr ?? "" };
+                url: urlCheck.url,
+                width: vp.w,
+                height: vp.h,
+                mobile: params.viewport === "mobile",
+                scroll: params.scroll,
+                out: absOut,
+                timeout: CAPTURE_TIMEOUT_MS,
+                signal,
               });
+              const shown = `${vp.w}x${vp.h}, showing ${top} to ${Math.min(top + shownHeight, pageHeight)} px of a ${pageHeight} px long page`;
               const logged = consoleMessages(stderr);
               const consoleText = logged.length ? `\nBrowser console:\n${logged.map((l) => `- ${l}`).join("\n")}` : "\nThe browser console is empty.";
               const check = validateLocalImage(cwd, rel);
               if (!check.ok) return fail(`Headless browser did not produce a valid PNG (${check.reason}).`);
               return doneWithImage(
                 nativeVision
-                  ? `Captured ${urlCheck.url} (${vp.w}x${vp.h}) to ${rel} and attached it directly for native vision.${consoleText}`
-                  : `Captured ${urlCheck.url} (${vp.w}x${vp.h}) to ${rel}. Use look_at_image on ${rel} if you need to inspect its contents.${consoleText}`,
+                  ? `Captured ${urlCheck.url} (${shown}) to ${rel} and attached it directly for native vision.${consoleText}`
+                  : `Captured ${urlCheck.url} (${shown}) to ${rel}. Use look_at_image on ${rel} if you need to inspect its contents.${consoleText}`,
                 { ok: true, path: rel },
                 check,
               );

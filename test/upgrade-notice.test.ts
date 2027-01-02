@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createUpgradeNoticeExtension, RECONNECTED_NOTICE, SLOW_HEADERS_MS, slowServerHint, UNREACHABLE_NOTICE, UPGRADE_NOTICE_MARKER, UPGRADE_NOTICE_TEXT, wrapFetchForUpgrade } from "../src/upgrade-notice";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai";
+import { friendlyError } from "../src/error-notice";
+import { CONCURRENT_GAVE_UP, CONCURRENT_WAIT_MS, createUpgradeNoticeExtension, RECONNECTED_NOTICE, SLOW_HEADERS_MS, slowServerHint, UNREACHABLE_NOTICE, UPGRADE_NOTICE_MARKER, UPGRADE_NOTICE_TEXT, wrapFetchForUpgrade } from "../src/upgrade-notice";
 
 // Exactly what the server writes.
 const UPGRADE_NOTICE_FRAME = `${UPGRADE_NOTICE_MARKER} ${UPGRADE_NOTICE_TEXT}\n\n`;
@@ -188,5 +190,63 @@ describe("switch notice", () => {
     expect(shown).toHaveLength(1);
     expect(shown[0]!.startsWith("Reconnected to Freepi.")).toBe(true);
     expect(shown[0]).toContain("Switched you to B");
+  });
+});
+
+describe("a concurrent refusal waits for the other reply", () => {
+  const refusal = (code: string, status = 429) => Response.json({ error: { message: "one request at a time", code, type: "free_pi_error" } }, { status });
+  const init = (signal?: AbortSignal): RequestInit => ({ method: "POST", headers: { "x-session-id": "s1" }, body: '{"n":1}', signal });
+  function setup(answers: Array<() => Response>, sleep?: (ms: number, signal?: AbortSignal | null) => Promise<unknown>) {
+    const bodies: unknown[] = [], pauses: number[] = [], waits: string[] = [];
+    const f = wrapFetchForUpgrade((async (_u: unknown, i?: RequestInit) => {
+      bodies.push(i?.body);
+      return (answers.length > 1 ? answers.shift()! : answers[0]!)();
+    }) as unknown as typeof fetch, {
+      completionsUrl: URL_, onNotice: () => {}, onSlow: () => {}, onUnreachable: () => {}, onConcurrentWait: () => waits.push("w"),
+      sleep: sleep ?? (async (ms) => void pauses.push(ms)),
+    });
+    return { f, bodies, pauses, waits };
+  }
+  test("four refusals then success: the same request is sent again with growing pauses, one status line, no error", async () => {
+    const no = () => refusal("concurrent");
+    const h = setup([no, no, no, no, () => sse(FRAMES)]);
+    expect(await (await h.f(URL_, init())).text()).toBe(FRAMES.join(""));
+    expect(h.bodies).toEqual(Array(5).fill('{"n":1}'));
+    expect(h.pauses).toEqual([2000, 4000, 8000, 16000]);
+    expect(h.waits).toEqual(["w"]);
+  });
+  test("gives up after the limit with an error pi does not retry, which says how to continue", async () => {
+    const h = setup([() => refusal("concurrent")]);
+    const res = await h.f(URL_, init());
+    expect(h.pauses.reduce((a, b) => a + b, 0)).toBe(CONCURRENT_WAIT_MS);
+    expect(Math.max(...h.pauses)).toBe(30_000);
+    const { error } = (await res.json()) as { error: object };
+    const errorMessage = `${res.status}: ${JSON.stringify(error)}`; // how pi records it
+    expect(isRetryableAssistantError({ role: "assistant", stopReason: "error", errorMessage } as never)).toBe(false);
+    expect(friendlyError(errorMessage)).toBe(CONCURRENT_GAVE_UP);
+    expect(CONCURRENT_GAVE_UP).toContain('send "continue"');
+  });
+  test("a cancel during the pause stops the wait at once and sends nothing more", async () => {
+    const ac = new AbortController();
+    const h = setup([() => refusal("concurrent")], undefined);
+    const real = wrapFetchForUpgrade((async () => { h.bodies.push(1); return refusal("concurrent"); }) as unknown as typeof fetch, {
+      completionsUrl: URL_, onNotice: () => {}, onSlow: () => {}, onUnreachable: () => {}, onConcurrentWait: () => ac.abort(),
+    });
+    await expect(real(URL_, init(ac.signal))).rejects.toThrow(/abort/i);
+    expect(h.bodies).toHaveLength(1);
+  });
+  test("every other refusal is passed through untouched on the first answer", async () => {
+    for (const code of ["daily_cap", "rolling_cap", "hourly_ceiling", "concurrent_session", "queue_wait", "insufficient_credits", "guest_allowance"]) {
+      const original = refusal(code);
+      const h = setup([() => original]);
+      expect(await h.f(URL_, init())).toBe(original);
+      expect(((await original.json()) as { error: { code: string } }).error.code).toBe(code);
+      expect([h.bodies.length, h.pauses, h.waits]).toEqual([1, [], []]);
+    }
+  });
+  test("a background call without a session id does not wait", async () => {
+    const h = setup([() => refusal("concurrent")]);
+    expect((await h.f(URL_, { method: "POST", body: "{}" })).status).toBe(429);
+    expect(h.pauses).toEqual([]);
   });
 });

@@ -9,6 +9,7 @@ build); this file is the fuller human record.
 
 ### Fixed
 - `-c` / `--continue` never blocks startup: a missing, other-folder, or unreadable session prints one line and starts a new one.
+- A dropped connection no longer ends the run when the server still counts the old request: the CLI says another reply is running and waits up to 5 minutes for it, without using up its three connection retries. Esc stops the wait. When it does give up, it says how to continue.
 
 ## [0.6.54] - 2027-01-01
 

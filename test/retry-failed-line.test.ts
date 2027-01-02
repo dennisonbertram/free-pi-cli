@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { CONNECTION_NOTICE } from "../src/error-notice";
 import { collapseRepeatedErrors, installRetryErrorCollapse, installRetryFailedLine, withCount } from "../src/retry-failed-line";
 
 function fake() {
@@ -18,6 +19,12 @@ test("the final retry line always keeps the cause", () => {
   const long = "x".repeat(101);
   mode.showError(`Retry failed after 3 attempts: ${long}`);
   expect(calls[1]).toBe(`warning:Gave up after 3 tries: ${long}`);
+});
+
+test("giving up on a lost connection says how to continue", () => {
+  const { mode, calls } = fake();
+  mode.showError(`Retry failed after 3 attempts: ${CONNECTION_NOTICE}`);
+  expect(calls).toEqual([`warning:Gave up after 3 tries: ${CONNECTION_NOTICE} This chat is saved: once you are back online, send "continue" to go on.`]);
 });
 
 test("a multi-line cause is kept", () => {

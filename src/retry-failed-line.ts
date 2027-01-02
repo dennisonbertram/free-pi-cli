@@ -1,4 +1,5 @@
 import { isByoModel } from "@freepi/pi-ads";
+import { CONNECTION_NOTICE } from "./error-notice";
 import { createLineClamp } from "./footer-align";
 import { rewordPiText } from "./pi-wording";
 // pi prints "Error: Retry failed after N attempts: <cause>" when automatic retries run out, directly under the
@@ -25,7 +26,8 @@ export function installRetryFailedLine(mode: object): void {
     const [, n, cause = ""] = hit;
     if (cause === "Retry cancelled") return m.showWarning("Retry cancelled.");
     const tries = `${n} ${n === "1" ? "try" : "tries"}`;
-    m.showWarning(`Gave up after ${tries}: ${cause}`);
+    const next = cause === CONNECTION_NOTICE ? ' This chat is saved: once you are back online, send "continue" to go on.' : "";
+    m.showWarning(`Gave up after ${tries}: ${cause}${next}`);
   };
 
   // These notices are added straight to the chat (not through showWarning); reword the new line's text builder.

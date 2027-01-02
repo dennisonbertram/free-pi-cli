@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { resetAllowanceCache, updateAllowanceCache } from "../src/allowance-counter";
 import { buildRuntimeOptions, type LaunchOptions } from "../src/pi-launch";
+import { HTTP_IDLE_TIMEOUT_MS } from "../src/provider";
 import { type CatalogModel, PROVIDER_NAME } from "../src/provider";
 import type { SubagentToolDetails } from "../src/subagent-card";
 
@@ -76,6 +77,8 @@ interface Seen {
   model: string;
   toolNames: string[];
   aborted: boolean;
+  /** Seconds the client allows for one request (the OpenAI SDK reports it). */
+  timeoutS: number;
 }
 type Reply = string | Response;
 type Script = (r: Seen, helpers: { say: (t: string) => string; call: (n: string, a: unknown) => string }) => Reply | Promise<Reply>;
@@ -97,7 +100,7 @@ function startStub(script: Script) {
       const sub = req.headers.get("x-freepi-subagent") === "1";
       const n = counts.get(sessionId) ?? 0;
       counts.set(sessionId, n + 1);
-      const rec: Seen = { sessionId, sub, n, raw, model: body.model, toolNames: (body.tools ?? []).map((t) => t.function.name), aborted: false };
+      const rec: Seen = { sessionId, sub, n, raw, model: body.model, toolNames: (body.tools ?? []).map((t) => t.function.name), aborted: false, timeoutS: Number(req.headers.get("x-stainless-timeout")) };
       seen.push(rec);
       req.signal.addEventListener("abort", () => (rec.aborted = true));
       if (sub) maxOpenSub = Math.max(maxOpenSub, ++open);
@@ -170,6 +173,8 @@ describe("subagent tool: parallel fan-out on Particle", () => {
     expect(ids.size).toBe(3);
     for (const id of ids) expect(id).toMatch(/^sess-par~sub-\d+$/);
     expect(stub.maxOpenSub()).toBeGreaterThanOrEqual(2);
+    // Longer than the wait for another reply (CONCURRENT_WAIT_MS), or the wait would be cut and started again.
+    for (const s of subs) expect(s.timeoutS).toBe(HTTP_IDLE_TIMEOUT_MS / 1000);
     // The parent's own requests carry neither marker.
     for (const p of parentOf(stub.seen)) expect(p.sessionId).toBe("sess-par");
     const second = parentOf(stub.seen)[1]!.raw;

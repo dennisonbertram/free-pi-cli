@@ -25,7 +25,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "typebox";
 import { FUSION_ID, FUSION_PICKER_ID, type FusionIds } from "./fusion";
-import { PROVIDER_NAME, isPrivateProvider } from "./provider";
+import { HTTP_IDLE_TIMEOUT_MS, PROVIDER_NAME, isPrivateProvider } from "./provider";
 import {
   createSubagentCardComponent,
   createSubagentLaunchComponent,
@@ -551,6 +551,8 @@ export function createSubagentsExtension(opts: SubagentsOptions): InlineExtensio
             quietStartup: true,
             defaultThinkingLevel: "off",
             enableInstallTelemetry: false,
+            // As for the lead. pi's 300 s default would cut the 5-minute wait for another reply (upgrade-notice.ts) before it ends.
+            httpIdleTimeoutMs: HTTP_IDLE_TIMEOUT_MS,
             // The default re-sends a request to keep the cache warm while streaming; a parked subagent must never do that.
             cacheWarming: "off",
           },

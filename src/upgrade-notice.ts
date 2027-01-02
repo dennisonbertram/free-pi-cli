@@ -6,6 +6,9 @@
 // It wraps globalThis.fetch (pi's openai client uses it) for completions URLs
 // only, and passes the response body through byte for byte. SSE parsers drop
 // comment lines, so pi and the model never see the notice; only ctx.ui.notify does.
+// It also waits out a "concurrent" refusal here, below pi's own retry, so the wait does not use up pi's three
+// connection retries and Esc stops it like any running request.
+import { setTimeout as pause } from "node:timers/promises";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { completionsBaseUrl } from "./provider";
 
@@ -25,6 +28,13 @@ export const SLOW_HEADERS_MS = 16000;
 /** pi retries a failed request up to 3 times; show each message at most once per window. */
 export const UPGRADE_NOTICE_DEDUPE_MS = 60_000;
 
+/** Another chat on the account, or this chat's own dropped request that the server has not closed yet: the code does not say which. */
+export const CONCURRENT_WAIT_NOTICE = "Another Freepi reply on your account is still running. Waiting for it to finish… (Esc to stop)";
+/** Total of the pauses. Longer than the server's 90 s stream lease, which is how long a slot can outlive a crashed server process. */
+export const CONCURRENT_WAIT_MS = 5 * 60_000;
+export const CONCURRENT_GAVE_UP =
+  'Another Freepi reply on your account is still running after 5 minutes, so this one stopped. This chat is saved: when the other reply is done, send "continue" to go on.';
+
 /** The header is untrusted text: strip control characters, cap length, add the retry sentence if the server omitted it. */
 export function switchNoticeText(raw: string): string {
   const text = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").trim().slice(0, 200).trim();
@@ -43,7 +53,22 @@ interface WrapOptions {
   onRecovered?: () => void;
   /** Every completions response: the x-freepi-notice header text, or null when absent. */
   onSwitched?: (header: string | null) => void;
+  /** The server refused the request because another reply is running, and it is about to be sent again. Once per request. */
+  onConcurrentWait?: () => void;
   slowMs?: number;
+  /** Test seam for the pauses between concurrent refusals. */
+  sleep?: (ms: number, signal?: AbortSignal | null) => Promise<unknown>;
+}
+
+/** True only for the server's 429 `concurrent`; every other refusal (caps, ceilings, credits) is left to its usual handling. */
+async function isConcurrentRefusal(res: Response): Promise<boolean> {
+  if (res.status !== 429 || !(res.headers.get("content-type") ?? "").includes("json")) return false;
+  try {
+    const body = (await res.clone().json()) as { error?: { code?: unknown } } | null;
+    return body?.error?.code === "concurrent";
+  } catch {
+    return false;
+  }
 }
 
 /** Same input forms native fetch accepts (Request, URL, or anything with toString); never throws. */
@@ -59,18 +84,35 @@ function isCompletionsCall(input: unknown, completionsUrl: string): boolean {
 }
 
 export function wrapFetchForUpgrade(base: typeof fetch, opts: WrapOptions): typeof fetch {
-  return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
-    if (!isCompletionsCall(input, opts.completionsUrl)) return base(input, init);
+  const sleep = opts.sleep ?? ((ms, signal) => pause(ms, undefined, { signal: signal ?? undefined }));
+  const send = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> => {
     const timer = setTimeout(opts.onSlow, opts.slowMs ?? SLOW_HEADERS_MS);
-    let res: Response;
     try {
-      res = await base(input, init);
+      return await base(input, init);
     } catch (err) {
       const aborted = init?.signal?.aborted || (err as Error | undefined)?.name === "AbortError";
       if (!aborted) opts.onUnreachable();
       throw err;
     } finally {
       clearTimeout(timer);
+    }
+  };
+  return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    if (!isCompletionsCall(input, opts.completionsUrl)) return base(input, init);
+    let res = await send(input, init);
+    // Chat requests only: background calls (dream, import summary) send no session id and have their own short limits.
+    if (typeof init?.body === "string" && new Headers(init.headers).has("x-session-id")) {
+      for (let waited = 0, next = 2_000; await isConcurrentRefusal(res); next = Math.min(next * 2, 30_000)) {
+        if (waited >= CONCURRENT_WAIT_MS) {
+          // 409, not 429: pi retries any error text with "429" in it, and each retry would wait the whole time again.
+          return Response.json({ error: { message: CONCURRENT_GAVE_UP, code: "concurrent", type: "free_pi_error" } }, { status: 409 });
+        }
+        if (waited === 0) opts.onConcurrentWait?.();
+        const ms = Math.min(next, CONCURRENT_WAIT_MS - waited);
+        await sleep(ms, init.signal);
+        waited += ms;
+        res = await send(input, init);
+      }
     }
     // A proxy answering for a down backend sends no JSON; free-pi's own errors are JSON and read elsewhere.
     if ([502, 503, 504].includes(res.status) && !(res.headers.get("content-type") ?? "").includes("json")) opts.onUnreachable();
@@ -163,6 +205,7 @@ export function createUpgradeNoticeExtension(opts: { baseUrl: string; slowMs?: n
           state.unreachable();
           show(UNREACHABLE_NOTICE);
         },
+        onConcurrentWait: () => notify?.(CONCURRENT_WAIT_NOTICE), // every wait: a silent one would look like a hang
         onSwitched: (header) => state.switched(header),
         onRecovered: () => state.recovered(),
       });

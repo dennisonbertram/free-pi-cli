@@ -14,7 +14,7 @@ import {
   UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
 import { Spacer, visibleWidth } from "@earendil-works/pi-tui";
-import { BYO_PROVIDER_IDS, createAdsExtension, createSubagentHeartbeatExtension, createTurnHeaderExtension, isByoProvider, isFreePiRequest } from "@freepi/pi-ads";
+import { createAdsExtension, createSubagentHeartbeatExtension, createTurnHeaderExtension, isByoProvider, isFreePiRequest } from "@freepi/pi-ads";
 import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { adOptOutHeaders, buildDirectTimpProviderConfig, buildProviderConfig, webSearchAdHeaders, completionsBaseUrl, DEFENSE_PROVIDER_NAME, HTTP_IDLE_TIMEOUT_MS, MODEL_ID, PRIVATE_PROVIDER_NAME, PROVIDER_NAME, SAFE_TOOLS, splitCatalogModels, TIMP_PROVIDER_NAME, type CatalogModel } from "./provider";
@@ -98,15 +98,11 @@ import { readSpendBonusCredits, writeSpendBonusCredits } from "./cli-config";
 import { byoProviderLabel, byoScopedModels, byoSetup, createGuardedModelRuntime, noKeyBackend, postByoTurn, type ByoController, type KeyBackend } from "./byo";
 import { createFusionExtension, fetchHasPremium, premiumFromMe, FUSION_PICKER_ID, FUSION_PLAN_TOOL, resolveFusionIds } from "./fusion";
 import {
-  clearSavedDefaultModel,
-  resetSavedGlmDefault,
   DefaultModelStorage,
-  isModelPersistenceSuppressed,
-  readDefaultModel,
-  saveDefaultModelChoice,
+  readSavedThinking,
   saveDefaultThinkingLevel,
 } from "./default-model";
-import { createUltrafastExtension, ULTRAFAST_CATALOG_ID, ULTRAFAST_LEGACY_PICKER_ID, ULTRAFAST_PICKER_ID } from "./ultrafast";
+import { createUltrafastExtension, ULTRAFAST_CATALOG_ID, ULTRAFAST_PICKER_ID } from "./ultrafast";
 import { createHiveExtension } from "./hive";
 import { createHerdrExtension } from "./herdr";
 import { createRemoteExtension } from "./remote";
@@ -220,8 +216,8 @@ export interface LaunchOptions {
   byoCommands?: boolean;
   /** Where BYO keys live (launchPi picks it). Subagent sessions read keys from the same place. */
   keyBackend?: KeyBackend;
-  /** BYO providers with a key stored by /connect at launch. A saved default on one of them is kept. */
-  byoConnected?: readonly string[];
+  /** `--model <id>`, already checked against the served catalog: every new chat of this launch starts on it. */
+  startModel?: { provider: string; model: string };
   /** `--import`: the handoff from another agent's session, sent as the first message of the new session. */
   initialMessage?: string;
   /** Server's choice-prompts A/B arm (from /me). Absent = control. */
@@ -550,6 +546,10 @@ export function resolveModelName(opts: LaunchOptions): string {
   return opts.models?.[0]?.name || opts.model || MODEL_ID;
 }
 
+/** The model this launch named with --timp or --model. */
+const startModelFor = (opts: LaunchOptions) =>
+  process.argv.includes("--timp") ? { provider: TIMP_PROVIDER_NAME, model: defaultTimpModel() } : opts.startModel;
+
 /**
  * The in-memory settings, with trust for one folder. `projectTrusted` gates
  * every project resource pi would load from that folder (.pi/mcp.json,
@@ -560,18 +560,8 @@ export function buildSettingsManager(
   opts: LaunchOptions,
   models: CatalogModel[],
   projectTrusted: boolean,
-  onUnavailableSavedModel?: (saved: { provider: string; model: string }, fallbackId: string) => void,
 ): SettingsManager {
-  // /model and /thinking persist to default-model.json (default-model.ts). Restore the saved model only while
-  // it is still available in the catalog, and fall back with a single notice when it is not.
-  const raw = readDefaultModel(opts.agentDir);
-  const saved =
-    raw?.provider && raw?.model
-      ? {
-          provider: raw.provider,
-          model: raw.model === ULTRAFAST_LEGACY_PICKER_ID ? ULTRAFAST_PICKER_ID : raw.model,
-        }
-      : undefined;
+  const raw = readSavedThinking(opts.agentDir);
   const defense = defenseModelsFor(opts);
   const priv = privateModelsFor(opts);
   const directTimp = directTimpModelsFor();
@@ -581,34 +571,14 @@ export function buildSettingsManager(
     [PRIVATE_PROVIDER_NAME, new Set(priv.map((m) => m.id))],
     [TIMP_PROVIDER_NAME, new Set(directTimp.map((m) => m.id))],
   ]);
-  const unavailable = new Map<string, Set<string>>([
-    [PROVIDER_NAME, new Set(models.filter((m) => m.unavailable).map((m) => (m.id === ULTRAFAST_CATALOG_ID ? ULTRAFAST_PICKER_ID : m.id)))],
-    [DEFENSE_PROVIDER_NAME, new Set(defense.filter((m) => m.unavailable).map((m) => m.id))],
-    [PRIVATE_PROVIDER_NAME, new Set(priv.filter((m) => m.unavailable).map((m) => m.id))],
-  ]);
-  // A saved default on the user's own key is kept while that key is connected (pi checks the model itself when it starts).
-  const byoDefault = saved && isByoProvider(saved.provider) && opts.byoConnected?.includes(saved.provider);
-  const isUnavailable = saved ? unavailable.get(saved.provider)?.has(saved.model) === true : false;
-  const forceTimpFlag = process.argv.includes("--timp");
-  const start = forceTimpFlag
-    ? { provider: TIMP_PROVIDER_NAME, model: defaultTimpModel() }
-    : saved && !isUnavailable && (known.get(saved.provider)?.has(saved.model) || byoDefault)
-      ? saved
-      : undefined;
-  const fallbackModelId = (models.find((m) => !m.unavailable) ?? models[0])!.id;
-  if (saved && !start) {
-    if ((opts.models && opts.models.length > 0) || isByoProvider(saved.provider)) {
-      clearSavedDefaultModel(opts.agentDir);
-    }
-    onUnavailableSavedModel?.(saved, fallbackModelId);
-  }
+  // A new chat starts on the first available catalog model (the server lists its default first) unless this launch named one.
+  const start = startModelFor(opts);
   // compact100 applies to our models only (per-model overrides); a model on the user's own key keeps pi's defaults.
   const compaction = compactionSettingsFor(opts.costArm, [...known.entries()].flatMap(([provider, ids]) => [...ids].map((id) => `${provider}/${id}`)));
   const settings = {
       defaultProvider: start?.provider ?? PROVIDER_NAME,
-      // The picker starts on the saved default, else the first available catalog model (the server lists the
-      // default first); the user switches with /model.
-      defaultModel: start?.model ?? fallbackModelId,
+      // A new chat starts here; the user switches that chat with /model. pi restores a resumed chat's own model.
+      defaultModel: start?.model ?? (models.find((m) => !m.unavailable) ?? models[0])!.id,
       defaultTools: [...SAFE_TOOLS, TODO_TOOL_NAME],
       packages: [],
       // Hides pi's own startup header/skills/extensions dump so the
@@ -1243,19 +1213,7 @@ export function buildRuntimeOptions(
     adsExtension.toolGate,
   ];
 
-  const modelDisplayName = (id: string) => opts.models?.find((m) => m.id === id)?.display_name ?? pickerModelName(opts, id, PROVIDER_NAME) ?? id;
-  // One-time GLM reset, on a new session with a served list; a resumed session keeps its model, so it waits for the next new one.
-  const startModel = models.find((m) => !m.unavailable);
-  if (!opts.session && opts.models?.length && startModel && resetSavedGlmDefault(opts.agentDir, startModel.id)) {
-    opts.startupNotes?.push(`GLM 5.3 Flash has limited capacity, so you're starting on ${modelDisplayName(startModel.id)}. Use /model to switch back.`);
-  }
-
-  let unavailableNotified = false;
-  const settingsManager = buildSettingsManager(opts, models, opts.projectTrusted === true, (saved, fallbackId) => {
-    if (unavailableNotified || !opts.startupNotes) return;
-    unavailableNotified = true;
-    opts.startupNotes.push(`Saved model "${saved.model}" is no longer available; using ${modelDisplayName(fallbackId)}.`);
-  });
+  const settingsManager = buildSettingsManager(opts, models, opts.projectTrusted === true);
 
   return {
     settingsManager,
@@ -1514,17 +1472,17 @@ const persistedModes = new WeakSet<object>();
 const persistedSessions = new WeakSet<object>();
 
 /**
- * Persists user-initiated model (/model Enter, /model <id>, Ctrl+P) and reasoning-level
- * (Shift+Tab, /thinking) changes across sessions, even when pi passes `persist: false`.
+ * Persists reasoning-level changes (Shift+Tab, /thinking) across sessions, even when pi passes `persist: false`, and
+ * redraws the footer after a model switch. The model itself is not saved: it belongs to this chat only.
  */
-export function installModelAndThinkingPersistence(
+export function installThinkingPersistence(
   mode: object,
   runtime: { session?: object },
   agentDir: string,
 ): void {
   const m = mode as {
     session?: object;
-    settingsManager?: { setDefaultModelAndProvider?(p: string, m: string): void; setDefaultThinkingLevel?(l: string): void };
+    settingsManager?: { setDefaultThinkingLevel?(l: string): void };
     cycleThinkingLevel?: () => unknown;
     selectThinkingLevel?: (level: string, persist?: boolean) => unknown;
     bindCurrentSessionExtensions?: () => Promise<unknown>;
@@ -1533,12 +1491,6 @@ export function installModelAndThinkingPersistence(
     (m.session as { settingsManager?: typeof m.settingsManager } | undefined)?.settingsManager ??
     (runtime.session as { settingsManager?: typeof m.settingsManager } | undefined)?.settingsManager ??
     m.settingsManager;
-  const persistModel = (provider: string | undefined, id: string | undefined) => {
-    if (!provider || !id || isModelPersistenceSuppressed()) return;
-    const sm = getSettingsManager();
-    if (typeof sm?.setDefaultModelAndProvider === "function") sm.setDefaultModelAndProvider(provider, id);
-    else saveDefaultModelChoice(agentDir, { provider, model: id });
-  };
   const persistThinking = (level: string | undefined) => {
     if (!level) return;
     const sm = getSettingsManager();
@@ -1554,23 +1506,14 @@ export function installModelAndThinkingPersistence(
     if (!session || persistedSessions.has(session)) return;
     persistedSessions.add(session);
     const s = session as {
-      setModel?: (model: { provider?: string; id?: string }, options?: { persist?: boolean }) => Promise<unknown>;
-      cycleModel?: (...args: unknown[]) => Promise<{ model?: { provider?: string; id?: string } } | undefined>;
+      setModel?: (...args: unknown[]) => Promise<unknown>;
+      cycleModel?: (...args: unknown[]) => Promise<unknown>;
     };
-    if (typeof s.setModel === "function") {
-      const origSetModel = s.setModel.bind(session);
-      s.setModel = async (model, options) => {
-        const res = await origSetModel(model, options);
-        if (options?.persist !== true) persistModel(model?.provider, model?.id);
-        refreshFooter();
-        return res;
-      };
-    }
-    if (typeof s.cycleModel === "function") {
-      const origCycleModel = s.cycleModel.bind(session);
-      s.cycleModel = async (...args) => {
-        const res = await origCycleModel(...args);
-        if (res?.model) persistModel(res.model.provider, res.model.id);
+    for (const name of ["setModel", "cycleModel"] as const) {
+      const orig = s[name]?.bind(session);
+      if (!orig) continue;
+      s[name] = async (...args) => {
+        const res = await orig(...args);
         refreshFooter();
         return res;
       };
@@ -1614,7 +1557,7 @@ export function installModelAndThinkingPersistence(
 export function installPiPatches(mode: object, p: InstallPiPatchesOptions): void {
   const { opts, auth, cwd, runtime } = p;
   p.byo?.attach(mode as never);
-  installModelAndThinkingPersistence(mode, runtime as { session?: object }, opts.agentDir);
+  installThinkingPersistence(mode, runtime as { session?: object }, opts.agentDir);
   p.bigTurn?.attach(mode as never);
   installBugHandler(mode, { baseUrl: opts.baseUrl, getToken: () => auth.getJwt() });
   installShareHandler(mode, { apiBase: opts.baseUrl, getToken: () => auth.getJwt(), agentDir: opts.agentDir });
@@ -1698,14 +1641,7 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     : (opts.videoModelsPromise ?? fetchVideoCatalog({ baseUrl: opts.baseUrl, getToken: () => auth.getJwt() }));
   // Hidden unless FREEPI_BYO=1: no /connect, no key storage (see byoSetup).
   const { enabled: byoOn, keyBackend, controller: byo } = byoSetup(opts.agentDir);
-  const [sm, byoConnected] = await Promise.all([
-    createSessionManager(cwd, sessionDir, opts.session, SessionManager, opts.startupNotes, opts.sessionFallback),
-    byoOn
-      ? Promise.all(BYO_PROVIDER_IDS.map(async (id) => ((await keyBackend.has(id).catch(() => false)) ? id : undefined))).then((ids) =>
-          ids.filter((id): id is (typeof BYO_PROVIDER_IDS)[number] => id !== undefined),
-        )
-      : Promise.resolve([] as (typeof BYO_PROVIDER_IDS)[number][]),
-  ]);
+  const sm = await createSessionManager(cwd, sessionDir, opts.session, SessionManager, opts.startupNotes, opts.sessionFallback);
   const bigTurn = createBigTurnGuard({
     providerName: PROVIDER_NAME,
     models: () => opts.models ?? [],
@@ -1721,9 +1657,7 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     readMode: () => (readSpendBonusCredits(configPath) ? "auto" : "ask"),
     setAuto: (auto) => writeSpendBonusCredits(configPath, auto),
   });
-  // -c may have started a new session instead of the one asked for; then nothing was resumed.
-  const session = sm.getSessionId() === opts.session ? opts.session : undefined;
-  const launchOpts: LaunchOptions = { ...opts, session, sessionAuth: auth, byo, byoCommands: byoOn, keyBackend, byoConnected, bigTurn, savedCredits };
+  const launchOpts: LaunchOptions = { ...opts, sessionAuth: auth, byo, byoCommands: byoOn, keyBackend, bigTurn, savedCredits };
   let credentialIssuer = opts.credentialIssuer;
   const onLogin = (token: string) => {
     credentialIssuer = normalizeOrigin(opts.baseUrl);
@@ -1756,7 +1690,7 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
         newSession: (options?: {
           withSession?: (ctx: { ui?: { notify?: (msg: string, level: "info" | "warning" | "error") => void } }) => Promise<void>;
         }) => Promise<{ cancelled: boolean }>;
-        session?: { setModel: (model: unknown, options?: { persist?: boolean }) => Promise<boolean> };
+        session?: { model?: { provider: string; id: string }; setModel: (model: unknown, options?: { persist?: boolean }) => Promise<boolean> };
       }
     | undefined;
   launchOpts.revertPrivateModel = async (model: unknown, persist: boolean) => {
@@ -1808,9 +1742,20 @@ export async function launchPi(opts: LaunchOptions): Promise<string> {
     setPickerEntries(pickerRows(opts), { usingCachedList: opts.listIsSaved, defaultId: opts.models?.[0]?.id });
     installModelPicker();
     const scopedModels = pickerScopeFor(services.modelRuntime, opts, (await byoScopedModels(services.modelRuntime as never, opts.agentDir)) as never);
+    // pi restores an opened chat's own model, except in two cases. At launch, a model named with --model or --timp wins.
+    // Editing a chat's first message (/fork) opens an empty session file, which has no model to restore.
+    const named = startModelFor(opts);
+    const current = runtimeRef?.session?.model;
+    const pinned =
+      !runtimeRef && named
+        ? services.modelRuntime.getModel(named.provider, named.model)
+        : sessionStartEvent?.reason === "fork" && current && sessionManager.buildSessionContext().messages.length === 0
+          ? services.modelRuntime.getModel(current.provider, current.id)
+          : undefined;
     return {
       ...(await createAgentSessionFromServices({
         services,
+        ...(pinned ? { model: pinned } : {}),
         sessionManager,
         sessionStartEvent,
         tools: [...tools],

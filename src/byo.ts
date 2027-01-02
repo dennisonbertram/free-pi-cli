@@ -933,7 +933,7 @@ export function createByoController(opts: { agentDir: string; where?: string; ch
       const showStatus = m.showStatus.bind(m);
       m.showStatus = (message: string) => {
         const model = m.session.model as { provider?: string; id?: string } | undefined;
-        const notice = typeof message === "string" && /^(?:Model: |Switched to )/.test(message) ? byoModelNotice(model ?? {}) : undefined;
+        const notice = typeof message === "string" && /^(?:Model: |Default model: |Switched to )/.test(message) ? byoModelNotice(model ?? {}) : undefined;
         showStatus(notice ?? message);
       };
     }

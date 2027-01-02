@@ -190,7 +190,7 @@ describe("inside pi's own selector", () => {
     s.dispose();
   });
 
-  test("ctrl+s does not save a model you cannot use as the default", () => {
+  test("ctrl+s does not pick a model you cannot use", () => {
     const { s, log } = open(0);
     go(s, "opus");
     s.handleInput("\x13");

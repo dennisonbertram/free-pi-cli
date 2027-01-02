@@ -324,8 +324,6 @@ export interface PickerView {
   /** Rows of the terminal; the list gets shorter when they are few. */
   rows?: number;
   notices?: string[];
-  /** ctrl+s is wired. */
-  canSaveDefault?: boolean;
   /** Tab switches between this list and every model. */
   canSwitchScope?: boolean;
   now?: number;
@@ -410,7 +408,7 @@ export function renderPicker(v: PickerView, width: number): string[] {
 
   const rule = fg("dim", "─".repeat(width));
   const top = balanceLine(b, width, [...registry.values()].some((e) => pickerGroupOf(e, now) === "free_unlimited"));
-  const footer = `  ↑↓ move · enter choose${v.canSaveDefault ? " · ctrl+s set as default" : ""}${v.canSwitchScope ? " · tab all models" : ""} · esc cancel`;
+  const footer = `  ↑↓ move · enter choose${v.canSwitchScope ? " · tab all models" : ""} · esc cancel`;
   return [rule, ...(top ? [top, rule] : []), v.searchLine, "", ...body, "", ...(v.notices ?? []).map((t) => `  ${t}`), fg("dim", footer), rule].map((l) =>
     visibleWidth(l) > width ? truncateToWidth(l, width, "…") : l,
   );
@@ -441,7 +439,6 @@ type Sel = {
   searchInput: { getValue(): string; render(w: number): string[] };
   tui?: { terminal?: { rows?: number }; requestRender?(): void };
   currentModel?: { provider: string; id: string };
-  onSelectAsDefaultCallback?: unknown;
   onCancelCallback(): void;
   dispose(): void;
   updateList(): void;
@@ -543,7 +540,6 @@ export function installModelPicker(): void {
         searchLine: this.searchInput.getValue() ? typed : `${typed.trimEnd()}${fg("dim", "type to search")}`,
         rows: this.tui?.terminal?.rows,
         notices: [...(this.errorMessage ? this.errorMessage.split("\n").map((l) => fg("error", l)) : []), ...(cached ? [fg("dim", CACHED_LIST_PICKER_NOTICE)] : [])],
-        canSaveDefault: Boolean(this.onSelectAsDefaultCallback),
         canSwitchScope: this.scopedModelItems.length > 0 && this.activeModels === this.scopedModelItems && this.allModels.length > this.scopedModelItems.length,
       },
       width,

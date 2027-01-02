@@ -27,7 +27,6 @@ import {
   type SessionBeforeCompactEvent,
 } from "@earendil-works/pi-coding-agent";
 import { contentText } from "@earendil-works/pi-ai";
-import { withoutModelPersistence } from "./default-model";
 import { COMPACT_AND_RETRY_CODES, friendlyError, friendlyRawText, parseErrorEnvelope, type ActiveLimitTracker } from "./error-notice";
 import { friendlyStatus } from "./friendly-error";
 import { isImageRefusalCode } from "./image-omit";
@@ -828,13 +827,13 @@ export function createCompactFallbackExtension(opts: CompactFallbackOptions = {}
           // Leave a model the user picked during the compaction alone.
           if (ctx.model?.provider === freeModel.provider && ctx.model?.id === freeModel.id) {
             try {
-              await withoutModelPersistence(() => pi.setModel(current));
+              await pi.setModel(current);
             } catch {
               /* best-effort restore */
             }
           }
         };
-        void withoutModelPersistence(() => pi.setModel(freeModel))
+        void pi.setModel(freeModel)
           .then((switched) => {
             if (!switched) {
               retrying = false;

@@ -13,7 +13,7 @@ Usage:
   free-pi-cli --import [claude|codex|opencode]
                               continue a Claude Code, Codex or OpenCode session from this folder
                               (inside Freepi, /import does the same)
-  free-pi-cli --model <id>    start on this model and keep it as your default (an id from /model, e.g. savant-1.4)
+  free-pi-cli --model <id>    use this model until you quit (an id from /model, e.g. savant-1.4)
   free-pi-cli --timp          start on the direct trustless TIMP private TEE model (Base USDC wallet)
   free-pi-cli timp <command>  set up and manage your local TIMP wallet, verifier, proof, and USDC withdrawals
                               (free-pi-cli timp --help for details)

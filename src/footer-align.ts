@@ -426,14 +426,15 @@ export function modelStatusText(
   nameFor: (id: string) => string | undefined,
   opts?: { hasHistory?: boolean },
 ): string {
-  // "Model: <id>" (the id may itself hold a slash); "Default model: <provider>/<id>".
-  const hit = /^Model: (\S+)$/.exec(message) ?? /^(Default) model: [^/\s]+\/(\S+)$/.exec(message);
-  if (!hit) return message;
-  const id = hit[2] ?? hit[1]!;
+  // "Model: <id>" (the id may itself hold a slash or a space). Ctrl+S in pi's picker says "Default model: <provider>/<id>",
+  // but here a pick only ever changes this chat.
+  const line = message.replace(/^Default model: [^/\s]+\//, "Model: ");
+  const id = /^Model: (.+)$/.exec(line)?.[1];
+  if (!id) return message;
   // Not a free-pi model (a model on the user's key): leave pi's line for the BYO notice that replaces it.
   const name = shortModelName(nameFor(id));
-  if (!name) return message;
-  const base = hit[2] === undefined ? `✓ Model set to ${name}` : `✓ Default model set to ${name}`;
+  if (!name) return line;
+  const base = `✓ Model set to ${name}`;
   return opts?.hasHistory
     ? `${base} · switching models reloads the prompt cache on your next message (/new starts fresh)`
     : base;

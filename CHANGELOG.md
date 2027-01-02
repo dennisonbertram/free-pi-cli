@@ -7,6 +7,9 @@ build); this file is the fuller human record.
 
 ## Unreleased
 
+### Changed
+- Every new chat starts on Particle-1, when you open Freepi and when you run `/new`. A model you pick with `/model` is for that chat, and the chat keeps it when you resume it. `--model <id>` and `--timp` still choose the model for the chat you open and for new chats until you quit. A model saved as your default by an older version is no longer used. Your reasoning level is still remembered.
+
 ### Fixed
 - `-c` / `--continue` never blocks startup: a missing, other-folder, or unreadable session prints one line and starts a new one.
 - A dropped connection no longer ends the run when the server still counts the old request: the CLI says another reply is running and waits up to 5 minutes for it, without using up its three connection retries. Esc stops the wait. When it does give up, it says how to continue.

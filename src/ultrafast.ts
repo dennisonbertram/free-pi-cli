@@ -12,7 +12,7 @@ export const ULTRAFAST_THINKING_LEVELS = ["off", "minimal", "low", "medium", "hi
 export const ULTRAFAST_CATALOG_ID = "deepseek-v4.1-flash-1017-ultrafast";
 /** pi lists a model by its id, so the picker id is a plain name like the other entries. */
 export const ULTRAFAST_PICKER_ID = "deepseek-v4.1-flash-600tps";
-/** Picker id before the rename; a saved default may still hold it (pi-launch maps it forward). */
+/** Picker id before the rename; an older session may still hold it. */
 export const ULTRAFAST_LEGACY_PICKER_ID = "🔥🔥🔥 ultrafast";
 
 /** Register the picker alias only when the server advertises the physical catalog model. */

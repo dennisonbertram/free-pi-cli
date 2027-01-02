@@ -35,8 +35,6 @@ import { installLoginHandler } from "../src/commands";
 import { buildProviderConfig, completionsBaseUrl } from "../src/provider";
 import { buildRuntimeOptions, FREE_PI_SERVER_TOOLS, freePiEndpoint, type LaunchOptions } from "../src/pi-launch";
 import { credentialAccessReason } from "../src/tool-guard";
-import { buildSettingsManager } from "../src/pi-launch";
-import { getDefaultModelPath } from "../src/default-model";
 import { askSecret, BYO_ENV_VARS, byoSessionId, withFileLock } from "../src/byo";
 import { generateSummary } from "@earendil-works/pi-coding-agent";
 import { chmodSync, readFileSync, utimesSync } from "node:fs";
@@ -1256,17 +1254,6 @@ describe("the key file: lock ownership and unreadable files", () => {
       chmodSync(path, 0o600);
     }
     expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ anthropic: "sk-ant-api03-keepme000" });
-  });
-});
-
-describe("a saved default on the user's own key", () => {
-  test("is kept across a restart while its key is connected, and dropped when it is not", () => {
-    const agentDir = tmp("byo-agent-");
-    writeFileSync(getDefaultModelPath(agentDir), JSON.stringify({ provider: "openai", model: "gpt-4o" }));
-    const settings = (byoConnected: string[]) =>
-      buildSettingsManager({ agentDir, byoConnected } as never, [{ id: "flash", name: "Flash" }] as never, false).getGlobalSettings();
-    expect(settings(["openai"])).toMatchObject({ defaultProvider: "openai", defaultModel: "gpt-4o" });
-    expect(settings([])).toMatchObject({ defaultProvider: "free-pi", defaultModel: "flash" });
   });
 });
 

@@ -419,6 +419,19 @@ describe("run() startup matrix", () => {
     }
   });
 
+  test("--model with a served id starts this launch on it and saves nothing for the next one", async () => {
+    const stub = startStartupStub();
+    try {
+      const { deps, credentialsPath, launches } = makeDeps(stub.url);
+      await saveJwt(credentialsPath, "valid-jwt", { issuer: stub.url });
+      expect(await run(deps, ["node", "free-pi-cli", "--model", "deepseek-v4-flash"])).toBe(0);
+      expect(await run(deps, ["node", "free-pi-cli"])).toBe(0);
+      expect(launches.map((l) => l.startModel)).toEqual([{ provider: "free-pi", model: "deepseek-v4-flash" }, undefined]);
+    } finally {
+      stub.stop();
+    }
+  });
+
   test("pending startup update offer defers starter menu so accepting the update does not drop or consume it", async () => {
     const stub = startStartupStub({
       latest: "99.0.0",

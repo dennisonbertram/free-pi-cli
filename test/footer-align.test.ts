@@ -407,9 +407,11 @@ describe("model status", () => {
   test("pi's /model status names the model as the picker does", async () => {
     const { modelStatusText, installModelStatus } = await import("../src/footer-align");
     expect(modelStatusText("Model: flash", names)).toBe("✓ Model set to DeepSeek V4 Flash");
-    expect(modelStatusText("Default model: free-pi/pro", names)).toBe("✓ Default model set to DeepSeek V4 Pro");
+    expect(modelStatusText("Default model: free-pi/pro", names)).toBe("✓ Model set to DeepSeek V4 Pro");
     // Not a free-pi model (a BYO pick): pi's line is left for byo.ts to replace with its notice.
     expect(modelStatusText("Model: some-byo-model", names)).toBe("Model: some-byo-model");
+    expect(modelStatusText("Default model: openai/gpt-4o", names)).toBe("Model: gpt-4o");
+    expect(modelStatusText("Default model: free-pi/🧨 fusion", (id) => (id === "🧨 fusion" ? "Fusion" : undefined))).toBe("✓ Model set to Fusion");
     expect(modelStatusText("Model: deepseek/deepseek-v4-flash", (id) => (id === "deepseek/deepseek-v4-flash" ? "DeepSeek V4 Flash" : undefined))).toBe("✓ Model set to DeepSeek V4 Flash");
     expect(modelStatusText("Session compacted", names)).toBe("Session compacted");
     const shown: string[] = [];

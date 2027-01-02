@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { parseCliArgs } from "../src/cli-args";
 import { HELP_TEXT } from "../src/cli-text";
-import { getDefaultModelPath, readDefaultModel } from "../src/default-model";
+import { getDefaultModelPath, readSavedThinking } from "../src/default-model";
 import {
   buildRuntimeOptions,
   createSessionManager,
@@ -339,34 +339,6 @@ describe("run() -c / --continue", () => {
     });
   });
 
-  test("-c restores a saved model and does not clobber default-model.json", async () => {
-    await withJwt(async (deps, dir) => {
-      writeFileSync(
-        getDefaultModelPath(dir),
-        JSON.stringify({ provider: "free-pi", model: "b", thinkingLevel: "high" }),
-      );
-      let launched: string | undefined;
-      const code = await run(
-        {
-          ...deps,
-          findLatestSession: async () => recent,
-          launchPi: async (opts) => {
-            launched = opts.session;
-            expect(readDefaultModel(opts.agentDir)).toEqual({
-              provider: "free-pi",
-              model: "b",
-              thinkingLevel: "high",
-            });
-          },
-        },
-        ["node", "free-pi-cli", "-c"],
-      );
-      expect(code).toBe(0);
-      expect(launched).toBe("sess-recent");
-      expect(readDefaultModel(dir)).toEqual({ provider: "free-pi", model: "b", thinkingLevel: "high" });
-    });
-  });
-
   test("-c with a malformed default-model.json still launches", async () => {
     await withJwt(async (deps, dir) => {
       writeFileSync(getDefaultModelPath(dir), "{not json");
@@ -383,66 +355,20 @@ describe("run() -c / --continue", () => {
       );
       expect(code).toBe(0);
       expect(launched).toBe(true);
-      expect(readDefaultModel(dir)).toBeUndefined();
+      expect(readSavedThinking(dir)).toBeUndefined();
     });
   });
 });
 
-describe("-c and saved-model restore (#2762)", () => {
-  const models = [
-    { id: "a", name: "A", display_name: "Model A" },
-    { id: "b", name: "B", display_name: "Model B" },
-  ];
-
-  test("continuing a session starts on the saved model and reasoning level", async () => {
-    const agentDir = tempDir("fp-cont-model-");
-    const cwd = tempDir("fp-cont-cwd-");
-    const sessionDir = getSessionDir(cwd, agentDir);
-    const sm = seedSession(cwd, sessionDir, "keep going");
-    writeFileSync(
-      getDefaultModelPath(agentDir),
-      JSON.stringify({ provider: "free-pi", model: "b", thinkingLevel: "high" }),
-    );
-
-    const latest = await findLatestSession(cwd, sessionDir);
-    expect(latest?.id).toBe(sm.getSessionId());
-    const reopened = await createSessionManager(cwd, sessionDir, latest!.id);
-    expect(reopened.getSessionId()).toBe(sm.getSessionId());
-    expect(reopened.getEntries().length).toBeGreaterThan(0);
-
-    const rt = buildRuntimeOptions(
-      { baseUrl: "http://127.0.0.1:1", jwt: "test", agentDir, models, startupNotes: [] } as never,
-      latest!.id,
-    );
-    expect(rt.settingsManager.getDefaultModel()).toBe("b");
-    expect(rt.settingsManager.getDefaultThinkingLevel()).toBe("high");
-    expect(readDefaultModel(agentDir)).toEqual({ provider: "free-pi", model: "b", thinkingLevel: "high" });
-  });
-
-  test("continuing with an unavailable saved model falls back, keeps thinking level, and notifies once", async () => {
-    const agentDir = tempDir("fp-cont-unavail-");
-    const cwd = tempDir("fp-cont-cwd-");
-    const sessionDir = getSessionDir(cwd, agentDir);
-    const sm = seedSession(cwd, sessionDir, "keep going");
-    writeFileSync(
-      getDefaultModelPath(agentDir),
-      JSON.stringify({ provider: "free-pi", model: "b", thinkingLevel: "high" }),
-    );
-    const latest = await findLatestSession(cwd, sessionDir);
-    expect(latest?.id).toBe(sm.getSessionId());
-
-    const catalog = [
-      { id: "a", name: "A", display_name: "Model A" },
-      { id: "b", name: "B · unavailable", unavailable: true },
-    ];
-    const notes: string[] = [];
-    const rt = buildRuntimeOptions(
-      { baseUrl: "http://127.0.0.1:1", jwt: "test", agentDir, models: catalog, startupNotes: notes } as never,
-      latest!.id,
-    );
-    expect(rt.settingsManager.getDefaultModel()).toBe("a");
-    expect(rt.settingsManager.getDefaultThinkingLevel()).toBe("high");
-    expect(notes).toEqual(['Saved model "b" is no longer available; using Model A.']);
-    expect(readDefaultModel(agentDir)).toEqual({ thinkingLevel: "high" });
-  });
+test("-c: a model saved as default by an older version is ignored without a note; the reasoning level stays", () => {
+  const agentDir = tempDir("fp-cont-model-");
+  writeFileSync(getDefaultModelPath(agentDir), JSON.stringify({ provider: "free-pi", model: "b", thinkingLevel: "high" }));
+  const startupNotes: string[] = [];
+  const rt = buildRuntimeOptions(
+    { baseUrl: "http://127.0.0.1:1", jwt: "test", agentDir, models: [{ id: "a", name: "A" }, { id: "b", name: "B" }], startupNotes } as never,
+    "sess-recent",
+  );
+  expect(rt.settingsManager.getDefaultModel()).toBe("a");
+  expect(rt.settingsManager.getDefaultThinkingLevel()).toBe("high");
+  expect(startupNotes).toEqual([]);
 });

@@ -14,7 +14,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { getAttributionPath, loadAttribution, mergeAttribution, saveAttribution } from "./attribution";
 import { parseAttributionFlags, parseImportFlag, parseModelFlag, parseRedeemFlag } from "./cli-args";
 import { redeemCode } from "./redeem-tool";
-import { applyStartModel } from "./default-model";
+import { resolveStartModel } from "./default-model";
 import { splitCatalogModels } from "./provider";
 import type { ImportSource } from "./import-sessions";
 import { findLatestSession, getSessionDir, privateModelsFor } from "./pi-launch";
@@ -1064,13 +1064,15 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
     note(`\n${r.text}\n`);
   }
 
-  // --model <id> (the homepage copies it for a model's ad): saved as the default when the server serves that id.
+  // --model <id> (the homepage copies it for a model's ad): every new chat of this launch starts on it when the server serves that id.
   const modelFlag = parseModelFlag(argv);
+  let startModel: { provider: string; model: string } | undefined;
   if (modelFlag.requested) {
     const split = splitCatalogModels(versionCheck.models ?? []);
     const priv = privateModelsFor({ models: versionCheck.models } as never);
-    const problem = applyStartModel(deps.agentDir, modelFlag.id, split.main, priv);
-    if (problem) note(`\n${problem}\n`);
+    const picked = resolveStartModel(modelFlag.id, split.main, priv);
+    if ("start" in picked) startModel = picked.start;
+    else note(`\n${picked.problem}\n`);
   }
 
   const importFlag = parseImportFlag(argv);
@@ -1326,6 +1328,7 @@ export async function run(deps: RunDeps, argv: readonly string[] = process.argv)
       sessionFallback: Boolean(resumeFlags.continueLast && !resumeFlags.session),
       model: versionCheck.model,
       models: versionCheck.models,
+      ...(startModel ? { startModel } : {}),
       listIsSaved: () => checkVersion.fromSavedList() || preservedPreviousList,
       fusion: versionCheck.fusion,
       costArm: versionCheck.costArm,

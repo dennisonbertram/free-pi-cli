@@ -1,15 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomBytes, sign as cryptoSign, X509Certificate, type KeyObject } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import nacl from "tweetnacl";
 import { AD_CONTEXT_HEADER, AD_CONTEXT_OPT_OUT } from "@freepi/shared";
 import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import vectors from "./fixtures/timp-e2ee-v2.json";
-import { applyStartModel, getDefaultModelPath } from "../src/default-model";
+import { resolveStartModel } from "../src/default-model";
 import { contextWindowFor, PRIVATE_PROVIDER_NAME } from "../src/provider";
 import {
   E2EE_CHUNK_PREFIX,
@@ -1157,17 +1154,11 @@ describe("startTimpE2eeProxy", () => {
     }
   });
 
-  test("contextWindowFor matches mixed-case private model ID and applyStartModel saves private provider", () => {
+  test("contextWindowFor matches mixed-case private model ID and resolveStartModel finds the private provider", () => {
     expect(contextWindowFor("Jaython/Qwen4-35B-A3B-FP8-Uncensored")).toBe(131_072);
-    const dir = mkdtempSync(join(tmpdir(), "timp-start-model-"));
-    try {
-      const problem = applyStartModel(dir, "private/qwen4", [{ id: "deepseek-v4-flash" }], [{ id: "private/qwen4" }]);
-      expect(problem).toBeUndefined();
-      const saved = JSON.parse(readFileSync(getDefaultModelPath(dir), "utf8"));
-      expect(saved).toEqual({ provider: PRIVATE_PROVIDER_NAME, model: "private/qwen4" });
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    expect(resolveStartModel("private/qwen4", [{ id: "deepseek-v4-flash" }], [{ id: "private/qwen4" }])).toEqual({
+      start: { provider: PRIVATE_PROVIDER_NAME, model: "private/qwen4" },
+    });
   });
 });
 

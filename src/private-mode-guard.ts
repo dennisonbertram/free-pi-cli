@@ -116,7 +116,7 @@ export interface PrivateModeGuardOptions {
   modelLabel?: (model: PrivateModelRef) => string;
   /**
    * Reverts back to `previousModel` when the user cancels an Ultra Private switch.
-   * Passing `persist: true` restores `default-model.json` when `/model` had persisted the switch.
+   * `persist` is passed on to pi; nothing is saved for later chats.
    */
   revertModel?: (model: unknown, persist: boolean) => Promise<void>;
   /**

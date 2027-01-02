@@ -421,7 +421,7 @@
     "src/skill-helpers/validate-coverage-ledger.cjs": "2eb280bd2e33c002916f86db9b29f9edfedb6454e5db973c766290465b868ac8",
     "src/skill-helpers/validate-findings.cjs": "e85f232e36bfac0f866f244da50376692d6b45c690beadcb00608b0e6c8b5283",
     "src/skill-helpers/report-schema.json": "6575c9de4a62255699ea052ebf9a49ebfb373a32891bcd89af6f55cc84b35519",
-    "README.md": "fbd40c02f6430a5b0072cab33391109476f664519c090bd984154b34e873b44f",
+    "README.md": "77ce9e6b24f25c7fb66fb28b4347c23ba7348c6426523f021bde013fb5f99c62",
     "CHANGELOG.md": "ee5acb3b04c94d9fb6778e93be6c163347295620a7074d3ba63ff07cc3b96a15",
     "package.json": "9c0d225c596026bdf972671572330d7a989d5d5d5bf81235cfe37685fe170ba0",
     "scripts/build.ts": "c46b4565333ad6d827700f47c5767cc93760b6eb40c9ab37d779e95ad4273eca",

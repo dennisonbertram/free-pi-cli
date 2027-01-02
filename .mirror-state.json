@@ -365,7 +365,7 @@
     "test/usage-tool.test.ts": "062c5ce0dc41ce85f4eceabcd554a553a51fec384b1f93486054d26c3d8dc68a",
     "test/version-fast-path.test.ts": "38f74667d1cff92a3c79852a4dfc4949be40386368ec9d48d3817ad97a6168b7",
     "test/video-card.test.ts": "af83b8df969e8576bd65d89a35a6bd5cfaf6a8d23957a4ad4d233824641a921b",
-    "test/video-link.test.ts": "57ce7e09172c48b2e50dd0d1ffa1db30736de6ae7c53c996dfaf48917789fe32",
+    "test/video-link.test.ts": "6112cd3cdf787902e81d003d6eb0260540aa9ec29892706bfc1e2a4f480036da",
     "test/video-tool.test.ts": "d9932758354e4bcdff70315619625b681c0dbe834a5e048f8b3ada517e90a541",
     "test/vision-tool.test.ts": "4312169fd6393dc729230fa602ebb48e325dfb63c3ac0d37dfed5c5fd9de624f",
     "test/web-tools.test.ts": "ee6c06223dd6eed3e741a66825a9a77cfb04e8ae0b9cf0c572010d2bb83605e1",
